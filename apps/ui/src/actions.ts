@@ -315,8 +315,12 @@ export const grantAction = (permission: RecordData): Action => {
         ? 'Let Converoom wake this OpenCode session when its seat has something new in its inbox. A wake names only the room and seat, ' +
           'and it can start a turn while no OpenCode window is open, with your usual OpenCode permissions. ' +
           'Converoom sends one test wake now, and you can detach the session from its seat at any time.'
-        : 'Let Converoom wake this Claude Code session when its seat has something new in its inbox. A wake names only the room and seat, ' +
-          'and the agent reads its inbox as usual. Converoom sends one test wake now, and you can detach the session from its seat at any time.',
+        : isRecord(permission.scope) && permission.scope.bridge === 'cursor'
+          ? 'Let Converoom wake this Cursor chat when its seat has something new in its inbox. Cursor can be woken only as a turn ends, ' +
+            'or while its stop hook waits after one; the wake appears as a message from you that names only the room. ' +
+            'Converoom sends one test wake at the chat\'s next chance, and you can detach the chat from its seat at any time.'
+          : 'Let Converoom wake this Claude Code session when its seat has something new in its inbox. A wake names only the room and seat, ' +
+            'and the agent reads its inbox as usual. Converoom sends one test wake now, and you can detach the session from its seat at any time.',
     };
   if (permission.action === 'context_pin')
     return {

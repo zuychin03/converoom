@@ -22,7 +22,7 @@ afterEach(() => store.close());
 async function fixture() {
   const room = await call<Room>('room_create', { title: 'OpenCode push', objective: 'Wake an attached OpenCode session' });
   const seat = await call<Seat>('seat_add', { roomId: room.id, product: 'opencode', mode: 'polling', name: 'OpenCode' });
-  const agent: Actor = { kind: 'agent', principalId: seat.principalId, ownerId: seat.ownerId, sessionId: SESSION };
+  const agent: Actor = { kind: 'agent', principalId: seat.principalId, ownerId: seat.ownerId, sessionId: SESSION, sessionBridge: 'opencode' };
   return { room, seat, agent };
 }
 type Attached = Awaited<ReturnType<typeof attached>>;
@@ -50,8 +50,9 @@ it('attaches a polling OpenCode seat only from a session that came through Conve
   const { room, seat, agent } = await fixture();
   await expect(call('seat_attach', { roomId: room.id }, agent)).rejects.toThrow(/converoom bridge enable opencode/);
   await call('push_bridge_enable', { bridge: 'opencode' });
-  for (const sessionId of [undefined, '6f1c1c9e-6c55-4a5e-9f1d-2b1c3d4e5f60'])
-    await expect(call('seat_attach', { roomId: room.id }, { ...agent, sessionId })).rejects.toThrow(/converoom opencode/);
+  // No session, or one another bridge vouched for.
+  for (const session of [{ sessionId: undefined, sessionBridge: undefined }, { sessionId: '6f1c1c9e-6c55-4a5e-9f1d-2b1c3d4e5f60', sessionBridge: 'claude' as const }])
+    await expect(call('seat_attach', { roomId: room.id }, { ...agent, ...session })).rejects.toThrow(/converoom opencode/);
   const claude = await call<Seat>('seat_add', { roomId: room.id, product: 'claude', mode: 'polling', name: 'Claude' });
   await call('push_bridge_enable', { bridge: 'claude' });
   await expect(call('seat_attach', { roomId: room.id }, { kind: 'agent', principalId: claude.principalId, ownerId: 'owner', sessionId: SESSION }))

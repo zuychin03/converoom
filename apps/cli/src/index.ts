@@ -18,6 +18,8 @@ import { credentialLocation, credentialStorage, migrateCredentials, removeCreden
 import { serveMcp } from '../../../packages/mcp/src/index.js';
 import { launchConsole } from '../../../packages/mcp/src/runtime.js';
 import { connectProduct, defaultConfig, defaultSkills } from './connect.js';
+import { cursorBridge } from './cursor-bridge.js';
+import { cursorHooksFile, installedCursorHooks } from './cursor-hooks.js';
 import { autoConnectable, discoveryLines, runDiscovery } from './discovery.js';
 import {
   dataDirectory,
@@ -105,7 +107,7 @@ export async function main(argv = process.argv.slice(2)): Promise<void> {
       'Converoom ' +
         VERSION +
         '\nProducts: ' + products.join(', ') +
-        '\nstart [--port 0] [--data-dir PATH] [--shared-origin HTTPS_ORIGIN --shared-port PORT]\npair | status | stop\nsetup | doctor [--discover] | upgrade | recover [--rollback [--confirm]] | uninstall [--confirm [--delete-data DATA_DIR]]\nonboard --products codex,cursor | onboard --auto [--no-open]\nconnect PRODUCT [--config PATH] [--remote-connection ID] [--auto-start] | disconnect PRODUCT\nremote-connect --origin HTTPS_ORIGIN --room ID --product PRODUCT\nremote-disconnect ID | remote-enable ID --max-turns N --max-turn-ms N\nbridge enable|disable claude|opencode\nopencode [DIR] [-s SESSION]\nmcp --client PRODUCT\nexport ROOM_ID --output PATH | backup --output PATH\nrestore --input PATH (empty data directory only)\ncleanup [--confirm CODE] | cleanup --attempt ID --confirm\ninterrupted | interrupted-clear ID\n\nShared access is disabled by default. Tailscale Serve setup is explicit and separate. Never expose the local control listener. Native subscription sign-in remains with vendors. No model API fallback.',
+        '\nstart [--port 0] [--data-dir PATH] [--shared-origin HTTPS_ORIGIN --shared-port PORT]\npair | status | stop\nsetup | doctor [--discover] | upgrade | recover [--rollback [--confirm]] | uninstall [--confirm [--delete-data DATA_DIR]]\nonboard --products codex,cursor | onboard --auto [--no-open]\nconnect PRODUCT [--config PATH] [--remote-connection ID] [--auto-start] | disconnect PRODUCT\nremote-connect --origin HTTPS_ORIGIN --room ID --product PRODUCT\nremote-disconnect ID | remote-enable ID --max-turns N --max-turn-ms N\nbridge enable|disable claude|opencode|cursor [--hold MINUTES]\nopencode [DIR] [-s SESSION]\nmcp --client PRODUCT\nexport ROOM_ID --output PATH | backup --output PATH\nrestore --input PATH (empty data directory only)\ncleanup [--confirm CODE] | cleanup --attempt ID --confirm\ninterrupted | interrupted-clear ID\n\nShared access is disabled by default. Tailscale Serve setup is explicit and separate. Never expose the local control listener. Native subscription sign-in remains with vendors. No model API fallback.',
     );
     return;
   }
@@ -152,6 +154,7 @@ export async function main(argv = process.argv.slice(2)): Promise<void> {
             credentialStored: await credentialLocation(join(dataDir, 'clients', p + '.json')) ?? 'none saved',
           }))),
           ...(running ? { opencodeBridge: await local('/local/opencode/status', {}).catch(() => 'not checked') } : {}),
+          cursorHooks: await installedCursorHooks(cursorHooksFile(), dataDir).catch(() => undefined) ?? 'not installed',
           smoke: 'Approve a bounded managed turn in the room UI; doctor never starts inference',
         },
         null,
@@ -357,7 +360,11 @@ export async function main(argv = process.argv.slice(2)): Promise<void> {
   if (command === 'bridge') {
     const action = argv[1], bridge = argv[2] ?? '';
     if ((action !== 'enable' && action !== 'disable') || !(bridge in PUSH_BRIDGES))
-      throw new Error('Use converoom bridge enable claude or converoom bridge enable opencode, or disable in place of enable');
+      throw new Error('Use converoom bridge enable claude, opencode or cursor, or disable in place of enable');
+    if (bridge === 'cursor') {
+      await cursorBridge(dataDir, action, flag('--hold'), call);
+      return;
+    }
     await call(action === 'enable' ? 'push_bridge_enable' : 'push_bridge_disable', { bridge });
     console.log(bridge === 'opencode'
       ? action === 'enable'

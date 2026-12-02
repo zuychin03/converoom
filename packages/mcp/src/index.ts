@@ -9,7 +9,10 @@ import { RuntimeUnavailable, runtimeCaller, type AutoStart } from './runtime.js'
 import { SHARED_READS, SHARED_WRITES } from '../../core/src/membership.js';
 import { mountReadServices } from './read-services.js';
 import { readCredential } from '../../../apps/cli/src/credentials.js';
-import { CHANNEL_INSTRUCTIONS, OPENCODE_INSTRUCTIONS, channelNotice, opencodeHeaders, watchWakes } from './wakes.js';
+import {
+  CHANNEL_INSTRUCTIONS, CURSOR_FIELD, CURSOR_FIELD_SCHEMA, CURSOR_INSTRUCTIONS, OPENCODE_INSTRUCTIONS, channelNotice, cursorHeaders, opencodeHeaders,
+  watchWakes,
+} from './wakes.js';
 import { PANEL_TOOLS, PANEL_URI, supportsPanel } from './panel.js';
 export async function serveMcp(
   dataDir: string,
@@ -24,11 +27,14 @@ export async function serveMcp(
   const sessionId = client === 'claude' && local ? randomUUID() : undefined;
   // An OpenCode session is named per call instead, and only when Converoom's own OpenCode server started this process.
   const opencodeServer = client === 'opencode' && local ? process.env.CONVEROOM_OPENCODE_SERVER || undefined : undefined;
+  // A Cursor chat is named per call too, by the field Converoom's Cursor hook adds; the daemon checks its proof.
+  const cursor = client === 'cursor' && local;
+  const instructions = opencodeServer ? OPENCODE_INSTRUCTIONS : cursor ? CURSOR_INSTRUCTIONS : undefined;
   const server = new Server(
     { name: 'converoom', version: '0.3.2' },
     sessionId
       ? { capabilities: { tools: {}, resources: {}, prompts: {}, experimental: { 'claude/channel': {} } }, instructions: CHANNEL_INSTRUCTIONS }
-      : { capabilities: { tools: {}, resources: {}, prompts: {} }, ...(opencodeServer ? { instructions: OPENCODE_INSTRUCTIONS } : {}) },
+      : { capabilities: { tools: {}, resources: {}, prompts: {} }, ...(instructions ? { instructions } : {}) },
   );
   // FR-67: offered only to an unscoped local connection whose client declared MCP Apps; others keep the text result and room link.
   const panel = () => !credential.scope && !credential.remoteConnectionId && supportsPanel(server.getClientCapabilities());
@@ -36,14 +42,16 @@ export async function serveMcp(
     tools: TOOL_DEFINITIONS.filter((t) => (!credential.scope || MANAGED_TOOLS.has(t.name)) &&
       (!(credential.remoteConnectionId || credential.scope?.remoteConnectionId) || SHARED_READS.has(t.name) || SHARED_WRITES.has(t.name) || t.name === 'runtime_capabilities')).map((t) => ({
       ...t,
-      inputSchema: { ...t.inputSchema, type: 'object' as const },
+      inputSchema: { ...t.inputSchema, type: 'object' as const,
+        ...(cursor ? { properties: { ...t.inputSchema.properties, [CURSOR_FIELD]: CURSOR_FIELD_SCHEMA } } : {}) },
       ...(PANEL_TOOLS.has(t.name) && panel() ? { _meta: { ui: { resourceUri: PANEL_URI } } } : {}),
     })),
   }));
   const call = runtimeCaller({ dataDir, client, token: credential.token, autoStart, sessionId });
-  const command = async (name: string, args: Record<string, unknown>, meta?: Record<string, unknown>) => {
+  const command = async (name: string, given: Record<string, unknown>, meta?: Record<string, unknown>) => {
+    const { args, headers } = cursor ? cursorHeaders(given) : { args: given, headers: {} };
     validateToolArgs(name, args);
-    return call(name, args, opencodeHeaders(opencodeServer, meta));
+    return call(name, args, { ...opencodeHeaders(opencodeServer, meta), ...headers });
   };
   mountReadServices(server, async (name, args) => {
     const { response, value } = await command(name, args);

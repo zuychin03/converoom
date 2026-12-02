@@ -1,6 +1,6 @@
 import { existsSync } from 'node:fs';
 import { cp, mkdir, readdir, readFile, rename, rm, writeFile } from 'node:fs/promises';
-import { basename, join } from 'node:path';
+import { basename, dirname, join } from 'node:path';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { ConveroomError, type Product } from '../../../packages/shared/src/contracts.js';
@@ -9,6 +9,8 @@ import { backupDatabase, createStore, databaseSchema, scopeDigest } from '../../
 import { revokeBridgeCredential } from '../../daemon/src/bridges.js';
 import { VERSION, editConfig, installSkill, installStable, json, mcpArgs, privateJson, registeredEntry, removeSkill, samePath } from './support.js';
 import { credentialLocation, migrateCredentials, removeCredential } from './credentials.js';
+import { cursorHooksFile, installCursorHooks, installedCursorHooks, removeCursorHooks } from './cursor-hooks.js';
+import { TOOL_DEFINITIONS } from '../../../packages/mcp/src/tools.js';
 
 interface Active {
   version: string;
@@ -118,6 +120,13 @@ async function repoint(dataDir: string, cli: string, refreshSkills: boolean): Pr
       await rm(skill);
       await privateJson(file, { ...saved, skill: await installSkill(saved.skill.path) });
     }
+  }
+  // The Cursor bridge's hook runs from the same runtime copy as the Cursor registration.
+  const file = cursorHooksFile(), hooks = await installedCursorHooks(file, dataDir), script = join(dirname(cli), 'cursor-hook.js');
+  if (hooks && !samePath(hooks.script, script)) {
+    await installCursorHooks({ file, node: existsSync(hooks.node) ? hooks.node : process.execPath, script, dataDir, holdMs: hooks.holdMs,
+      tools: TOOL_DEFINITIONS.map((t) => t.name) });
+    notes.push(`Pointed the Converoom hooks in ${file} at ${script}`);
   }
   return notes;
 }
@@ -237,6 +246,8 @@ export async function uninstall(dataDir: string, options: { confirm: boolean; de
     ...(saved.skill ? [`- Remove the room skill in ${saved.skill.path} unless you edited it`] : [])]);
   for (const dir of [runtimeDir(dataDir), bin]) if (existsSync(dir)) plan.push(`- Delete ${dir}`);
   if (path !== undefined) plan.push(`- Remove ${bin} from your user PATH`);
+  const cursorHooks = await installedCursorHooks(cursorHooksFile(), dataDir);
+  if (cursorHooks) plan.push(`- Remove Converoom's hooks from ${cursorHooksFile()}`);
   const kept = existsSync(join(dataDir, 'tools')) ? [`The bundled Node and the agent CLIs it installed stay in ${join(dataDir, 'tools')}.`] : [];
   const remote = options.deleteData === undefined ? [] : (await readdir(join(dataDir, 'remote')).catch(() => [] as string[]))
     .filter((name) => name.endsWith('.json')).map((name) => join(dataDir, 'remote', name));
@@ -256,6 +267,7 @@ export async function uninstall(dataDir: string, options: { confirm: boolean; de
     if (edited) kept.push(`Your edited room skill stays: ${edited}`);
     await removeCredential(file);
   }
+  if (cursorHooks) await removeCursorHooks(cursorHooksFile(), dataDir);
   for (const dir of [join(dataDir, 'clients'), runtimeDir(dataDir), bin]) await rm(dir, { recursive: true, force: true });
   if (path !== undefined) await setUserPath(path);
   for (const file of remote) await removeCredential(file);

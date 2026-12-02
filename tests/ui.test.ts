@@ -355,4 +355,14 @@ it('labels an attached seat by whether push wakes are reaching its session, and 
     .toMatchObject({ command: 'permission_grant', label: 'Attach session', args: { requestId: 'p1', scopeDigest: 'd1' }, confirm: expect.stringContaining('Claude Code session') });
   expect(grantAction({ id: 'p2', action: 'seat_attach', scopeDigest: 'd2', expiresAt: 1, scope: { bridge: 'opencode' } }).confirm)
     .toMatch(/this OpenCode session.*no OpenCode window is open, with your usual OpenCode permissions/);
+  const cursor = "Push wakes through Cursor's stop hook, as a turn ends or while it waits after one";
+  expect(attachmentState({ status: 'attached', bridge: 'cursor', tested: true })).toEqual({ kind: 'ok', label: 'Attached · wake tested', detail: cursor });
+  expect(attachmentState({ status: 'attached', bridge: 'cursor', tested: true, holdUntil: 9 }))
+    .toEqual({ kind: 'live', label: 'Attached · waiting after its turn', detail: cursor });
+  expect(attachmentState({ status: 'attached', bridge: 'cursor', tested: false, holdUntil: 9, wake: { attempts: 1 } }))
+    .toEqual({ kind: 'live', label: 'Attached · wake sent', detail: cursor });
+  expect(attachmentState({ status: 'attached', bridge: 'cursor', tested: false, wake: { attempts: 1, deliveredAt: 5 } }))
+    .toEqual({ kind: 'live', label: 'Attached · wake delivered', detail: cursor });
+  expect(grantAction({ id: 'p3', action: 'seat_attach', scopeDigest: 'd3', expiresAt: 1, scope: { bridge: 'cursor' } }).confirm)
+    .toMatch(/this Cursor chat.*only as a turn ends.*message from you that names only the room/);
 });

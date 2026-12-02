@@ -314,8 +314,15 @@ export function attachmentState(attachment: RecordData | undefined): { kind: Kin
   if (!attachment) return undefined;
   if (attachment.status === 'suspended') return { kind: 'warn', label: 'Push paused, polling', detail: string(attachment, 'reason') };
   const opencode = attachment.bridge === 'opencode';
-  const detail = opencode ? "Push wakes through Converoom's OpenCode server" : 'Push wakes through its Claude Code channel';
   const wake = isRecord(attachment.wake) ? attachment.wake : undefined;
+  // Cursor is woken only by its stop hook: as a turn ends, or while that hook waits after one.
+  if (attachment.bridge === 'cursor') {
+    const detail = "Push wakes through Cursor's stop hook, as a turn ends or while it waits after one";
+    if (wake) return { kind: 'live', detail, label: 'Attached · wake ' + (num(wake, 'deliveredAt') ? 'delivered' : 'sent') };
+    if (num(attachment, 'holdUntil')) return { kind: 'live', detail, label: 'Attached · waiting after its turn' };
+    return { kind: 'ok', detail, label: 'Attached · wake ' + (attachment.tested === true ? 'tested' : 'untested') };
+  }
+  const detail = opencode ? "Push wakes through Converoom's OpenCode server" : 'Push wakes through its Claude Code channel';
   // OpenCode never re-sends; its wake waits in the session's queue until a turn takes it.
   if (wake && opencode) return { kind: 'live', detail,
     label: 'Attached · wake ' + (num(wake, 'deliveredAt') ? 'delivered' : string(wake, 'inboxId') ? 'queued in OpenCode' : 'sent') };

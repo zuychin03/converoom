@@ -26,7 +26,7 @@ afterEach(() => { vi.restoreAllMocks(); store.close(); });
 async function fixture() {
   const room = await call<Room>('room_create', { title: 'Push bridge', objective: 'Wake an attached Claude Code session' });
   const seat = await call<Seat>('seat_add', { roomId: room.id, product: 'claude', mode: 'polling', name: 'Claude' });
-  const agent: Actor = { kind: 'agent', principalId: seat.principalId, ownerId: seat.ownerId, sessionId: 's1' };
+  const agent: Actor = { kind: 'agent', principalId: seat.principalId, ownerId: seat.ownerId, sessionId: 's1', sessionBridge: 'claude' };
   return { room, seat, agent };
 }
 type Attached = Awaited<ReturnType<typeof attached>>;
@@ -46,7 +46,7 @@ it('keeps the Claude Code push bridge off until the owner enables it, for pollin
   const { room, agent } = await fixture();
   await expect(call('seat_attach', { roomId: room.id }, agent)).rejects.toThrow(/converoom bridge enable claude/);
   await expect(call('push_bridge_enable', { bridge: 'claude' }, agent)).rejects.toThrow();
-  await expect(call('push_bridge_enable', { bridge: 'cursor' })).rejects.toThrow();
+  await expect(call('push_bridge_enable', { bridge: 'codex' })).rejects.toThrow(/Choose a push bridge/);
   await call('push_bridge_enable', { bridge: 'claude' });
   expect(store.get('push_bridge', 'claude')).toMatchObject({ enabled: true });
   await expect(call('seat_attach', { roomId: room.id }, { ...agent, sessionId: undefined })).rejects.toThrow(/session/);

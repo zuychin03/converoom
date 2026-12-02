@@ -19,7 +19,7 @@ import type { Directive } from './directives.js';
 import type { Permission } from './index.js';
 
 // FR-40: push bridges that can wake an attached session. Each stays off until the owner enables it.
-export const PUSH_BRIDGES = { claude: 'Claude Code', opencode: 'OpenCode' } as const;
+export const PUSH_BRIDGES = { claude: 'Claude Code', opencode: 'OpenCode', cursor: 'Cursor' } as const;
 export type PushBridge = keyof typeof PUSH_BRIDGES;
 // Gaps before each re-send of an unread wake, then how long the last one may stay unread before the seat falls back to polling.
 // Claude Code folds a channel event that arrives mid-turn into that turn and does not act on it, so a re-send has to land when it is idle.
@@ -32,6 +32,18 @@ export const SESSION_GRACE_MS = 60000;
 export const OPENCODE_POLL_MS = 5000;
 export const OPENCODE_POST_TIMEOUT_MS = 30000;
 export const OPENCODE_SESSION = /^ses_[A-Za-z0-9]{8,64}$/;
+// Cursor wakes only through its stop hook, which pulls a wake when a turn completes and may wait for one (the hold) before answering.
+// A follow-up Cursor drops (the hook timed out, or the user typed first) never reaches beforeSubmitPrompt, so an unconfirmed wake is reissued.
+// Cursor's own loop_limit is off because at its limit the stop hook is not called at all; loop_count is capped here instead.
+export const CURSOR_CONVERSATION = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
+export const CURSOR_HOLD_MS = 600000;
+export const CURSOR_HOLD_MAX_MINUTES = 30;
+export const CURSOR_WAKE_CAP = 10;
+export const CURSOR_CONFIRM_MS = 30000;
+export const cursorWakeText = (kind: WakeNotice['kind'], wakeId: string, roomId: string) => kind === 'check'
+  ? `Converoom wake ${wakeId}: attachment check for your seat in room ${roomId}. Call room_inbox for that room; reading it is all this check needs.`
+  : `Converoom wake ${wakeId}: your seat in room ${roomId} has something new. Call room_inbox for that room and handle what it returns.`;
+export type CursorStop = { result: 'none' } | { result: 'hold' } | { result: 'wake'; text: string };
 
 export interface Attachment {
   id: string;
@@ -52,8 +64,11 @@ export interface Attachment {
   wake?: {
     id: string; kind: WakeNotice['kind']; attempts: number; firstAt: number; lastAt: number;
     // OpenCode only: the inbox item the wake became, when it left the inbox, and when the inbox was last checked.
+    // OpenCode and Cursor: deliveredAt is when the session took the wake as a prompt.
     inboxId?: string; deliveredAt?: number; polledAt?: number;
   };
+  // Cursor only: while a stop hook from the conversation's last turn waits for a wake.
+  holdUntil?: number;
 }
 export interface WakeNotice { sessionId: string; wakeId: string; roomId: string; seatId: string; kind: 'check' | 'room'; attempt: number }
 export interface WakeSessions { connected(sessionId: string): boolean; lastSeen(sessionId: string): number | undefined; since: number }
@@ -67,7 +82,12 @@ type Interaction = ToolArgs & { id: string; roomId: string; recipientId: string;
 
 const RUNTIME = { principalId: 'runtime' };
 const bridgeFor = (s: Seat): PushBridge | undefined => s.mode !== 'polling' ? undefined
-  : s.product === 'claude' ? 'claude' : s.product === 'opencode' ? 'opencode' : undefined;
+  : s.product === 'claude' || s.product === 'opencode' || s.product === 'cursor' ? s.product : undefined;
+const SESSION_HINT: Record<PushBridge, string> = {
+  claude: 'This connection has no wake session. Restart Claude Code so its Converoom MCP server reconnects',
+  opencode: 'Converoom cannot wake this OpenCode session. Ask the owner to open it with converoom opencode, then ask again',
+  cursor: 'Converoom cannot tell which Cursor chat this is. Ask the owner to run converoom bridge enable cursor, then ask again',
+};
 const enabled = (store: Store, bridge: string) => store.get<{ enabled?: boolean }>('push_bridge', bridge)?.enabled === true;
 
 // A wake still waiting in an OpenCode inbox when it stops mattering is withdrawn on the next tick the server can take it.
@@ -199,6 +219,65 @@ export function recordOpenCodeInbox(store: Store, seatId: string, wakeId: string
   if (inbox === 'gone') store.put<Attachment>('attachment', t.id, { ...t, wake: { ...t.wake, deliveredAt: now } });
 }
 
+export const cursorHoldMs = (store: Store) => {
+  const v = store.get<{ holdMs?: unknown }>('push_bridge', 'cursor')?.holdMs;
+  return typeof v === 'number' ? v : CURSOR_HOLD_MS;
+};
+const cursorAttachments = (store: Store, conversationId: string) =>
+  store.list<Attachment>('attachment').filter((t) => t.bridge === 'cursor' && t.sessionId === conversationId);
+function planCursor(store: Store, now: number, t: Attachment, r: Room) {
+  const w = t.wake;
+  if (!w) return;
+  if (w.deliveredAt) {
+    if (now - w.deliveredAt >= WAKE_GIVE_UP_MS) suspend(store, t, r, 'Cursor delivered the wake but the agent did not read its inbox');
+  } else if (now - w.lastAt >= CURSOR_CONFIRM_MS) {
+    const next: Attachment = { ...t };
+    delete next.wake;
+    store.put('attachment', t.id, next);
+  }
+}
+// Asked when a Cursor turn in the conversation completes, then on every tick while its stop hook holds.
+export function cursorStop(store: Store, conversationId: string, loopCount: number, now = Date.now()): CursorStop {
+  if (!enabled(store, 'cursor') || loopCount >= CURSOR_WAKE_CAP) return { result: 'none' };
+  let live = false;
+  for (const t of cursorAttachments(store, conversationId)) {
+    const r = store.get<Room>('room', t.roomId), s = store.get<Seat>('seat', t.seatId);
+    if (!r || !s || t.status !== 'attached' || !['draft', 'active'].includes(r.lifecycle)) continue;
+    live = true;
+    // A wake already handed out waits for beforeSubmitPrompt, or for its confirmation window to lapse.
+    if (t.wake) continue;
+    const kind: WakeNotice['kind'] | undefined = t.check ? 'check' : due(store, r, s, t) ? 'room' : undefined;
+    if (!kind || (t.lastWakeAt !== undefined && now - t.lastWakeAt < Number(r.policy.cooldownMs ?? 5000))) continue;
+    const wake = { id: randomUUID(), kind, attempts: 1, firstAt: now, lastAt: now };
+    store.put<Attachment>('attachment', t.id, { ...t, wake, lastWakeAt: now });
+    return { result: 'wake', text: cursorWakeText(kind, wake.id, t.roomId) };
+  }
+  return { result: live ? 'hold' : 'none' };
+}
+export function markCursorHold(store: Store, conversationId: string, until?: number) {
+  for (const t of cursorAttachments(store, conversationId)) {
+    if (t.holdUntil === until) continue;
+    const next: Attachment = { ...t };
+    if (until === undefined) delete next.holdUntil;
+    else next.holdUntil = until;
+    store.put('attachment', t.id, next);
+  }
+}
+// beforeSubmitPrompt: a prompt carrying the wake's ID confirms delivery. Any prompt starts a turn, which ends the conversation's hold.
+export function cursorPrompt(store: Store, conversationId: string, wakeId: string | undefined, now = Date.now()) {
+  let delivered = false;
+  for (const t of cursorAttachments(store, conversationId)) {
+    const next: Attachment = { ...t };
+    delete next.holdUntil;
+    if (wakeId && t.wake?.id === wakeId && !t.wake.deliveredAt) {
+      next.wake = { ...t.wake, deliveredAt: now };
+      delivered = true;
+    }
+    store.put('attachment', t.id, next);
+  }
+  return { delivered };
+}
+
 export const planWakes = (store: Store, now: number, sessions: WakeSessions): WakeNotice[] => planPushes(store, now, sessions).notices;
 export function planPushes(store: Store, now: number, sessions: WakeSessions, server: OpenCodeServerState = { ready: false }) {
   const notices: WakeNotice[] = [], actions: OpenCodeAction[] = [];
@@ -219,6 +298,10 @@ export function planPushes(store: Store, now: number, sessions: WakeSessions, se
     }
     if (t.bridge === 'opencode') {
       planOpenCode(store, now, t, r!, s!, server, actions);
+      continue;
+    }
+    if (t.bridge === 'cursor') {
+      planCursor(store, now, t, r!);
       continue;
     }
     if (!sessions.connected(t.sessionId)) {
@@ -251,7 +334,12 @@ export function mountAttachments(c: Core, ask: (a: Actor, r: Room, scope: ToolAr
     c.requireOwner(a);
     const bridge = str(x, 'bridge', 64);
     if (!(bridge in PUSH_BRIDGES)) throw new E('invalid_argument', 'Choose a push bridge: ' + Object.keys(PUSH_BRIDGES).join(', '));
-    const record = { id: bridge, enabled: on, updatedAt: Date.now(), updatedBy: a.principalId };
+    const minutes = x.holdMinutes;
+    if (minutes !== undefined && (bridge !== 'cursor' || !on || typeof minutes !== 'number' || !Number.isInteger(minutes) ||
+      minutes < 0 || minutes > CURSOR_HOLD_MAX_MINUTES))
+      throw new E('invalid_argument', `holdMinutes is a whole number from 0 to ${CURSOR_HOLD_MAX_MINUTES}, for enabling the Cursor bridge only`);
+    const record = { id: bridge, enabled: on, updatedAt: Date.now(), updatedBy: a.principalId,
+      ...(bridge === 'cursor' ? { holdMs: minutes === undefined ? cursorHoldMs(store) : minutes * 60000 } : {}) };
     store.put('push_bridge', bridge, record);
     installationAuthority(store, a, on ? 'push_bridge.enabled' : 'push_bridge.disabled', { bridge });
     if (!on) for (const t of store.list<Attachment>('attachment').filter((v) => v.bridge === bridge))
@@ -263,15 +351,13 @@ export function mountAttachments(c: Core, ask: (a: Actor, r: Room, scope: ToolAr
   c.register('seat_attach', (a, x) => store.transaction(() => {
     if (a.kind !== 'agent') throw new E('agent_required', 'The agent asks to attach from inside its own session', 403);
     const r = c.requireRoom(a, str(x, 'roomId')), s = c.requireSeat(a, r.id), bridge = bridgeFor(s);
-    if (!bridge) throw new E('push_unsupported', 'Only a polling Claude Code or OpenCode seat can be attached for push wakes', 409);
+    if (!bridge) throw new E('push_unsupported', 'Only a polling Claude Code, OpenCode or Cursor seat can be attached for push wakes', 409);
     if (ENDED_ROOMS.includes(r.lifecycle)) throw new E('room_ended', 'The room has ended', 409);
     if (!enabled(store, bridge))
       throw new E('push_disabled', 'The ' + PUSH_BRIDGES[bridge] + ' push bridge is off. Ask the owner to run converoom bridge enable ' + bridge, 409);
-    // The transport supplies an OpenCode session ID only for a call that came through Converoom's own OpenCode server.
-    if (typeof a.sessionId !== 'string' || (bridge === 'opencode') !== OPENCODE_SESSION.test(a.sessionId))
-      throw new E('session_required', bridge === 'opencode'
-        ? 'Converoom cannot wake this OpenCode session. Ask the owner to open it with converoom opencode, then ask again'
-        : 'This connection has no wake session. Restart Claude Code so its Converoom MCP server reconnects', 409);
+    // The transport sets the session only after checking where it came from: a Claude Code wake stream, Converoom's own
+    // OpenCode server, or Converoom's Cursor hook.
+    if (typeof a.sessionId !== 'string' || a.sessionBridge !== bridge) throw new E('session_required', SESSION_HINT[bridge], 409);
     const current = store.get<Attachment>('attachment', s.id);
     if (current?.sessionId === a.sessionId) return current;
     const pending = store.list<Permission>('permission', { roomId: r.id, status: ['pending'] })

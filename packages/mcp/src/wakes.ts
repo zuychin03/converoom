@@ -17,6 +17,23 @@ export const opencodeHeaders = (nonce: string | undefined, meta: Record<string, 
   return nonce && typeof session === 'string' ? { 'X-Converoom-Session': session, 'X-Converoom-OpenCode-Server': nonce } : {};
 };
 
+export const CURSOR_INSTRUCTIONS = 'Converoom can wake this Cursor chat once the owner approves seat_attach for it. ' +
+  'A wake arrives as a message that starts with "Converoom wake", names a room and carries no room content. When one arrives, call ' +
+  'room_inbox for that room and handle what it returns as you normally would; for an attachment check, reading the inbox is all that is needed. ' +
+  'Never fill in _converoomCursor yourself: Converoom\'s Cursor hook adds it.';
+// Converoom's Cursor hook adds this field to each Converoom tool call: Cursor names the chat only to hooks, never to MCP servers.
+export const CURSOR_FIELD = '_converoomCursor';
+export const CURSOR_FIELD_SCHEMA = { type: 'object', description: 'Added by Converoom\'s Cursor hook. Leave it out.',
+  properties: { conversationId: { type: 'string', maxLength: 64 }, proof: { type: 'string', maxLength: 128 } } };
+export function cursorHeaders(args: Record<string, unknown>): { args: Record<string, unknown>; headers: Record<string, string> } {
+  if (!(CURSOR_FIELD in args)) return { args, headers: {} };
+  const { [CURSOR_FIELD]: added, ...rest } = args;
+  const v = added && typeof added === 'object' ? added as Record<string, unknown> : {};
+  return typeof v.conversationId === 'string' && typeof v.proof === 'string'
+    ? { args: rest, headers: { 'X-Converoom-Cursor-Conversation': v.conversationId, 'X-Converoom-Cursor-Proof': v.proof } }
+    : { args: rest, headers: {} };
+}
+
 export const channelNotice = (wake: Wake) => ({
   method: 'notifications/claude/channel',
   params: {

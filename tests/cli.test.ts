@@ -138,7 +138,10 @@ it('routes bridge enable and disable through a paired owner command and refuses 
   const dataDir = await mkdtemp(join(tmpdir(), 'converoom-bridge-'));
   try {
     await expect(main(['bridge', 'toggle', 'claude', '--data-dir', dataDir])).rejects.toThrow(/bridge enable claude/);
-    await expect(main(['bridge', 'enable', 'cursor', '--data-dir', dataDir])).rejects.toThrow(/bridge enable claude/);
+    await expect(main(['bridge', 'enable', 'codex', '--data-dir', dataDir])).rejects.toThrow(/bridge enable claude, opencode or cursor/);
+    // The Cursor bridge needs Converoom registered in Cursor before it asks the owner for anything.
+    await expect(main(['bridge', 'enable', 'cursor', '--data-dir', dataDir])).rejects.toThrow(/converoom connect cursor first/);
+    await expect(main(['bridge', 'enable', 'cursor', '--hold', '45', '--data-dir', dataDir])).rejects.toThrow(/0 to 30/);
     await expect(main(['bridge', 'enable', 'claude', '--data-dir', dataDir])).rejects.toThrow(/interactive terminal/);
   } finally { await rm(dataDir, { recursive: true, force: true }); }
 });

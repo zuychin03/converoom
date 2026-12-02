@@ -11,6 +11,8 @@ export interface Actor {
   seatId?: string;
   // The MCP process an agent call came through, supplied by the transport; push wakes are bound to one.
   sessionId?: string;
+  // The push bridge whose transport vouched for sessionId.
+  sessionBridge?: 'claude' | 'opencode' | 'cursor';
 }
 export interface Event {
   id: string;

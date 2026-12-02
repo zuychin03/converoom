@@ -29,6 +29,7 @@ import { latestDiscovery } from '../../cli/src/discovery.js';
 import { BUILT_IN_TEMPLATES } from '../../../packages/core/src/templates.js';
 import { createWakeHub, SESSION_ID } from './wakes.js';
 import { createOpenCodeServer } from './opencode.js';
+import { createCursorHolds, cursorConversation } from './cursor.js';
 import { OPENCODE_SESSION } from '../../../packages/core/src/attachments.js';
 export { humanIdentity, issueBridgeCredential, ownerIdentity, revokeBridgeCredential } from './bridges.js';
 
@@ -131,7 +132,8 @@ export async function createServer(
   const rates = new Map<string, { at: number; count: number }>();
   const streams = new Set<() => void>();
   const opencode = createOpenCodeServer(runtime.core.store, runtime.dataDir, { readyMs: options.opencodeReadyMs });
-  const wakes = createWakeHub(runtime.core.store, options.wakeTickMs, opencode);
+  const cursor = createCursorHolds(runtime.core.store);
+  const wakes = createWakeHub(runtime.core.store, options.wakeTickMs, opencode, cursor);
   const browserOrigin = (request: FastifyRequest, required: boolean) => {
     if (
       (required && !request.headers.origin) ||
@@ -374,7 +376,7 @@ export async function createServer(
     browserOrigin(request, false);
     const auth = String(request.headers.authorization ?? '');
     const token = auth.startsWith('Bearer ') ? auth.slice(7) : '';
-    const principal = token ? runtime.core.store.get<Actor & { scope?: ManagedScope; remoteConnectionId?: string }>('bridge', hash(token)) : undefined;
+    const principal = token ? runtime.core.store.get<Actor & { scope?: ManagedScope; remoteConnectionId?: string; product?: string }>('bridge', hash(token)) : undefined;
     if (
       !principal ||
       principal.kind !== 'agent' ||
@@ -416,19 +418,24 @@ export async function createServer(
       }
     }
     const session = String(request.headers['x-converoom-session'] ?? '');
-    // An OpenCode session ID counts only from an MCP process that Converoom's current OpenCode server started.
-    const sessionId = SESSION_ID.test(session) ? (wakes.belongs(session, principal.principalId) ? session : undefined)
-      : OPENCODE_SESSION.test(session) && !principal.scope && opencode.accepts(String(request.headers['x-converoom-opencode-server'] ?? ''))
-        ? session : undefined;
+    const conversation = String(request.headers['x-converoom-cursor-conversation'] ?? '');
+    // An OpenCode session ID counts only from an MCP process that Converoom's current OpenCode server started, and a Cursor
+    // conversation only with the proof Converoom's Cursor hook adds.
+    const claude = SESSION_ID.test(session) && principal.product !== 'cursor' && wakes.belongs(session, principal.principalId) ? session : undefined;
+    const open = OPENCODE_SESSION.test(session) && !principal.scope && opencode.accepts(String(request.headers['x-converoom-opencode-server'] ?? ''))
+      ? session : undefined;
+    const chat = conversation && !principal.scope && principal.product === 'cursor'
+      ? cursorConversation(options.controlToken, conversation, String(request.headers['x-converoom-cursor-proof'] ?? '')) : undefined;
+    const sessionId = chat ?? claude ?? open, sessionBridge = chat ? 'cursor' as const : claude ? 'claude' as const : open ? 'opencode' as const : undefined;
     if ((request.body as { name?: unknown } | undefined)?.name === 'seat_attach' && SESSION_ID.test(session) &&
-      !(sessionId && wakes.owns(sessionId, principal.principalId)))
+      !(claude && wakes.owns(claude, principal.principalId)))
       throw new ConveroomError('wake_stream_unavailable',
         'This session has no open Converoom wake stream. Ask again in a few seconds, or restart Claude Code if it persists', 409);
     return dispatch(request, {
       kind: 'agent',
       principalId: principal.principalId,
       ownerId: principal.ownerId,
-      ...(sessionId ? { sessionId } : {}),
+      ...(sessionId ? { sessionId, sessionBridge } : {}),
     });
   });
   app.get('/agent/wakes', async (request, reply) => {
@@ -471,6 +478,17 @@ export async function createServer(
   app.post('/local/opencode/status', async (request) => {
     localAuth(request);
     return opencode.status();
+  });
+  // Converoom's Cursor hook, which runs as the owner and reads the control token from runtime.json.
+  app.post('/local/cursor/stop', async (request, reply) => {
+    localAuth(request);
+    const gone = new AbortController();
+    reply.raw.once('close', () => gone.abort());
+    return cursor.stop((request.body ?? {}) as ToolArgs, gone.signal);
+  });
+  app.post('/local/cursor/prompt', async (request) => {
+    localAuth(request);
+    return cursor.prompt((request.body ?? {}) as ToolArgs);
   });
   app.post('/local/pair', async (request) => {
     localAuth(request);
@@ -579,6 +597,7 @@ export async function createServer(
   }
   app.addHook('onClose', async () => {
     wakes.close();
+    cursor.close();
     await opencode.stop();
     for (const finish of streams) finish();
     sessions.clear();
@@ -590,6 +609,7 @@ export async function createServer(
     url,
     close: async () => {
       wakes.close();
+      cursor.close();
       await opencode.stop();
       for (const finish of streams) finish();
       await app.close();

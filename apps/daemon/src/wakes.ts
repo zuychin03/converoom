@@ -6,8 +6,8 @@ interface Stream { principalId: string; write(text: string): void; close(): void
 interface OpenCodeBridge { state(): OpenCodeServerState; perform(actions: OpenCodeAction[]): void; sync(): void }
 
 // FR-40: each Claude Code MCP process holds one wake stream; wakes go only to the session an owner attached.
-// OpenCode wakes are posted to Converoom's own OpenCode server instead.
-export function createWakeHub(store: Store, tickMs = 250, opencode?: OpenCodeBridge) {
+// OpenCode wakes are posted to Converoom's own OpenCode server instead, and Cursor's stop hooks wait in the holds.
+export function createWakeHub(store: Store, tickMs = 250, opencode?: OpenCodeBridge, cursor?: { tick(): void }) {
   const streams = new Map<string, Stream>(), principals = new Map<string, string>(), seen = new Map<string, number>(), since = Date.now();
   const tick = () => {
     for (const s of streams.values()) if (store.get('revoked', s.principalId)) s.close();
@@ -16,6 +16,7 @@ export function createWakeHub(store: Store, tickMs = 250, opencode?: OpenCodeBri
       connected: (id) => streams.has(id), lastSeen: (id) => seen.get(id), since }, opencode?.state()));
     for (const { sessionId, ...wake } of notices) streams.get(sessionId)?.write(`event: wake\ndata: ${JSON.stringify(wake)}\n\n`);
     if (actions.length) opencode?.perform(actions);
+    cursor?.tick();
   };
   // A session ID stays with the first principal that used it; the same principal reconnecting replaces its old stream.
   const belongs = (sessionId: string, principalId: string) => (principals.get(sessionId) ?? principalId) === principalId;
