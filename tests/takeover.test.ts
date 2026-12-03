@@ -103,9 +103,9 @@ it('hands a stalled coding attempt to another seat in a fresh clone from a check
   work = async (cwd) => writeFile(join(cwd, 'README.md'), 'Broken half\n');
   failFor = 'codex';
   await finished(original, { attemptId: prior.id }, 'failed');
-  await expect.poll(() => store().get<ToolArgs>('attempt', String(prior.id))?.status).toBe('quarantined');
-  // The failed turn quarantines the attempt before its process stop is recorded; takeover waits for the stop.
-  await expect.poll(() => store().get<ToolArgs>('attempt', String(prior.id))?.processStoppedAt).toBeTruthy();
+  // The failed turn's half is kept as checkpoint 2 once its process stop is recorded; the owner hands over from the last good one.
+  await expect.poll(() => store().get<ToolArgs>('attempt', String(prior.id))).toMatchObject({ status: 'completed', checkpointSeq: 2 });
+  expect(store().get<ToolArgs>('attempt', String(prior.id))?.processStoppedAt).toBeTruthy();
   failFor = undefined; work = async () => {};
   const takeover = (args: ToolArgs = {}, actor = owner) => call('attempt_takeover',
     { roomId: room.id, attemptId: prior.id, toSeatId: replacement.id, checkpoint: 1, reason: 'Original ran out of quota', ...args }, actor);

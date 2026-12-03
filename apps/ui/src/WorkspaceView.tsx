@@ -722,6 +722,10 @@ function TaskRow({
   const lease = attempt ? (num(attempt, 'leaseExpiresAt') ?? 0) : 0;
   const leaseLive = lease > now;
   const roomId = string(task, 'roomId');
+  // The attempt's latest turn failed, was cancelled or reached its limit: its work is kept and the attempt is still open.
+  const lastTurn = attempt && state.turns.filter((t) => t.attemptId === attempt.id && t.startedAt)
+    .sort((a, b) => (num(a, 'createdAt') ?? 0) - (num(b, 'createdAt') ?? 0)).at(-1);
+  const unfinished = !!lastTurn && ['failed', 'cancelled', 'uncertain'].includes(string(lastTurn, 'status'));
   let phase: [Kind, ReactNode] = ['idle', 'Planned'];
   const actions: ReactNode[] = [];
   const claim = () =>
@@ -793,7 +797,7 @@ function TaskRow({
     } else if (attemptStatus === 'checkpointing') phase = ['live', 'Saving checkpoint'];
     else if (attemptStatus === 'rolling_back') phase = ['live', 'Rolling back'];
     else if (attemptStatus === 'completed') {
-      phase = ['needs', 'Submit before the lease ends'];
+      phase = unfinished ? ['warn', 'Stopped early · work kept'] : ['needs', 'Submit before the lease ends'];
       const at = num(attempt, 'checkpointSeq') ?? 0;
       actions.push(
         <button
@@ -902,6 +906,12 @@ function TaskRow({
         ? ['ok', 'Applied']
         : ['ok', 'In a candidate']
       : ['ok', 'Accepted'];
+  if (attempt && ['quarantined', 'uncertain'].includes(attemptStatus) && roomOpen)
+    actions.push(<button key="keep" type="button" className="button small" onClick={() =>
+      openAction({ title: 'Keep work and reopen', command: 'attempt_keep', args: { roomId, attemptId: attempt.id, confirm: true }, label: 'Keep work',
+        description: `Saves what the clone at ${string(attempt, 'path')} holds as a checkpoint and reopens this attempt, so its seat can continue coding or you can submit it. The agent's process must have stopped, and a turn must have run in the clone.`,
+        fields: [{ key: 'reason', label: 'Reason', type: 'textarea', required: true }],
+      })}>Keep work</button>);
   if (attempt && (['quarantined', 'uncertain'].includes(attemptStatus) ||
     (attemptStatus === 'completed' && !leaseLive)))
     actions.push(<button key="release" type="button" className="button small" onClick={() =>
@@ -910,7 +920,7 @@ function TaskRow({
         description: `Inspect the preserved clone at ${string(attempt, 'path')}. Release retains its files and fences this generation. Active or uncertain processes must have confirmed stop before release.`,
         fields: [{ key: 'reason', label: 'Inspection and retained-work handoff', type: 'textarea', required: true }],
       })}>Inspect reservation</button>);
-  const stalled = attempt && (['quarantined', 'uncertain'].includes(attemptStatus) || (attemptStatus === 'completed' && !leaseLive));
+  const stalled = attempt && (['quarantined', 'uncertain'].includes(attemptStatus) || (attemptStatus === 'completed' && (!leaseLive || unfinished)));
   const others = workers.filter((w) => attempt && w.id !== attempt.seatId && w.mode === 'managed');
   if (attempt && stalled && roomOpen && others.length)
     actions.push(<button key="handover" type="button" className="button small" onClick={() =>

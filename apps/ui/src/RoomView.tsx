@@ -144,6 +144,7 @@ const SYSTEM_LABELS: Record<string, string> = {
   'checkpoint.unchanged': 'checkpoint',
   'checkpoint.skipped': 'checkpoint skipped',
   'attempt.rolled_back': 'rollback',
+  'attempt.kept': 'work kept',
   'turn.inspected': 'inspection',
   'workspaces.removed': 'workspaces removed',
   'bridge.authorized': 'room connection approved',
@@ -1913,6 +1914,8 @@ function systemLine(type: string, d: RecordData, ctx: EntryContext): ReactNode {
       );
     case 'attempt.rolled_back':
       return `Attempt ${string(d, 'attemptId').slice(0, 8)} rolled back to ${d.checkpoint ? 'checkpoint ' + String(d.checkpoint) : 'its starting point'} · ${string(d, 'reason')}`;
+    case 'attempt.kept':
+      return `Attempt ${string(d, 'attemptId').slice(0, 8)} reopened · work kept${d.checkpoint ? ' as checkpoint ' + String(d.checkpoint) : ''} · ${string(d, 'reason')}`;
     case 'command.cleared':
       return `Interrupted ${string(d, 'command')} cleared · its client key can run again`;
     case 'workspaces.removed': {

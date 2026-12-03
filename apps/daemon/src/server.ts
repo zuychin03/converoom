@@ -303,6 +303,7 @@ export async function createServer(
     'push_bridge_enable',
     'push_bridge_disable',
     'attempt_takeover',
+    'attempt_keep',
     'session_context_decide',
     'session_context_codex_threads',
     'session_context_import_codex',

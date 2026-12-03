@@ -134,7 +134,9 @@ export function exhaustBudgets(store: Store, roomId: string, now = Date.now()): 
 }
 function pollingDeadline(store: Store, t: Turn): number {
   const frozen = store.get<{ policy: ToolArgs }>('policy', t.roomId + ':' + t.policyVersion)?.policy;
-  const end = Number(t.startedAt ?? t.createdAt) + (t.maxTurnMs ?? Number(frozen?.maxTurnMs ?? limits.maxTurnMs));
+  // A room limit raised since the turn was requested reaches it; a shared room's turn keeps the budget its owner accepted.
+  const raised = t.remoteProposalId ? 0 : Number(store.get<Room>('room', t.roomId)?.policy.maxTurnMs ?? 0);
+  const end = Number(t.startedAt ?? t.createdAt) + (t.maxTurnMs ?? Math.max(Number(frozen?.maxTurnMs ?? limits.maxTurnMs), raised));
   return t.status === 'cancelling' && t.cancelRequestedAt ? Math.min(end, t.cancelRequestedAt + POLLING_CANCEL_ACK_MS) : end;
 }
 // External agents cannot be stopped, so an expired claim becomes uncertain instead of cancelled.
@@ -589,6 +591,7 @@ export function createCore(store: Store): Core {
         'attempt_release',
         'attempt_rollback',
         'attempt_takeover',
+        'attempt_keep',
         'review_submit',
         'repo_register',
         'managed_stop',

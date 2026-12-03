@@ -83,7 +83,7 @@
     },
     {
       "path": "packages/plugin-content/skills/converoom-room/SKILL.md",
-      "sha256": "b268db5f4fbcc9fe8baa7aa149f34db273600e762b4ae944aa82328bd33206b4"
+      "sha256": "815e7c894b90c25e06f9f44f16545d5f2e0c5583a2347cf158c63f1ff33ee036"
     },
     {
       "path": "native/bin/win32-x64/converoom-supervisor.exe",
@@ -91,7 +91,7 @@
     },
     {
       "path": "README.md",
-      "sha256": "722cc6bf80abc18c200c48a4b11e7a9681a31adc8464938e9205a364391be975"
+      "sha256": "d282d56a5ede25c1ee29197b6f65bb765865dad645c5961ff30fab0f4404bdd6"
     },
     {
       "path": "docs/WINDOWS_SHARED_PILOT.md",

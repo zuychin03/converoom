@@ -196,6 +196,8 @@ export function transcriptMarkdown(t: TranscriptSource): string {
       d.reason === 'budget' ? 'the checkpoint storage limit was reached' : 'the clone could not be read'}.`,
     'attempt.rolled_back': (d) => reason(`Attempt ${code(String(d.attemptId).slice(0, 8))} rolled back to ${
       Number(d.checkpoint) ? 'checkpoint ' + Number(d.checkpoint) : 'its starting point'}, tree ${code(d.treeDigest)}`, d.reason),
+    'attempt.kept': (d) => reason(`Attempt ${code(String(d.attemptId).slice(0, 8))} reopened by the owner; its work is kept${
+      Number(d.checkpoint) ? ' as checkpoint ' + Number(d.checkpoint) : ''}`, d.reason),
     'command.cleared': (d) => `Interrupted ${inline(d.command)} cleared; its client key can run again.`,
     'workspaces.removed': (d) => `Removed ${plural(items(d.removed).length, 'coding workspace')} (${Number(d.bytes)} bytes) after the owner confirmed a cleanup preview.`,
     'bridge.authorized': (d) => `Room connection approved for a participant bridge, membership generation ${Number(d.generation)}.`,

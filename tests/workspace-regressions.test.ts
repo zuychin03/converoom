@@ -388,11 +388,13 @@ it('retains an uncertain worker reservation until its asynchronous close confirm
       attemptId: attempt.id, prompt: 'Fail during execution' });
     await call('permission_grant', { requestId: turn.permissionRequestId });
     await expect.poll(() => runtime.core.store.get<Turn>('turn', String(turn.id))?.status).toBe('uncertain');
+    // The attempt stays with its turn until the close confirms the stop, and is then kept open, not locked.
     await expect(call('attempt_release', { roomId: room.id, attemptId: attempt.id,
-      confirm: true, reason: 'Close has not confirmed stop' })).rejects.toThrow(/stop|uncertain/i);
+      confirm: true, reason: 'Close has not confirmed stop' })).rejects.toMatchObject({ code: 'release_refused' });
+    expect(runtime.core.store.get<ToolArgs>('attempt', String(attempt.id))?.status).toBe('running');
     finishClose(true);
-    await expect.poll(() => runtime.core.store.get<ToolArgs>('attempt', String(attempt.id))?.processStoppedAt)
-      .toEqual(expect.any(Number));
+    await expect.poll(() => runtime.core.store.get<ToolArgs>('attempt', String(attempt.id)))
+      .toMatchObject({ status: 'completed', processStoppedAt: expect.any(Number) });
     expect(await call('attempt_release', { roomId: room.id, attemptId: attempt.id,
       confirm: true, reason: 'Owned worker stopped' })).toMatchObject({ released: attempt.id });
   } finally {

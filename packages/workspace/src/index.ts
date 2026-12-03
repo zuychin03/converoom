@@ -1545,6 +1545,35 @@ export function mountWorkspace(
     ev(a, roomId, 'attempt.released', { attemptId: at.id, reason, workspacePreserved: true });
     return { released: at.id, workspacePreserved: true };
   }));
+  // An attempt can be left locked after a turn ran in it: the stop was confirmed late, the lease ran out, or an earlier build
+  // locked it. The owner reopens it once its worker has stopped, and what the clone holds is saved as a checkpoint.
+  core.register('attempt_keep', (a, x) => journal(a, 'attempt_keep', x, async () => {
+    const roomId = str(x, 'roomId'), room = workspaceAccess(a, roomId);
+    core.requireOwner(a, roomId);
+    const at = get<Attempt>('attempt', str(x, 'attemptId')), reason = redactPublic(str(x, 'reason', 1000)).trim();
+    const locked = (current: Attempt) => ['quarantined', 'uncertain'].includes(current.status) &&
+      current.generation === task(roomId, current.taskId).generation;
+    const last = s.list<Turn & { startedAt?: number }>('turn', { roomId }).filter((t) => t.attemptId === at.id && t.startedAt)
+      .sort((t1, t2) => t1.createdAt - t2.createdAt).at(-1);
+    if (at.roomId !== roomId || x.confirm !== true || !locked(at) || !last)
+      throw new E('keep_refused', 'Only the task\'s current attempt can be reopened, while it is locked and after a turn has run in it', 409);
+    if (!workerStopped(at)) throw new E('active_worker', 'The previous worker must be confirmed stopped first', 409);
+    if ((await canonicalRoot(at.path)) !== (await canonicalRoot(join(dataDir, 'workspaces', at.id))))
+      throw new E('worker_binding', 'The attempt\'s clone is not where Converoom made it', 409);
+    const submissionDeadline = Date.now() + 1800000;
+    s.transaction(() => {
+      const current = get<Attempt>('attempt', at.id);
+      if (!locked(current) || !workerStopped(current)) throw new E('keep_refused', 'The attempt changed; inspect it again', 409);
+      s.put('attempt', at.id, { ...current, status: 'checkpointing', submissionDeadline, leaseExpiresAt: submissionDeadline });
+      s.put('resource', at.resourceId, { ...get<ToolArgs>('resource', at.resourceId), status: 'active' });
+    });
+    if (!executionEnvironments.has(at.id)) await provision(at.id, get<Profile>('profile', at.profileId));
+    await checkpoint(at.id, last.id);
+    const kept = get<Attempt>('attempt', at.id);
+    authority(s, a, room, 'attempt.kept', { attemptId: at.id, taskId: at.taskId, generation: at.generation,
+      checkpoint: kept.checkpointSeq ?? 0, treeDigest: kept.treeDigest ?? kept.effectiveBase, reason });
+    return kept;
+  }));
   // FR-61: a stalled attempt's task moves to another managed seat in a fresh clone, seeded from a kept checkpoint or the base.
   core.register('attempt_takeover', (a, x) =>
     journal(a, 'attempt_takeover', x, async () => {
@@ -1629,7 +1658,8 @@ export function mountWorkspace(
       throw new E('forbidden', 'Only the owner, the attempt\'s worker or the host can read its checkpoints', 403);
     return at;
   };
-  // FR-55: runs once a completed coding turn's process stop is confirmed, so nothing else writes to the clone.
+  // FR-55: runs once a coding turn's process stop is confirmed, so nothing else writes to the clone. A turn that failed,
+  // was cancelled or reached its limit is checkpointed like a completed one, which keeps its work.
   const checkpoint = async (attemptId: string, turnId: string) => {
     const at = get<Attempt>('attempt', attemptId);
     if (at.status !== 'checkpointing') return;

@@ -263,7 +263,7 @@ export const limitsAction = (roomId: string, policy: RecordData, sharedCopy = fa
     { key: 'roomMinutes', label: 'Room time limit in minutes', type: 'number', min: 0, value: minutes(num(policy, 'maxDurationMs')),
       hint: 'Leave empty for no limit. When the time is used up, new turns are refused.' },
     { key: 'turnMinutes', label: 'Longest turn in minutes', type: 'number', min: 1, max: 1440, required: true, value: minutes(num(policy, 'maxTurnMs') ?? 3600000),
-      hint: 'A turn still running after this is stopped, which frees its seat.' },
+      hint: 'A turn still running after this is stopped, which frees its seat. A coding turn keeps its work so far. Raising this also gives a turn that is already running more time.' },
     { key: 'maxMentionHops', label: 'Agent wakes in a row', type: 'number', min: 1, max: 1000, required: true, value: String(num(policy, 'maxMentionHops') ?? 20),
       hint: 'How many times agents may wake each other after your message before the chain stops.' },
     { key: 'maxRounds', label: 'Rounds', type: 'number', min: 1, max: 1000, required: true, value: String(num(policy, 'maxRounds') ?? 20),

@@ -88,7 +88,7 @@ export async function createRuntime(
     core = createCore(store),
     workspace = mountWorkspace(core, dataDir, { checkpointBudget: options.checkpointBudget }),
     participant = mountParticipant(core, dataDir, options.remoteTransport, options.remoteFetch);
-  const active = new Map<string, { session?: ManagedSession; turn: Turn; cancelAt?: number }>(),
+  const active = new Map<string, { session?: ManagedSession; turn: Turn; cancelAt?: number; deadline?: () => number; endedAt?: number }>(),
     executions = new Set<Promise<void>>();
   let stopped = false,
     ticking = false,
@@ -119,7 +119,13 @@ export async function createRuntime(
     );
   };
   // The longest a turn may run under the policy version it was queued with.
-  const turnMs = (t: Turn) => Number(store.get<{ policy: ToolArgs }>('policy', t.roomId + ':' + t.policyVersion)?.policy.maxTurnMs ?? 3600000);
+  // A room limit raised after the turn was requested reaches it, also while it runs; a lowered one applies from the next turn.
+  // A shared room's turn keeps the budget its owner accepted.
+  const turnMs = (t: Turn) => {
+    const frozen = Number(store.get<{ policy: ToolArgs }>('policy', t.roomId + ':' + t.policyVersion)?.policy.maxTurnMs ?? 3600000);
+    return t.remoteProposalId || t.maxTurnMs !== undefined ? frozen
+      : Math.max(frozen, Number(store.get<Room>('room', t.roomId)?.policy.maxTurnMs ?? 0));
+  };
   const permission = async (t: Turn, s: Seat, cwd: string, scope: ToolArgs) => {
     const actor: Actor = { kind: 'agent', principalId: s.principalId, ownerId: s.ownerId };
     const request = (await core.dispatch(actor, 'permission_request', {
@@ -162,7 +168,7 @@ export async function createRuntime(
     const entry = active.get(t.id)!;
     let attempt: Attempt | undefined;
     let bridge: Awaited<ReturnType<typeof managedBridge>> | undefined;
-    let nativeStartupBegan = false, promptSent = false, startupStopped = false;
+    let nativeStartupBegan = false, promptSent = false, startupStopped = false, attemptRan = false;
     let unpublished: string | undefined;
     try {
       let cwd = join(dataDir, 'sessions', s.id);
@@ -252,6 +258,7 @@ export async function createRuntime(
         attempt = { ...admittedAttempt!, status: 'running', sessionId: session.id,
           wallDeadline: Date.now() + turnMs(t), leaseExpiresAt: Date.now() + 60000 };
         store.put('attempt', attempt.id, attempt);
+        attemptRan = true;
       }
       emit(t, 'turn.started', {
         turnId: t.id,
@@ -277,15 +284,20 @@ export async function createRuntime(
         ? attempt.wallDeadline - Date.now()
         : Math.min(Number(frozen.maxTurnMs), t.maxTurnMs ?? Number(frozen.maxTurnMs),
           remoteDeadline === undefined ? Infinity : Math.max(0, remoteDeadline - Date.now()));
+      const begun = Date.now(), first = begun + max;
+      entry.deadline = () => t.remoteProposalId || t.maxTurnMs !== undefined ? first : Math.max(first, begun + turnMs(t));
       let timer: NodeJS.Timeout | undefined;
       promptSent = true;
       const answer = await Promise.race([
         session.prompt(prompt),
         new Promise<never>((_, reject) => {
-          timer = setTimeout(
-            () => reject(new ConveroomError('turn_timeout', 'Turn wall-time exceeded')),
-            max,
-          );
+          // Read again when it is reached: the owner may have raised the room's turn limit meanwhile.
+          const arm = () => {
+            const left = entry.deadline!() - Date.now();
+            if (left > 0) timer = setTimeout(arm, left);
+            else reject(new ConveroomError('turn_timeout', 'Turn wall-time exceeded'));
+          };
+          arm();
         }),
       ]).finally(() => clearTimeout(timer));
       const current = store.get<Turn>('turn', t.id)!;
@@ -349,8 +361,9 @@ export async function createRuntime(
         ...(unpublished ? { retainedAnswer: retainAnswer(unpublished) } : {}),
       });
       emit(t, 'turn.' + status, { turnId: t.id, error: message, failure, ...(unpublished ? { answerRetained: true } : {}) });
-      // An amended coding turn whose cancel was confirmed keeps its attempt for the continuation.
-      if (attempt && !(status === 'cancelled' && current.amendDirectiveId)) {
+      // A turn refused before its agent started in the clone locks the attempt. One that ran is settled below, where its work
+      // is kept once its process stop is confirmed, as an amended turn's attempt is kept for the continuation.
+      if (attempt && !attemptRan && !(status === 'cancelled' && current.amendDirectiveId)) {
         store.put('attempt', attempt.id, {
           ...store.get<Attempt>('attempt', attempt.id)!,
           status: 'quarantined',
@@ -368,11 +381,24 @@ export async function createRuntime(
         const current = store.get<Attempt>('attempt', attempt.id)!;
         const ended = store.get<Turn>('turn', t.id);
         const completed = ended?.status === 'completed' || (ended?.status === 'cancelled' && !!ended.amendDirectiveId);
+        // A turn that ran and then failed, was cancelled or reached its limit keeps what it changed. Its process has stopped,
+        // so nothing else writes to the clone: the work is saved as a checkpoint and the attempt stays open.
+        const kept = !completed && attemptRan && current.status === 'running';
         const submissionDeadline = Date.now() + 1800000;
         store.put('attempt', attempt.id, { ...current, processStoppedAt: Date.now(),
-          ...(completed ? { status: 'checkpointing', submissionDeadline,
+          ...(completed || kept ? { status: 'checkpointing', submissionDeadline,
             leaseExpiresAt: submissionDeadline } : {}) });
-        if (completed) await workspace.checkpoint(attempt.id, t.id);
+        if (completed || kept) await workspace.checkpoint(attempt.id, t.id);
+        const last = store.get<Turn & { failure?: string }>('turn', t.id)!;
+        if (kept && ['failed', 'uncertain'].includes(last.status)) {
+          const saved = store.get<Attempt>('attempt', attempt.id)!;
+          const seq = saved.checkpointSeq && store.get<{ status: string }>('checkpoint', saved.id + ':' + saved.checkpointSeq)?.status === 'kept'
+            ? saved.checkpointSeq : 0;
+          store.put('turn', t.id, { ...last, repair: saved.treeDigest === ''
+            ? 'Its work is still in the clone but could not be saved as a checkpoint. Submit it or release the reservation.'
+            : 'Its work so far is kept in the clone' + (seq ? ' as checkpoint ' + seq : '') + '. Continue coding, submit it or hand it over.' +
+              (last.failure === 'turn_timeout' ? ' Raise the turn limit under Change limits first if it needs longer.' : '') });
+        }
       }
       if (!confirmed) {
         const current = store.get<Turn>('turn', t.id)!;
@@ -432,13 +458,19 @@ export async function createRuntime(
         if (['quarantined', 'uncertain'].includes(at.status)) await workspace.revoke(at.id);
       for (const at of store.list<Attempt>('attempt', { status: ['ready', 'running'] }))
         if (['ready', 'running'].includes(at.status)) {
-          const running = [...active.values()].some((v) => v.turn.attemptId === at.id);
-          if (running && at.wallDeadline > Date.now())
+          const running = [...active.values()].find((v) => v.turn.attemptId === at.id);
+          const wallDeadline = Math.max(at.wallDeadline, running?.deadline?.() ?? 0);
+          const live = running && ['dispatching', 'running', 'cancelling'].includes(String(store.get<Turn>('turn', running.turn.id)?.status));
+          if (running && !live) running.endedAt ??= Date.now();
+          if (running && live && wallDeadline > Date.now())
             store.put('attempt', at.id, {
               ...at,
-              leaseExpiresAt: Math.min(Date.now() + 60000, at.wallDeadline),
+              wallDeadline,
+              leaseExpiresAt: Math.min(Date.now() + 60000, wallDeadline),
             });
-          else if (at.leaseExpiresAt < Date.now()) {
+          // A turn that has just ended or reached its limit is settled where it ran, which keeps its work once its process
+          // has stopped. One whose process is still not confirmed stopped a minute later is locked here instead.
+          else if (at.leaseExpiresAt < Date.now() && !(running && Date.now() < (running.endedAt ?? at.wallDeadline) + 60000)) {
             store.put('attempt', at.id, { ...at, status: 'quarantined' });
             store.put('resource', at.resourceId, {
               ...(store.get('resource', at.resourceId) as ToolArgs),
