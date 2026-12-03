@@ -3,11 +3,11 @@
   "assets": [
     {
       "path": "dist/cli.js",
-      "sha256": "ccb1565e435a1ebf22a9a182e7c9d7317bb87c1642f7a90c6db26d772d930a76"
+      "sha256": "f3559398e32a8c2742860f87eb58da8144c48b6e8bdf878801c2b9abf0d27d8c"
     },
     {
       "path": "dist/cli.js.map",
-      "sha256": "fc4753550b52ff5e3b438a2f7896d9dfeb27c817c2413299e764a5dcf3e10f88"
+      "sha256": "dcb342a0ffd6d536b7ff6346c2ccc2154b0b5273480f4fb590c21cf51695f318"
     },
     {
       "path": "dist/cursor-hook.js",
@@ -19,11 +19,11 @@
     },
     {
       "path": "dist/server.js",
-      "sha256": "852c2f4af04b4508e039ac0efa32fe622ab8345d28a714e7eae2044955c2ce30"
+      "sha256": "c8827181d0b8cb72088b0b167956f114e2714653d262e93fcfa7a324265d8198"
     },
     {
       "path": "dist/server.js.map",
-      "sha256": "b6e4e94d087a193625059bbb6f3e8fbece82609dcdec4f40de1c7ea7b296add2"
+      "sha256": "4056e8cc768e1c4d3a2e6bb65fc11d800bd5f3ff47b01d4ff6716f1a81b17167"
     },
     {
       "path": "dist/ui/assets/hubot-sans-latin-ext-wdth-normal-BuZvgPRv.woff2",
@@ -38,12 +38,12 @@
       "sha256": "809306f8444febde9c633c98531c6db7d3505735545b2369881e8cce511a31f9"
     },
     {
-      "path": "dist/ui/assets/index-BK61Svw5.css",
-      "sha256": "f9b406c5cc90758afc872543eb7161552c69981d5b9c65a1d624775f0f88329a"
+      "path": "dist/ui/assets/index-C2CJZVIz.css",
+      "sha256": "594db52e41ba8bf18ae6d8ecc3117cb801aaf54f2c5572c300dce81eee6c9ef6"
     },
     {
-      "path": "dist/ui/assets/index-D4ha3Rlb.js",
-      "sha256": "754c71c8a8973f91a47119368dcd3cad5f7eddd8ccc19fd036e9f404421a1525"
+      "path": "dist/ui/assets/index-Ci65wm7x.js",
+      "sha256": "70161c3d522f20539879cc7315d3d12c4ef1b5a6890177d9c480415a693fedee"
     },
     {
       "path": "dist/ui/assets/martian-mono-cyrillic-ext-wght-normal-DAknEryR.woff2",
@@ -75,7 +75,7 @@
     },
     {
       "path": "dist/ui/index.html",
-      "sha256": "3120c0c19235872149a395a640f7c8d55a7f36d3f0a80521ab14b1f8a43bef5b"
+      "sha256": "0dce167d92fdd73a6a66f716cd23053824ce51dce13ff67b30373195f916ec12"
     },
     {
       "path": "plugins/README.md",
@@ -91,7 +91,7 @@
     },
     {
       "path": "README.md",
-      "sha256": "d282d56a5ede25c1ee29197b6f65bb765865dad645c5961ff30fab0f4404bdd6"
+      "sha256": "fc0274f1d28a9604675a608ddeb0e6aeacf04d9ee83918933fc4f02bd54d387d"
     },
     {
       "path": "docs/WINDOWS_SHARED_PILOT.md",

@@ -14,6 +14,8 @@ import type { Attempt } from '../packages/workspace/src/index.js';
 // The browser flows click through each approval, so their rooms ask for every turn and tool.
 process.env.CONVEROOM_APPROVALS = 'ask';
 const dir = await mkdtemp(join(tmpdir(), 'converoom-browser-'));
+// A UI built elsewhere can be served, so the flows can run without replacing the build a running Converoom serves.
+const uiDir = process.env.CONVEROOM_E2E_UI_DIR ?? join(process.cwd(), 'dist', 'ui');
 const runtime = await createRuntime(dir, { noScheduler: true });
 let terminalCode = '';
 const server = await createServer(runtime, {
@@ -21,10 +23,10 @@ const server = await createServer(runtime, {
   pairingCode: 'browser-fixture-pair',
   controlToken: 'browser-fixture-control',
   onPairingCode: (code) => { terminalCode = code; },
-  uiDir: join(process.cwd(), 'dist', 'ui'),
+  uiDir,
 });
 const origin = 'https://room.example.ts.net:43319';
-const shared = await createSharedServer(runtime.core, { enabled: true, origin, roomTools: true, uiDir: join(process.cwd(), 'dist', 'ui'),
+const shared = await createSharedServer(runtime.core, { enabled: true, origin, roomTools: true, uiDir,
   clients: [{ client_id: 'participant-bridge', redirect_uris: ['http://127.0.0.1:50181/oauth/callback'], token_endpoint_auth_method: 'none' }] });
 const cert = await readFile(new URL('./fixtures/shared-tls-cert.pem', import.meta.url));
 const agent = new Agent({ ca: cert, lookup: (_hostname, _options, callback) => callback(null, [{ address: '127.0.0.1', family: 4 }]) });
@@ -48,7 +50,7 @@ const participant = await createRuntime(join(dir, 'participant'), { remoteFetch:
   startSession: async (product) => { nativeStarts++; return { id: 'browser-native-fixture', product, capabilities: ['prompt', 'cancel'],
     prompt: async () => 'Public browser fixture answer', cancel: async () => {}, close: async () => true }; } });
 const participantServer = await createServer(participant, { port: 43320, pairingCode: 'participant-fixture-pair', controlToken: 'participant-fixture-control',
-  onPairingCode: (code) => { participantCode = code; }, uiDir: join(process.cwd(), 'dist', 'ui') });
+  onPairingCode: (code) => { participantCode = code; }, uiDir });
 // A coding room with one task claimed on a fresh repository holding these files.
 async function claimedAttempt(title: string, files: Record<string, string>, extraScope: string[]) {
   const owner = humanIdentity(runtime);
@@ -68,6 +70,11 @@ async function claimedAttempt(title: string, files: Record<string, string>, extr
   await call('task_plan', { roomId: room.id, repoId: repo.id, tasks: [{ id: 'iterate', title: 'Iterate on the readme', acceptance: 'Reviewed',
     scopePaths, dependsOn: [], profileId: profile.id }] });
   return { room, call, attempt: await call('task_claim', { roomId: room.id, taskId: 'iterate', seatId: seat.id }) };
+}
+async function body(request: AsyncIterable<Buffer>) {
+  const chunks: Buffer[] = [];
+  for await (const chunk of request) chunks.push(chunk);
+  return chunks.length ? JSON.parse(Buffer.concat(chunks).toString('utf8')) as unknown : {};
 }
 const fixtureControl = createHttpServer(async (request, response) => {
   const requestUrl = new URL(request.url ?? '/', 'http://127.0.0.1');
@@ -167,6 +174,20 @@ const fixtureControl = createHttpServer(async (request, response) => {
     response.end(JSON.stringify({ roomId: room.id, manifestId: manifest.id }));
     return;
   }
+  // The review room's submission is sent back and a second one made, so the task shows a newer manifest.
+  if (request.method === 'POST' && requestUrl.pathname === '/resubmit') {
+    const owner = humanIdentity(runtime), roomId = String(requestUrl.searchParams.get('roomId'));
+    const call = (name: string, args: ToolArgs) => runtime.core.dispatch(owner, name, { ...args, clientKey: crypto.randomUUID() }) as Promise<ToolArgs>;
+    await call('review_submit', { roomId, manifestId: requestUrl.searchParams.get('manifestId'), verdict: 'reject', reason: 'Fixture rework' });
+    const worker = runtime.core.store.list<Seat>('seat', { roomId }).find((s) => s.name === 'Worker')!;
+    const attempt = await call('task_claim', { roomId, taskId: 'iterate', seatId: worker.id });
+    await writeFile(join(String(attempt.path), 'README.md'), 'one\ntwo\nthree\nRESUBMITTED\n');
+    const manifest = await call('task_submit', { roomId, attemptId: attempt.id });
+    await call('verification_request', { roomId, manifestId: manifest.id });
+    response.writeHead(200, { 'content-type': 'application/json' });
+    response.end(JSON.stringify({ manifestId: manifest.id, resultDigest: manifest.resultDigest }));
+    return;
+  }
   // A reviewed combined candidate, ready to export.
   if (request.method === 'POST' && requestUrl.pathname === '/export') {
     const { room, attempt, call } = await claimedAttempt(requestUrl.searchParams.get('title') ?? 'Export room', { 'README.md': 'one\n' }, []);
@@ -243,7 +264,48 @@ const fixtureControl = createHttpServer(async (request, response) => {
     store.put('checkpoint', record.id, record);
     store.put('attempt', at.id, { ...at, status: 'quarantined', treeDigest: current.digest, checkpointSeq: record.seq, processStoppedAt: Date.now() });
     const worker = store.list<Seat>('seat', { roomId: String(room.id) }).find((s) => s.name === 'Worker')!;
+    // The turn that left the attempt locked: it ran, failed, and its process stop was confirmed afterwards.
+    const turnId = crypto.randomUUID(), began = Date.now() - 60000;
+    store.put('turn', turnId, { id: turnId, roomId: room.id, seatId: worker.id, attemptId: at.id, prompt: 'Change the readme', status: 'failed',
+      failure: 'quota_exhausted', error: 'Usage limit reached', createdAt: began, startedAt: began, dispatchBoundaryAt: began, sessionId: 'fixture',
+      policyVersion: room.policyVersion });
     await call('room_post', { roomId: room.id, text: 'Which index should we add?', mentions: [{ seatId: worker.id, intent: 'question' }] });
+    response.writeHead(200, { 'content-type': 'application/json' });
+    response.end(JSON.stringify({ roomId: room.id }));
+    return;
+  }
+  // Discussion rooms in the order given, the first holding enough messages to scroll its catalogue.
+  if (request.method === 'POST' && requestUrl.pathname === '/rooms') {
+    const owner = humanIdentity(runtime), { titles = [], messages = 0 } = await body(request) as { titles?: string[]; messages?: number };
+    const call = (name: string, args: ToolArgs) => runtime.core.dispatch(owner, name, { ...args, clientKey: crypto.randomUUID() }) as Promise<ToolArgs>;
+    const ids: string[] = [];
+    for (const title of titles) ids.push(String((await call('room_create', { title, objective: 'Fixture room' })).id));
+    for (let i = 1; i <= messages; i++) await call('room_post', { roomId: ids[0], text: 'Filler message ' + i });
+    response.writeHead(200, { 'content-type': 'application/json' });
+    response.end(JSON.stringify({ ids }));
+    return;
+  }
+  // A message the open browser did not send, so it reaches the page only through the event stream or a refresh.
+  if (request.method === 'POST' && requestUrl.pathname === '/post') {
+    const { roomId, text } = await body(request) as { roomId: string; text: string };
+    await runtime.core.dispatch(humanIdentity(runtime), 'room_post', { roomId, text, clientKey: crypto.randomUUID() });
+    response.writeHead(204).end();
+    return;
+  }
+  // Two threads, a question in Thread B, its answer in Thread A, and an unthreaded note far enough up to need scrolling.
+  if (request.method === 'POST' && requestUrl.pathname === '/jumps') {
+    const owner = humanIdentity(runtime);
+    const call = (actor: Actor, name: string, args: ToolArgs) => runtime.core.dispatch(actor, name, { ...args, clientKey: crypto.randomUUID() }) as Promise<ToolArgs>;
+    const room = await call(owner, 'room_create', { title: requestUrl.searchParams.get('title') ?? 'Jump room', objective: 'Move between threads' });
+    const worker = await call(owner, 'seat_add', { roomId: room.id, name: 'Worker', product: 'claude', mode: 'polling' });
+    const a = await call(owner, 'thread_create', { roomId: room.id, title: 'Thread A' });
+    const b = await call(owner, 'thread_create', { roomId: room.id, title: 'Thread B' });
+    const question = await call(owner, 'room_post', { roomId: room.id, threadId: b.id, text: 'Which table owns the index?',
+      mentions: [{ seatId: worker.id, intent: 'question' }] });
+    await call(owner, 'room_post', { roomId: room.id, text: 'Unthreaded fixture note' });
+    for (let i = 1; i <= 24; i++) await call(owner, 'room_post', { roomId: room.id, text: 'Filler message ' + i });
+    await call({ kind: 'agent', principalId: String(worker.principalId), ownerId: owner.ownerId }, 'room_post',
+      { roomId: room.id, threadId: a.id, text: 'The rooms table owns it', replyToId: question.id });
     response.writeHead(200, { 'content-type': 'application/json' });
     response.end(JSON.stringify({ roomId: room.id }));
     return;

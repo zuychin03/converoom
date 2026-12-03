@@ -84,8 +84,9 @@ export function createClient(transport: Transport = (url, init) => fetch(url, in
     },
     async session() {
       const value = await request(shared ? '/shared/v1/session' : '/api/session');
+      // Reported as a refused session, so the app asks to pair or join again instead of offering Retry.
       if (!isRecord(value) || typeof value.csrf !== 'string' || !value.csrf)
-        throw new Error('Invalid browser session. Pair this browser again.');
+        throw new ApiError('Invalid browser session. Pair this browser again.', 401);
       csrf = value.csrf;
       if (shared) { roomId = string(value, 'roomId'); generation = Number(value.generation); }
       return value;

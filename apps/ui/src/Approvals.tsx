@@ -1,19 +1,32 @@
 import { useState } from 'react';
 import { string, type RecordData } from './api.js';
-import { grantAction } from './actions.js';
+import { grantAction, scopeTitle } from './actions.js';
 import { Countdown, Empty, ErrorNotice, Status, type Action, type Run } from './components.js';
 import { agentWaitEnds, fmtBytes, num } from './model.js';
+
+// The room a slip belongs to opens that room, so a request can be read in its discussion first.
+function SlipRoom({ name, open }: { name: string; open?: () => void }) {
+  return open ? (
+    <button type="button" className="text-button slip-room" onClick={open}>
+      {name}
+    </button>
+  ) : (
+    <span className="slip-room">{name}</span>
+  );
+}
 
 export function GrantSlip({
   permission,
   roomTitle,
   compact = false,
   openAction,
+  openRoom,
 }: {
   permission: RecordData;
   roomTitle?: string;
   compact?: boolean;
   openAction: (action: Action) => void;
+  openRoom?: () => void;
 }) {
   const action = string(permission, 'action').replaceAll('_', ' ');
   const digest = string(permission, 'scopeDigest');
@@ -38,7 +51,7 @@ export function GrantSlip({
       <div className="slip-head">
         <Status kind="needs">Needs you</Status>
         <h3 className="slip-title">{action}</h3>
-        {roomTitle && <span className="slip-room">{roomTitle}</span>}
+        {roomTitle && <SlipRoom name={roomTitle} open={openRoom} />}
       </div>
       <p className="slip-summary">{string(permission, 'summary', 'Review the scope below.')}</p>
       <dl className="slip-meta">
@@ -64,7 +77,7 @@ export function GrantSlip({
         </div>
       </dl>
       <details className="raw" open={!compact}>
-        <summary>{transfer ? 'Exact transfer request' : plan ? 'Exact round-robin plan' : attach ? 'Exact attach request' : 'Exact execution scope'}</summary>
+        <summary>{scopeTitle(permission)}</summary>
         <pre tabIndex={0}>{JSON.stringify(permission.scope, null, 2)}</pre>
       </details>
       <div className="slip-actions">
@@ -80,11 +93,12 @@ export function GrantSlip({
 }
 
 // FR-63: an agent's context import waits here privately; only an approval adds it to the room.
-export function ContextSlip({ request, requester, read, openAction }: {
+export function ContextSlip({ request, requester, read, openAction, openRoom }: {
   request: RecordData;
   requester: string;
   read: Run;
   openAction: (action: Action) => void;
+  openRoom?: () => void;
 }) {
   const [excerpt, setExcerpt] = useState<string>();
   const [error, setError] = useState('');
@@ -105,7 +119,7 @@ export function ContextSlip({ request, requester, read, openAction }: {
       <div className="slip-head">
         <Status kind="needs">Needs you</Status>
         <h3 className="slip-title">context import</h3>
-        <span className="slip-room">{destination}</span>
+        <SlipRoom name={destination} open={openRoom} />
       </div>
       <p className="slip-summary">{requester} asks to import “{title}” from {string(request, 'product')}.</p>
       <p className="slip-summary">{reach}</p>
@@ -143,6 +157,7 @@ export function ApprovalQueue({
   contextRequests = [],
   seats = [],
   read,
+  openRoom,
 }: {
   permissions: RecordData[];
   rooms: RecordData[];
@@ -150,7 +165,9 @@ export function ApprovalQueue({
   contextRequests?: RecordData[];
   seats?: RecordData[];
   read?: Run;
+  openRoom?: (roomId: string) => void;
 }) {
+  const opener = (roomId: unknown) => (openRoom && typeof roomId === 'string' && rooms.some((room) => room.id === roomId) ? () => openRoom(roomId) : undefined);
   return (
     <section className="approvals" aria-labelledby="approvals-title">
       <div className="page-head">
@@ -163,7 +180,7 @@ export function ApprovalQueue({
       {read && contextRequests.length > 0 && (
         <div className="slip-list">
           {contextRequests.map((request) => (
-            <ContextSlip key={string(request, 'id')} request={request} read={read} openAction={openAction}
+            <ContextSlip key={string(request, 'id')} request={request} read={read} openAction={openAction} openRoom={opener(request.roomId)}
               requester={string(seats.find((s) => s.id === request.seatId) ?? {}, 'name', 'An agent')} />
           ))}
         </div>
@@ -185,6 +202,7 @@ export function ApprovalQueue({
                 string(permission, 'roomId'),
               )}
               openAction={openAction}
+              openRoom={opener(permission.roomId)}
             />
           ))}
         </div>

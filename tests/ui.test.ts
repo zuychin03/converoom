@@ -1,8 +1,9 @@
 import { describe, expect, it, vi } from 'vitest';
 import { createClient, ApiError, parseSnapshot } from '../apps/ui/src/api.js';
-import { autoModeAction, createRoomAction, forgetToolAction, grantAction, limitsAction, projectFolderAction, roundRobinAction, seatProfileAction, templateRoomAction } from '../apps/ui/src/actions.js';
+import { autoModeAction, createRoomAction, forgetToolAction, grantAction, limitsAction, projectFolderAction, roundRobinAction, scopeTitle, seatProfileAction, templateRoomAction } from '../apps/ui/src/actions.js';
 import { attachmentState, capabilityLine, profileLabel, slotChoices, slotSeat, commandLabel, failureLabel, fmtBytes, interruptedFor, liveRoomId, readiness, requestDetails, roomEvents, rosterOptions, seatState, turnEvidence, turnKind, turnTarget, visibleTurn, withEarlier, workerSeat } from '../apps/ui/src/model.js';
 import { coalesce } from '../apps/ui/src/refresh.js';
+import { openExternal } from '../apps/ui/src/components.js';
 import { roomStatus } from '../apps/ui/src/RoomView.js';
 
 describe('browser command boundary', () => {
@@ -77,6 +78,19 @@ describe('browser command boundary', () => {
     const execution = grantAction({ ...request, action: 'turn_execute' });
     expect(execution).toMatchObject({ title: 'Grant this exact request', command: 'permission_grant', label: 'Grant permission' });
     expect(execution.confirm).toContain('This authorises local execution until');
+  });
+  it('shows the exact scope in each grant confirmation under the slip\'s own heading, and leaves remembering a tool unchecked', () => {
+    const request = { id: 'request', scopeDigest: 'digest', expiresAt: 0 };
+    const scope = { product: 'antigravity', request: { toolCall: { kind: 'other', name: 'mcp_mail_send' } } };
+    const tool = grantAction({ ...request, action: 'vendor_tool', scope });
+    expect(tool.scope).toEqual({ title: 'Exact execution scope', value: scope });
+    expect(tool.fields).toEqual([expect.objectContaining({ key: 'remember', type: 'checkbox' })]);
+    expect(tool.fields?.[0]?.value).toBeUndefined();
+    expect(grantAction({ ...request, action: 'host_transfer', scope: { seatId: 'seat' } }).scope?.title).toBe('Exact transfer request');
+    expect(grantAction({ ...request, action: 'round_robin', scope: { seats: [] } }).scope?.title).toBe('Exact round-robin plan');
+    expect(grantAction({ ...request, action: 'seat_attach', scope: {} }).scope).toEqual({ title: 'Exact attach request', value: {} });
+    expect(grantAction({ ...request, action: 'context_pin', scope: { text: 'Keep it' } }).scope?.title).toBe(scopeTitle({ action: 'context_pin' }));
+    expect(grantAction({ ...request, action: 'turn_execute' })).not.toHaveProperty('scope');
   });
   it('uses public lifecycle evidence rather than presenting a historical request as still queued', () => {
     const queued = { id: 'turn', seatId: 'removed-seat', status: 'queued' };
@@ -406,4 +420,22 @@ it('offers the models an agent reported at discovery as a list, with a field for
   const typed = seatProfileAction(seat, null);
   expect(typed.fields?.map((f) => [f.key, f.type ?? 'text'])).toEqual([['model', 'text'], ['effort', 'select']]);
   expect(typed.fields?.[0]?.hint).toMatch(/Run Discover agents on the Work page/);
+});
+
+it('hands an external link to a desktop host when there is one, and leaves it to the browser otherwise', () => {
+  const click = () => ({ preventDefault: vi.fn(), currentTarget: { href: 'https://room.example.ts.net/shared/authorize?request=one' } });
+  try {
+    vi.stubGlobal('window', {});
+    const plain = click();
+    openExternal(plain as never);
+    expect(plain.preventDefault).not.toHaveBeenCalled();
+    const opened = vi.fn();
+    vi.stubGlobal('window', { converoomHost: { openExternal: opened } });
+    const hosted = click();
+    openExternal(hosted as never);
+    expect(hosted.preventDefault).toHaveBeenCalledOnce();
+    expect(opened).toHaveBeenCalledWith('https://room.example.ts.net/shared/authorize?request=one');
+  } finally {
+    vi.unstubAllGlobals();
+  }
 });

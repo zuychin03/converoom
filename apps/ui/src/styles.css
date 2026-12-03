@@ -287,11 +287,14 @@ kbd {
 .icon-button:active {
   transform: translateY(1px);
 }
-.icon-button:disabled {
+.icon-button:disabled,
+.icon-button[aria-disabled='true'] {
   opacity: 0.4;
   cursor: not-allowed;
   background: transparent;
   border-color: transparent;
+  color: var(--ink-2);
+  transform: none;
 }
 .icon-button.small {
   width: 24px;
@@ -574,11 +577,18 @@ textarea {
   line-height: 1;
   letter-spacing: 0.32em;
 }
+.history-nav {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: 2px;
+  margin-right: var(--space-2);
+}
 .nav {
   display: flex;
   gap: 2px;
 }
-.nav button {
+.nav > button {
   position: relative;
   display: inline-flex;
   align-items: center;
@@ -591,11 +601,11 @@ textarea {
   font: 600 var(--text-sm) / 1 var(--font-ui);
   cursor: pointer;
 }
-.nav button:hover,
-.nav button.active {
+.nav > button:hover,
+.nav > button.active {
   color: var(--ink);
 }
-.nav button.active::after {
+.nav > button.active::after {
   content: '';
   position: absolute;
   right: var(--space-3);
@@ -662,6 +672,17 @@ textarea {
   background: var(--raised);
   color: var(--ink);
   box-shadow: inset 0 -2px 0 var(--red);
+}
+/* Hangs below the bar, so a save notice never moves the bar or the page. */
+.save-notice {
+  position: absolute;
+  top: calc(100% + var(--space-2));
+  right: var(--space-4);
+  pointer-events: none;
+}
+.save-notice .status {
+  padding: var(--space-1) var(--space-2);
+  background: var(--surface);
 }
 .global-error {
   padding: var(--space-2) var(--space-4) 0;
@@ -946,6 +967,8 @@ textarea {
   padding: var(--space-3) 0;
   border-top: 1px solid var(--hairline);
   transition: opacity var(--dur) var(--ease-out);
+  /* A jump scrolls an entry to the nearest edge; the room for the composer that sticks to the bottom keeps it readable. */
+  scroll-margin-bottom: 9rem;
 }
 .entry:first-child {
   border-top: 0;
@@ -1934,6 +1957,12 @@ textarea {
   line-height: 1.6;
   overflow-wrap: anywhere;
 }
+.dialog-scope {
+  margin: var(--space-4) 0;
+}
+.dialog-scope pre {
+  max-height: 16rem;
+}
 .dialog-actions {
   display: flex;
   justify-content: flex-end;
@@ -2120,17 +2149,14 @@ textarea {
 
 /* Wide: independent columns. */
 @media (min-width: 860px) {
-  .main-room {
-    flex: none;
-    height: calc(100dvh - var(--topbar));
+  /* The room fills the window below the bar and any notices, whatever their height, so the page itself never scrolls. */
+  .app-room {
+    height: 100dvh;
   }
   .room-layout {
     grid-template-columns: 248px minmax(0, 1fr);
     grid-template-rows: minmax(0, 1fr);
     min-height: 0;
-  }
-  .room-main {
-    overflow: hidden;
   }
   .room-index,
   .activity {
@@ -2146,15 +2172,29 @@ textarea {
   .room-layout.has-room {
     grid-template-columns: minmax(0, 1fr) 300px;
   }
+  /* In a short window the header scrolls away inside the room while the composer stays at the bottom, so the catalogue
+     keeps a usable height and the composer stays whole. Pinned slips take a capped share and scroll on their own. */
   .room-main {
     display: flex;
     flex-direction: column;
     min-height: 0;
+    overflow-x: hidden;
+    overflow-y: auto;
+  }
+  .pinned {
+    flex: none;
+    max-height: min(40%, 18rem);
+    overflow-y: auto;
+    overscroll-behavior: contain;
   }
   .feed {
-    flex: 1;
-    min-height: 0;
+    flex: 1 0 9rem;
     overflow: auto;
+  }
+  .composer {
+    position: sticky;
+    bottom: 0;
+    z-index: 10;
   }
   .activity {
     overflow: auto;
@@ -2175,6 +2215,20 @@ textarea {
     border-right: 1px solid var(--hairline);
   }
   .rooms-back {
+    display: none;
+  }
+}
+/* Below the three-column width, All rooms shows the list in place of the room, which stays open behind it. */
+@media (max-width: 1179px) {
+  .room-layout.has-room.choosing {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .room-layout.has-room.choosing .room-index {
+    display: flex;
+    overflow: auto;
+  }
+  .room-layout.has-room.choosing > .room-main,
+  .room-layout.has-room.choosing > .activity {
     display: none;
   }
 }
@@ -2253,22 +2307,47 @@ textarea {
     font-size: 2rem;
   }
 }
-@media (max-width: 640px) {
+/* When the bar runs tight, the tabs take a row of their own and wrap there, so none is clipped and each keeps its place.
+   Each limit clears that bar's widest single row (a count on Approvals, a running chip, Reconnecting) plus a scrollbar:
+   about 1330px for the six tabs with Back and Forward, about 780px for the shared room's three. */
+@media (max-width: 1359px) {
+  .topbar-full {
+    flex-wrap: wrap;
+    gap: var(--space-2) var(--space-3);
+    padding: var(--space-2) var(--space-4) 0;
+  }
+  .topbar-full .nav {
+    order: 3;
+    flex-wrap: wrap;
+    width: 100%;
+  }
+  .topbar-full .nav > button {
+    min-height: 40px;
+  }
+}
+@media (max-width: 859px) {
   .topbar {
     flex-wrap: wrap;
     gap: var(--space-2) var(--space-3);
-    padding: var(--space-2) var(--space-3) 0;
+    padding: var(--space-2) var(--space-4) 0;
   }
   .nav {
     order: 3;
+    flex-wrap: wrap;
     width: 100%;
   }
-  .nav button {
-    flex: 1;
-    justify-content: center;
+  .nav > button {
     min-height: 40px;
   }
-  .connection-text,
+}
+@media (max-width: 640px) {
+  .topbar {
+    padding: var(--space-2) var(--space-3) 0;
+  }
+  .nav > button {
+    flex: 1;
+    justify-content: center;
+  }
   .index-label,
   .index-button kbd,
   .topbar-live {
@@ -2306,16 +2385,16 @@ textarea {
 .collaboration { padding: var(--space-6); max-width: 64rem; margin: 0 auto; width: 100%; min-width: 0; overflow-wrap: anywhere; }
 .collaboration > * + * { margin-top: var(--space-4); }
 .collaboration-list { list-style: none; padding: 0; display: grid; gap: var(--space-4); }
-.collaboration .panel { border: 1px solid var(--hairline); margin-top: var(--space-4); }
+/* Panels keep the slip rhythm from Approvals: one gap between lines, and buttons at their own width. */
+.collaboration .panel { display: grid; gap: var(--space-2); border: 1px solid var(--hairline); margin-top: var(--space-4); }
+.collaboration .panel > .button { justify-self: start; }
 .record-id { display: block; overflow-wrap: anywhere; white-space: normal; }
-.consent-form { display: grid; gap: var(--space-4); }
-.consent-form label { display: grid; gap: var(--space-2); }
-.consent-form .checkbox-label { display: flex; align-items: center; gap: var(--space-2); }
+.consent-form, .collaboration .consent-form { display: grid; gap: var(--space-4); }
+.consent-form .field { margin: 0; }
+.consent-form .checkbox-label { display: flex; align-items: center; gap: var(--space-2); min-height: 32px; }
 .consent-form .checkbox-label input { width: auto; }
 .collaboration pre { white-space: pre-wrap; overflow-wrap: anywhere; max-width: 100%; }
+.pair-form > p + .button { margin-top: var(--space-4); }
 .shared-room-layout { grid-template-columns: minmax(0, 1fr) 19rem; }
-/* Scrolling sideways makes overflow-y auto too, so the nav reaches over the topbar hairline instead of spilling past it. */
-.nav { overflow-x: auto; overflow-y: hidden; align-self: stretch; margin-bottom: -1px; }
-.nav button { flex-shrink: 0; }
 @media (max-width: 1000px) { .shared-room-layout { grid-template-columns: minmax(0, 1fr); } }
-@media (max-width: 640px) { .collaboration { padding: var(--space-4); } .nav button { flex: 0 0 auto; } }
+@media (max-width: 640px) { .collaboration { padding: var(--space-4); } }

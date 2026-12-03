@@ -1,7 +1,7 @@
 import { useEffect, useId, useRef, useState, type ReactNode } from 'react';
 import { AlertTriangle, Check, Circle, CircleHelp, Diamond, Pause, Square, X } from 'lucide-react';
-import type { RecordData } from './api.js';
-import { fmtDuration, seatCode, type Kind } from './model.js';
+import { string, type RecordData } from './api.js';
+import { fmtDuration, seatCode, shortId, type Kind } from './model.js';
 
 const ICONS: Record<Kind, ReactNode> = {
   live: <Circle size={8} fill="currentColor" strokeWidth={0} aria-hidden="true" className="dot" />,
@@ -53,6 +53,49 @@ export function ErrorNotice({ children, dismiss }: { children: ReactNode; dismis
       )}
     </div>
   );
+}
+
+// Each save replaces the last one's chip, so a repeated save is shown and announced again. It hangs below the bar, so nothing moves.
+export function SavedNotice({ notice }: { notice?: { id: number; text: string } }) {
+  const [shown, setShown] = useState<number>();
+  useEffect(() => {
+    if (!notice) return;
+    setShown(notice.id);
+    const timer = setTimeout(() => setShown((id) => (id === notice.id ? undefined : id)), 4000);
+    return () => clearTimeout(timer);
+  }, [notice]);
+  return (
+    <div className="save-notice" role="status" aria-live="polite">
+      {notice && shown === notice.id && (
+        <Status key={notice.id} kind="ok">
+          {notice.text}
+        </Status>
+      )}
+    </div>
+  );
+}
+
+export function RoomPicker({ rooms, onPick }: { rooms: RecordData[]; onPick: (id: string) => void }) {
+  return (
+    <ul className="room-picker">
+      {rooms.map((r) => (
+        <li key={string(r, 'id')}>
+          <button type="button" className="room-item" onClick={() => onPick(string(r, 'id'))}>
+            <span className="room-item-code num">{shortId(string(r, 'id'))}</span>
+            <span className="room-item-title">{string(r, 'title')}</span>
+          </button>
+        </li>
+      ))}
+    </ul>
+  );
+}
+
+// A desktop wrapper has no browser tabs, so it can hand links to the system browser through window.converoomHost.openExternal.
+export function openExternal(event: React.MouseEvent<HTMLAnchorElement>) {
+  const host = (window as Window & { converoomHost?: { openExternal?: (url: string) => unknown } }).converoomHost;
+  if (typeof host?.openExternal !== 'function') return;
+  event.preventDefault();
+  void host.openExternal(event.currentTarget.href);
 }
 
 export function JsonDetails({ value, title = 'Raw record' }: { value: unknown; title?: string }) {
@@ -188,6 +231,8 @@ export type Action = {
   fields?: Field[];
   args?: RecordData;
   danger?: boolean;
+  // The exact request a grant approves, shown read-only beside its confirmation.
+  scope?: { title: string; value: unknown };
   // Shapes the collected field values into the command's arguments.
   prepare?: (args: RecordData) => RecordData;
   onSuccess?: (result: unknown) => void;
@@ -204,16 +249,22 @@ export function ActionDialog({
   run: Run;
 }) {
   const ref = useRef<HTMLDialogElement>(null);
+  const cancel = useRef<HTMLButtonElement>(null);
   const prefix = useId();
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const [values, setValues] = useState<Record<string, string>>(() =>
     Object.fromEntries((action.fields ?? []).map((field) => [field.key, field.value ?? ''])),
   );
+  // A modal focuses its first control, which is Close. The scope goes first so it is read before granting, then the first
+  // field so typing starts at once; a lone checkbox such as "Allow this tool" is never preselected, and Cancel takes the rest.
+  const lead = action.scope ? -1 : (action.fields ?? []).findIndex((field) => field.type !== 'checkbox');
+  const initial = (on: boolean) => (on ? { 'data-initial-focus': '' } : {});
   useEffect(() => {
     const dialog = ref.current;
     const previous = document.activeElement;
     dialog?.showModal();
+    (dialog?.querySelector<HTMLElement>('[data-initial-focus]') ?? cancel.current)?.focus();
     return () => {
       dialog?.close();
       if (previous instanceof HTMLElement && previous.isConnected) previous.focus();
@@ -283,7 +334,15 @@ export function ActionDialog({
         </div>
         {action.description && <p className="dialog-copy">{action.description}</p>}
         {action.confirm && <p className="confirmation">{action.confirm}</p>}
-        {action.fields?.map((field) => {
+        {action.scope && (
+          <details className="raw dialog-scope" open>
+            <summary>{action.scope.title}</summary>
+            <pre tabIndex={0} data-initial-focus="">
+              {JSON.stringify(action.scope.value, null, 2)}
+            </pre>
+          </details>
+        )}
+        {action.fields?.map((field, i) => {
           const id = `${prefix}-field-${field.key}`;
           if (field.type === 'checkbox')
             return (
@@ -306,12 +365,13 @@ export function ActionDialog({
                   {field.label}
                   {field.required && <span aria-hidden="true"> *</span>}
                 </legend>
-                {field.options?.map((option) => {
+                {field.options?.map((option, n) => {
                   const at = picked.indexOf(option.value);
                   return (
                     <label className="check-field" key={option.value}>
                       <input
                         type="checkbox"
+                        {...initial(i === lead && n === 0)}
                         checked={at >= 0}
                         disabled={busy}
                         onChange={(event) =>
@@ -341,6 +401,7 @@ export function ActionDialog({
               {field.type === 'textarea' || field.type === 'json' || field.type === 'paths' ? (
                 <textarea
                   id={id}
+                  {...initial(i === lead)}
                   className={field.type === 'json' ? 'code-input' : ''}
                   value={values[field.key]}
                   rows={field.type === 'json' ? 8 : 3}
@@ -351,6 +412,7 @@ export function ActionDialog({
               ) : field.type === 'select' ? (
                 <select
                   id={id}
+                  {...initial(i === lead)}
                   value={values[field.key]}
                   required={field.required}
                   disabled={busy}
@@ -366,6 +428,7 @@ export function ActionDialog({
               ) : (
                 <input
                   id={id}
+                  {...initial(i === lead)}
                   type={field.type === 'number' ? 'number' : 'text'}
                   value={values[field.key]}
                   required={field.required}
@@ -382,7 +445,7 @@ export function ActionDialog({
         })}
         {error && <ErrorNotice>{error}</ErrorNotice>}
         <div className="dialog-actions">
-          <button type="button" className="button" disabled={busy} onClick={close}>
+          <button ref={cancel} type="button" className="button" disabled={busy} onClick={close}>
             Cancel
           </button>
           <button

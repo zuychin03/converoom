@@ -1,4 +1,4 @@
-import { useId, useRef, useState } from 'react';
+import { useEffect, useId, useRef, useState, useSyncExternalStore } from 'react';
 import { AtSign, X } from 'lucide-react';
 import { string, type RecordData } from './api.js';
 import { ErrorNotice, SeatCode, type Run } from './components.js';
@@ -8,6 +8,51 @@ type Mention = { seatId: string; intent: Intent };
 type Match = { key: string; label: string; detail: string; seat?: RecordData; ref?: string };
 const TRIGGER = /(^|\s)@([^\s@]*)$/;
 
+export type Draft = { text: string; mentions: Mention[]; refs: string[] };
+type Sending = { sending: boolean; error: string };
+export type Drafts = {
+  get: (key: string) => Draft;
+  set: (key: string, next: (current: Draft) => Draft) => void;
+  status: (key: string) => Sending;
+  setStatus: (key: string, next: Partial<Sending>) => void;
+  subscribe: (listener: () => void) => () => void;
+};
+const EMPTY: Draft = { text: '', mentions: [], refs: [] };
+const IDLE: Sending = { sending: false, error: '' };
+// One draft per room and thread, with its send in flight and last failure. The shell holds the store, so all three outlive
+// a view or room switch. It is kept outside React state: typing re-renders the composer that shows the draft, not the shell.
+export function useDrafts(): Drafts {
+  const [store] = useState<Drafts>(() => {
+    let drafts: Record<string, Draft> = {}, statuses: Record<string, Sending> = {};
+    const listeners = new Set<() => void>();
+    const changed = () => listeners.forEach((listener) => listener());
+    return {
+      get: (key) => drafts[key] ?? EMPTY,
+      set: (key, next) => {
+        const current = drafts[key] ?? EMPTY, value = next(current);
+        if (value === current) return;
+        const { [key]: _replaced, ...rest } = drafts;
+        drafts = value.text || value.mentions.length || value.refs.length ? { ...rest, [key]: value } : rest;
+        changed();
+      },
+      status: (key) => statuses[key] ?? IDLE,
+      setStatus: (key, next) => {
+        const value = { ...(statuses[key] ?? IDLE), ...next };
+        const { [key]: _replaced, ...rest } = statuses;
+        statuses = value.sending || value.error ? { ...rest, [key]: value } : rest;
+        changed();
+      },
+      subscribe: (listener) => {
+        listeners.add(listener);
+        return () => {
+          listeners.delete(listener);
+        };
+      },
+    };
+  });
+  return store;
+}
+
 export function Composer({
   roomId,
   seats,
@@ -16,6 +61,7 @@ export function Composer({
   reason,
   contexts = [],
   thread,
+  drafts,
 }: {
   roomId: string;
   seats: RecordData[];
@@ -24,16 +70,21 @@ export function Composer({
   reason?: string;
   contexts?: RecordData[];
   thread?: { id: string; title: string };
+  drafts?: Drafts;
 }) {
-  const [text, setText] = useState('');
-  const [mentions, setMentions] = useState<Mention[]>([]);
-  const [refs, setRefs] = useState<string[]>([]);
+  const own = useDrafts();
+  const store = drafts ?? own;
+  const key = roomId + ':' + (thread?.id ?? '');
+  const draft = useSyncExternalStore(store.subscribe, () => store.get(key));
+  const { text, mentions, refs } = draft;
+  const update = (next: (current: Draft) => Draft) => store.set(key, next);
   const [query, setQuery] = useState<string | null>(null);
   const [active, setActive] = useState(0);
-  const [error, setError] = useState('');
-  const [sending, setSending] = useState(false);
+  // A send keeps the destination it started with, so its outcome lands on that draft even after a thread or view switch.
+  const { sending, error } = useSyncExternalStore(store.subscribe, () => store.status(key));
   const area = useRef<HTMLTextAreaElement>(null);
   const listId = useId();
+  useEffect(() => setQuery(null), [key]);
   const nameOf = (id: string) => string(seats.find((s) => s.id === id) ?? {}, 'name', 'Seat');
   const candidates = seats.filter(
     (s) => s.role !== 'observer' && !mentions.some((m) => m.seatId === s.id),
@@ -53,7 +104,7 @@ export function Composer({
   const open = !disabled && query !== null && matches.length > 0;
 
   function change(value: string, caret: number) {
-    setText(value);
+    update((d) => ({ ...d, text: value }));
     const found = TRIGGER.exec(value.slice(0, caret));
     setQuery(found ? found[2] : null);
     setActive(0);
@@ -62,9 +113,11 @@ export function Composer({
     const el = area.current;
     const caret = el?.selectionStart ?? text.length;
     const before = text.slice(0, caret).replace(TRIGGER, '$1');
-    setText(before + text.slice(caret));
-    if (match.seat) setMentions((list) => [...list, { seatId: match.key, intent: 'question' }]);
-    else if (match.ref) setRefs((list) => [...list, match.ref!]);
+    update((d) => ({
+      text: before + text.slice(caret),
+      mentions: match.seat ? [...d.mentions, { seatId: match.key, intent: 'question' }] : d.mentions,
+      refs: !match.seat && match.ref ? [...d.refs, match.ref] : d.refs,
+    }));
     setQuery(null);
     window.requestAnimationFrame(() => {
       el?.focus();
@@ -77,7 +130,7 @@ export function Composer({
     const caret = el.selectionStart ?? text.length;
     const spacer = caret > 0 && !/\s$/.test(text.slice(0, caret)) ? ' @' : '@';
     const next = text.slice(0, caret) + spacer + text.slice(caret);
-    setText(next);
+    update((d) => ({ ...d, text: next }));
     setQuery('');
     setActive(0);
     window.requestAnimationFrame(() => {
@@ -86,20 +139,19 @@ export function Composer({
     });
   }
   async function submit() {
-    if (!text.trim() || disabled || sending) return;
-    setSending(true);
-    setError('');
+    const destination = key, submitted = draft, threadId = thread?.id;
+    if (!submitted.text.trim() || disabled || sending) return;
+    store.setStatus(destination, { sending: true, error: '' });
     try {
-      await run('room_post', { roomId, text, ...(mentions.length ? { mentions } : {}), ...(refs.length ? { contextRefs: refs } : {}),
-        ...(thread ? { threadId: thread.id } : {}) });
-      setText('');
-      setMentions([]);
-      setRefs([]);
+      await run('room_post', { roomId, text: submitted.text, ...(submitted.mentions.length ? { mentions: submitted.mentions } : {}),
+        ...(submitted.refs.length ? { contextRefs: submitted.refs } : {}), ...(threadId ? { threadId } : {}) });
+      // Only the version that was sent is cleared; a draft changed meanwhile stays.
+      store.set(destination, (current) => (current === submitted ? EMPTY : current));
       setQuery(null);
     } catch (cause) {
-      setError(cause instanceof Error ? cause.message : 'Message failed. Try again.');
+      store.setStatus(destination, { error: cause instanceof Error ? cause.message : 'Message failed. Try again.' });
     } finally {
-      setSending(false);
+      store.setStatus(destination, { sending: false });
     }
   }
   function keyDown(event: React.KeyboardEvent<HTMLTextAreaElement>) {
@@ -144,11 +196,10 @@ export function Composer({
                 aria-label={`Intent for ${nameOf(m.seatId)}`}
                 value={m.intent}
                 onChange={(event) =>
-                  setMentions((list) =>
-                    list.map((x) =>
-                      x.seatId === m.seatId ? { ...x, intent: event.target.value as Intent } : x,
-                    ),
-                  )
+                  update((d) => ({
+                    ...d,
+                    mentions: d.mentions.map((x) => (x.seatId === m.seatId ? { ...x, intent: event.target.value as Intent } : x)),
+                  }))
                 }
               >
                 {INTENTS.map((intent) => (
@@ -161,7 +212,7 @@ export function Composer({
                 type="button"
                 className="icon-button small"
                 aria-label={`Remove ${nameOf(m.seatId)}`}
-                onClick={() => setMentions((list) => list.filter((x) => x.seatId !== m.seatId))}
+                onClick={() => update((d) => ({ ...d, mentions: d.mentions.filter((x) => x.seatId !== m.seatId) }))}
               >
                 <X size={13} aria-hidden="true" />
               </button>
@@ -175,7 +226,7 @@ export function Composer({
             <li key={ref} className="mention-chip">
               <code className="mention-name">{ref}</code>
               <button type="button" className="icon-button small" aria-label={`Detach ${ref}`}
-                onClick={() => setRefs((list) => list.filter((x) => x !== ref))}>
+                onClick={() => update((d) => ({ ...d, refs: d.refs.filter((x) => x !== ref) }))}>
                 <X size={13} aria-hidden="true" />
               </button>
             </li>

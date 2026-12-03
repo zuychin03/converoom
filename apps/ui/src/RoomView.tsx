@@ -21,7 +21,7 @@ import {
   stopRoundRobinAction,
 } from './actions.js';
 import { GrantSlip } from './Approvals.js';
-import { Composer } from './Composer.js';
+import { Composer, type Drafts } from './Composer.js';
 import { PulsePlot, Sparkline } from './PulsePlot.js';
 import {
   DurationBar,
@@ -195,12 +195,15 @@ export function RoomIndex({
   setRoomId,
   createRoom,
   joinRoom,
+  onClose,
 }: {
   state: Snapshot;
   roomId: string;
   setRoomId: (id: string) => void;
   createRoom: () => void;
   joinRoom: () => void;
+  // Set while the list is open over a narrow room; Escape returns to that room.
+  onClose?: () => void;
 }) {
   const now = useNow(5000);
   const [query, setQuery] = useState('');
@@ -216,7 +219,15 @@ export function RoomIndex({
         (num(b, 'createdAt') ?? 0) - (num(a, 'createdAt') ?? 0),
     );
   return (
-    <nav className="room-index" aria-label="Rooms">
+    <nav
+      className="room-index"
+      aria-label="Rooms"
+      onKeyDown={(event) => {
+        if (event.key !== 'Escape' || !onClose) return;
+        event.preventDefault();
+        onClose();
+      }}
+    >
       <div className="panel-head">
         <h2 className="section-label">Rooms</h2>
         <button type="button" className="icon-button" aria-label="Create room" onClick={createRoom}>
@@ -277,6 +288,10 @@ export function RoomView({
   loadEarlier,
   shared = false,
   read,
+  drafts,
+  thread,
+  setThread,
+  onApprovals,
 }: {
   room: RecordData;
   state: Snapshot;
@@ -289,6 +304,11 @@ export function RoomView({
   loadEarlier?: () => Promise<void>;
   shared?: boolean;
   read?: Run;
+  drafts?: Drafts;
+  // The shell can hold the thread being shown, so it is still shown after a visit to another view.
+  thread?: string;
+  setThread?: (id: string) => void;
+  onApprovals?: () => void;
 }) {
   const now = useNow(5000);
   const id = string(room, 'id');
@@ -320,7 +340,8 @@ export function RoomView({
   const first = num(events[0] ?? {}, 'seq') ?? 1;
   const plan = state.roundRobins.find((p) => p.roomId === id && ['proposed', 'running'].includes(string(p, 'status')));
 
-  const [threadView, setThreadView] = useState('');
+  const [ownThread, setOwnThread] = useState('');
+  const threadView = thread ?? ownThread, setThreadView = setThread ?? setOwnThread;
   const threads = state.threads.filter((t) => t.roomId === id);
   const viewing = threads.find((t) => t.id === threadView);
   // FR-64: a chosen thread narrows the catalogue to its own messages and records.
@@ -347,9 +368,33 @@ export function RoomView({
     if (!settled.current || el.scrollHeight - el.scrollTop - el.clientHeight < 160) el.scrollTop = el.scrollHeight;
     settled.current = true;
   }, [visible.length]);
+  // A jump can land on an entry the thread filter hides, so it first shows that entry's thread, or the whole room, then
+  // scrolls to and focuses the entry number. Each jump runs once, so a later refresh never moves focus.
+  const jumped = useRef<number | null>(null);
+  useEffect(() => {
+    if (focusSeq === null) {
+      jumped.current = null;
+      return;
+    }
+    if (jumped.current === focusSeq) return;
+    const target = events.find((event) => num(event, 'seq') === focusSeq);
+    const home = target ? data(target).threadId : undefined;
+    if (target && viewing && home !== viewing.id) {
+      setThreadView(typeof home === 'string' && threads.some((t) => t.id === home) ? home : '');
+      return;
+    }
+    // Focus moves on the next frame: the Index is still a modal dialog while this effect runs, and closing it hands focus
+    // back to where it was opened from. A frame cancelled by another render is tried again, since the jump is not yet marked done.
+    const frame = window.requestAnimationFrame(() => {
+      jumped.current = focusSeq;
+      const entry = document.getElementById(`entry-${focusSeq}`);
+      entry?.scrollIntoView({ block: 'nearest' });
+      entry?.querySelector<HTMLElement>('.entry-num')?.focus({ preventScroll: true });
+    });
+    return () => window.cancelAnimationFrame(frame);
+  }, [focusSeq, events, viewing, threads, setThreadView]);
   useEffect(() => {
     if (focusSeq === null) return;
-    document.getElementById(`entry-${focusSeq}`)?.scrollIntoView({ block: 'nearest' });
     const escape = (event: KeyboardEvent) => {
       if (event.key === 'Escape') setFocusSeq(null);
     };
@@ -496,7 +541,17 @@ export function RoomView({
             {pending.slice(0, 3).map((permission) => (
               <GrantSlip key={string(permission, 'id')} permission={permission} compact openAction={openAction} />
             ))}
-            {pending.length > 3 && <p className="rail-note">{pending.length - 3} more in Approvals.</p>}
+            {pending.length > 3 && (
+              <p className="rail-note">
+                {onApprovals ? (
+                  <button type="button" className="text-button" onClick={onApprovals}>
+                    {pending.length - 3} more in Approvals.
+                  </button>
+                ) : (
+                  `${pending.length - 3} more in Approvals.`
+                )}
+              </p>
+            )}
           </section>
         )}
         <div className="feed" ref={feed}>
@@ -564,7 +619,7 @@ export function RoomView({
             </p>
           )}
         </div>
-        <Composer roomId={id} seats={seats} run={run} contexts={contexts}
+        <Composer roomId={id} seats={seats} run={run} contexts={contexts} drafts={drafts}
           thread={viewing?.status === 'open' ? { id: string(viewing, 'id'), title: string(viewing, 'title') } : undefined}
           disabled={!open || silenced}
           reason={open ? (silenced ? 'This room’s budget is used up. See the handoff above.' : undefined)

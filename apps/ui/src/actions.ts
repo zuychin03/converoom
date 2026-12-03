@@ -359,13 +359,21 @@ export const addAgentAction = (roomId: string): Action => ({
   ],
 });
 
+export const scopeTitle = (permission: RecordData) =>
+  permission.action === 'host_transfer' ? 'Exact transfer request'
+    : permission.action === 'round_robin' ? 'Exact round-robin plan'
+      : permission.action === 'seat_attach' ? 'Exact attach request' : 'Exact execution scope';
+
 export const grantAction = (permission: RecordData): Action => {
   const action = string(permission, 'action').replaceAll('_', ' '),
     digest = string(permission, 'scopeDigest'),
     expiry = new Date(num(permission, 'expiresAt') ?? 0).toLocaleString('en-AU'),
     args = { requestId: permission.id, scopeDigest: digest };
+  // A compact slip keeps its scope folded, so the dialog shows the exact request before anything is granted.
+  const scope = permission.scope === undefined ? {} : { scope: { title: scopeTitle(permission), value: permission.scope } };
   if (permission.action === 'host_transfer')
     return {
+      ...scope,
       title: 'Confirm host transfer',
       command: 'host_transfer_confirm',
       args,
@@ -374,6 +382,7 @@ export const grantAction = (permission: RecordData): Action => {
     };
   if (permission.action === 'seat_attach')
     return {
+      ...scope,
       title: 'Approve push wakes',
       command: 'permission_grant',
       args,
@@ -391,6 +400,7 @@ export const grantAction = (permission: RecordData): Action => {
     };
   if (permission.action === 'context_pin')
     return {
+      ...scope,
       title: 'Approve pin',
       command: 'permission_grant',
       args,
@@ -399,6 +409,7 @@ export const grantAction = (permission: RecordData): Action => {
     };
   if (permission.action === 'round_robin')
     return {
+      ...scope,
       title: 'Approve round robin',
       command: 'permission_grant',
       args,
@@ -408,6 +419,7 @@ export const grantAction = (permission: RecordData): Action => {
   // A connected tool that names itself can be allowed for the rest of the room, so the same question is not asked again.
   const tool = permission.action === 'vendor_tool' && isRecord(permission.scope) ? connectedTool(permission.scope) : undefined;
   return {
+    ...scope,
     title: 'Grant this exact request',
     command: 'permission_grant',
     args,

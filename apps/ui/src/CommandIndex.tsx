@@ -11,6 +11,8 @@ export interface IndexItem {
 }
 
 const GROUPS: IndexItem['group'][] = ['Actions', 'Rooms', 'Entries'];
+// Each group keeps its own share, so a long room list never pushes the actions out; typing narrows any group.
+const CAPS: Record<IndexItem['group'], number> = { Actions: 40, Rooms: 12, Entries: 20 };
 
 function matches(items: IndexItem[], query: string) {
   const q = query.trim().toLowerCase();
@@ -43,8 +45,15 @@ export function CommandIndex({
     }
     if (!open && dialog.open) dialog.close();
   }, [open]);
-  const results = useMemo(() => matches(items, query).slice(0, 40), [items, query]);
-  const ordered = GROUPS.flatMap((group) => results.filter((item) => item.group === group));
+  const ordered = useMemo(() => {
+    const found = matches(items, query);
+    return GROUPS.flatMap((group) => found.filter((item) => item.group === group).slice(0, CAPS[group]));
+  }, [items, query]);
+  useEffect(() => {
+    const item = ordered[active];
+    if (open && item) document.getElementById(`${listId}-${item.id}`)?.scrollIntoView({ block: 'nearest' });
+    // Only a move of the active row scrolls, so a refresh never pulls the list away from where the mouse scrolled it.
+  }, [open, active, query]);
   const choose = (item: IndexItem | undefined) => {
     if (!item) return;
     onClose();

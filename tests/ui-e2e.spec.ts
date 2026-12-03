@@ -1,4 +1,4 @@
-import { test, expect, type Page } from '@playwright/test';
+import { test, expect, type APIRequestContext, type BrowserContext, type Page } from '@playwright/test';
 import { AxeBuilder } from '@axe-core/playwright';
 import { PANEL_HTML } from '../packages/mcp/src/panel.js';
 const axe = async (page: Page) =>
@@ -45,6 +45,21 @@ test('independent owners complete shared consent, review, denial, revocation and
     await shared.getByRole('button', { name: 'Review publication' }).click(); await shared.getByRole('button', { name: 'Publish to room' }).click();
     await shared.getByRole('button', { name: 'Read review.md' }).click(); await expect(shared.getByRole('region', { name: 'Artefact content' })).toContainText('Public Markdown review fixture');
     await shared.getByRole('button', { name: 'Review Markdown history page' }).click(); await expect(shared.getByRole('heading', { name: 'Bounded Markdown history page' })).toBeVisible(); await axe(shared);
+    // The shared bar keeps its tabs and connection word whole at every width, and a failed check keeps Retry instead of Join.
+    const sharedNav = shared.getByRole('navigation', { name: 'Shared room' });
+    for (const width of [360, 640, 900, 1280]) {
+      await shared.setViewportSize({ width, height: 800 });
+      for (const name of ['Room', 'Members', 'Artefacts']) await expect(sharedNav.getByRole('button', { name, exact: true })).toBeInViewport({ ratio: 1 });
+      await expect(shared.locator('.connection-text')).toBeVisible();
+      expect(await shared.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
+    }
+    await shared.setViewportSize(page.viewportSize()!);
+    await shared.route('**/shared/v1/session', (route) => route.fulfill({ status: 503, contentType: 'application/json',
+      body: JSON.stringify({ error: { code: 'unavailable', message: 'Private room is starting' } }) }));
+    await shared.reload(); await expect(shared.getByRole('button', { name: 'Retry' })).toBeVisible();
+    await expect(shared.getByRole('heading', { name: 'Join your private room' })).toHaveCount(0);
+    await shared.unroute('**/shared/v1/session'); await shared.getByRole('button', { name: 'Retry' }).click();
+    await expect(shared.getByRole('heading', { name: title })).toBeVisible();
     const localCode = (await (await request.post('http://127.0.0.1:43318/pair?participant=1')).json()).code;
     await local.goto('http://127.0.0.1:43320'); await local.getByLabel('Pairing code').fill(localCode); await local.getByRole('button', { name: 'Connect to Converoom' }).click();
     await local.getByRole('button', { name: 'Connections', exact: true }).click(); await local.getByRole('button', { name: 'Connect private room', exact: true }).click();
@@ -280,9 +295,20 @@ test('inspects coding checkpoints and rolls an attempt back at desktop and mobil
   const rows = task.getByRole('list', { name: 'Checkpoints' }).getByRole('listitem');
   await expect(rows).toHaveCount(3);
   await expect(rows.nth(2).getByText('Current', { exact: true })).toBeVisible();
+  // Rapid clicks show the last one chosen, even when the first answer arrives after it.
+  await page.route('**/api/commands', async (route) => {
+    const body = route.request().postDataJSON() as { name?: string; args?: { checkpoint?: number } } | null;
+    if (body?.name === 'checkpoint_diff' && body.args?.checkpoint === 1) await new Promise((resolve) => setTimeout(resolve, 1500));
+    await route.fallback();
+  });
+  await rows.nth(1).getByRole('button', { name: 'View changes' }).click();
   await rows.nth(2).getByRole('button', { name: 'View changes' }).click();
   const file = task.getByRole('region', { name: 'notes.txt' });
   await expect(file.getByRole('cell', { name: 'Added: Second turn' })).toBeVisible();
+  await page.waitForTimeout(2000);
+  await expect(task.getByText(/^Checkpoint 2 against/)).toBeVisible();
+  await expect(rows.nth(2).getByRole('button', { name: 'View changes' })).toHaveAttribute('aria-pressed', 'true');
+  await page.unroute('**/api/commands');
   await expect(file.getByText('Added', { exact: true })).toBeVisible();
   expect(await task.evaluate((row) => row.scrollWidth <= row.clientWidth)).toBe(true);
   await axe(page);
@@ -374,6 +400,12 @@ test('sets the export author and exports a reviewed candidate to a new branch wi
   await expect(dialog).toBeHidden();
   await expect(section.getByText('PR brief for ' + branch, { exact: true })).toBeVisible();
   await expect(section.locator('.candidate-brief pre')).toContainText('## Verification');
+  // Without clipboard access, Copy brief selects the brief for Ctrl+C.
+  await page.evaluate(() => Object.defineProperty(navigator, 'clipboard', { configurable: true,
+    value: { writeText: () => Promise.reject(new Error('Clipboard denied')) } }));
+  await section.getByRole('button', { name: 'Copy brief' }).click();
+  await expect(section.locator('.candidate-brief pre')).toBeFocused();
+  expect(await page.evaluate(() => window.getSelection()?.toString() ?? '')).toContain('## Verification');
   await expect(section.getByRole('listitem').filter({ hasText: 'commit' }).getByText(branch, { exact: true })).toBeVisible();
   expect(await section.evaluate((s) => s.scrollWidth <= s.clientWidth)).toBe(true);
   await axe(page);
@@ -557,6 +589,17 @@ test('reassigns an unanswered request and hands a stalled attempt to another sea
   await expect(entry.getByText('→ Replacement')).toBeVisible();
   await page.getByRole('button', { name: 'Work', exact: true }).click();
   const task = page.getByRole('listitem').filter({ hasText: 'Iterate on the readme' });
+  // A locked attempt is reopened from what its clone holds, and can still be handed over straight away.
+  await expect(task.getByText('Quarantined · inspect the clone', { exact: true })).toBeVisible();
+  await task.getByRole('button', { name: 'Keep work' }).click();
+  const keep = page.getByRole('dialog', { name: 'Keep work and reopen' });
+  await keep.getByLabel(/^Reason/).fill('The clone was inspected');
+  await axe(page);
+  await keep.getByRole('button', { name: 'Keep work', exact: true }).click();
+  await expect(keep).toBeHidden();
+  await expect(task.getByText('Stopped early · work kept', { exact: true })).toBeVisible();
+  await expect(task.getByRole('button', { name: 'Continue coding' })).toBeEnabled();
+  await expect(task.getByRole('button', { name: 'Keep work' })).toHaveCount(0);
   await task.getByRole('button', { name: 'Hand over' }).click();
   const handover = page.getByRole('dialog', { name: 'Hand over to another seat' });
   await handover.getByLabel(/^To seat/).selectOption({ label: 'Replacement' });
@@ -730,5 +773,442 @@ test('opens the approval queue from a room panel link', async ({ page, request }
   await page.getByLabel('Pairing code').fill(code);
   await page.getByRole('button', { name: 'Connect to Converoom' }).click();
   await expect(page.getByRole('heading', { name: 'Approval queue' })).toBeVisible();
+  expect(errors).toEqual([]);
+});
+
+// The room's refinement plan: each test below runs one item's check. The server takes ten pairings a minute, so these
+// tests pair once per worker and open each page with that session.
+const plan = test.extend<object, { pairedState: Awaited<ReturnType<BrowserContext['storageState']>> }>({
+  pairedState: [async ({ browser }, use) => {
+    const context = await browser.newContext({ baseURL: 'http://127.0.0.1:43317' });
+    const page = await context.newPage();
+    const code = ((await (await fetch('http://127.0.0.1:43318/pair', { method: 'POST' })).json()) as { code: string }).code;
+    await page.goto('/');
+    await page.getByLabel('Pairing code').fill(code);
+    await page.getByRole('button', { name: 'Connect to Converoom' }).click();
+    await page.getByRole('navigation', { name: 'Application' }).waitFor();
+    const state = await context.storageState();
+    await context.close();
+    await use(state);
+  }, { scope: 'worker' }],
+  storageState: async ({ pairedState }, use) => { await use(pairedState); },
+});
+const openApp = async (page: Page, path = '/') => {
+  await page.goto(path);
+  await expect(page.getByRole('navigation', { name: 'Application' })).toBeVisible();
+};
+const fixtureRooms = async (request: APIRequestContext, titles: string[], messages = 0) =>
+  (await (await request.post('http://127.0.0.1:43318/rooms', { data: { titles, messages } })).json()).ids as string[];
+// Pending requests the server never made, added to every state answer, so a room shows as many slips as a check needs.
+const withRequests = (page: Page, roomId: string, requests: Record<string, unknown>[]) =>
+  page.route('**/api/state**', async (route) => {
+    const response = await route.fetch();
+    const json = await response.json();
+    json.permissions = [...json.permissions, ...requests.map((r, i) => ({ id: 'injected-' + i, roomId, status: 'pending',
+      scopeDigest: ('digest' + i).padEnd(64, '0'), expiresAt: Date.now() + 3600000, createdAt: Date.now(), ...r }))];
+    await route.fulfill({ response, json });
+  });
+const tab = (page: Page, name: string) => page.getByRole('navigation', { name: 'Application' })
+  .getByRole('button', name === 'Approvals' ? { name: /^Approvals/ } : { name, exact: true });
+const searchIndex = async (page: Page, text: string) => {
+  await page.getByRole('button', { name: 'Open index' }).click();
+  await page.getByRole('combobox', { name: 'Search rooms, entry numbers and actions' }).fill(text);
+  await page.keyboard.press('Enter');
+};
+
+plan('shows the exact scope in a grant confirmation and starts focus where the owner acts at desktop and mobile', async ({ page, request }, info) => {
+  const errors: string[] = [];
+  watch(page, errors);
+  const title = 'Grant room ' + info.project.name;
+  const [roomId] = await fixtureRooms(request, [title]);
+  await openApp(page, '/?room=' + roomId);
+  if (info.project.name === 'mobile') await page.setViewportSize({ width: 390, height: 844 });
+  await withRequests(page, roomId!, [
+    { action: 'vendor_tool', summary: 'Send the release notes by mail', scope: { product: 'antigravity', request: { toolCall: { kind: 'other', name: 'mcp_mail_send' } } } },
+    ...[2, 3, 4].map((n) => ({ action: 'turn_execute', summary: 'Run turn ' + n, scope: { prompt: 'Turn ' + n } })),
+  ]);
+  await page.getByRole('button', { name: 'Refresh state' }).click();
+  const pinned = page.getByRole('region', { name: 'Needs you' });
+  const slip = pinned.getByRole('article', { name: 'Approval request: vendor tool' });
+  await slip.getByRole('button', { name: 'Review and grant' }).click();
+  const dialog = page.getByRole('dialog', { name: 'Grant this exact request' });
+  const scope = dialog.locator('.dialog-scope pre');
+  await expect(scope).toBeFocused();
+  await expect(scope).toContainText('"name": "mcp_mail_send"');
+  await expect(dialog.getByRole('checkbox', { name: 'Allow mcp_mail_send for the rest of this room' })).not.toBeChecked();
+  expect(await dialog.evaluate((d) => d.scrollWidth <= d.clientWidth)).toBe(true);
+  await axe(page);
+  await dialog.screenshot({ path: '.artifacts/screenshots/' + info.project.name + '-grant-scope.png' });
+  await page.keyboard.press('Escape');
+  await expect(dialog).toBeHidden();
+  await expect(slip.getByRole('button', { name: 'Review and grant' })).toBeFocused();
+  // A room shows three slips and links to the rest; each slip in Approvals links back to its room.
+  await expect(pinned.getByRole('article')).toHaveCount(3);
+  await pinned.getByRole('button', { name: '1 more in Approvals.' }).click();
+  await expect(page.getByRole('heading', { name: 'Approval queue' })).toBeVisible();
+  await page.getByRole('article', { name: 'Approval request: vendor tool' }).getByRole('button', { name: title, exact: true }).click();
+  await expect(page.getByRole('heading', { name: title })).toBeVisible();
+  await page.getByText('Room controls', { exact: true }).click();
+  await page.getByRole('button', { name: 'Set agenda' }).click();
+  await page.keyboard.type('Agree the schema first');
+  await expect(page.getByRole('dialog', { name: 'Set agenda' }).getByLabel(/^Agenda/)).toHaveValue('Agree the schema first');
+  await page.keyboard.press('Escape');
+  await page.unroute('**/api/state**');
+  expect(errors).toEqual([]);
+});
+
+plan('keeps each draft with its room and thread and the place in the URL and app history at desktop and mobile', async ({ page, request }, info) => {
+  const errors: string[] = [];
+  watch(page, errors);
+  const a = 'History A ' + info.project.name, b = 'History B ' + info.project.name;
+  const [roomA, roomB] = await fixtureRooms(request, [a, b]);
+  await openApp(page, '/?room=' + roomA);
+  await expect(page.getByRole('heading', { name: a })).toBeVisible();
+  const back = page.getByRole('button', { name: 'Back', exact: true }), forward = page.getByRole('button', { name: 'Forward', exact: true });
+  await expect(back).toBeDisabled();
+  await searchIndex(page, b);
+  await expect(page.getByRole('heading', { name: b })).toBeVisible();
+  await tab(page, 'Approvals').click();
+  await expect(page.getByRole('heading', { name: 'Approval queue' })).toBeVisible();
+  await tab(page, 'Work').click();
+  await expect(page.getByRole('heading', { name: 'Work', exact: true })).toBeVisible();
+  await page.reload();
+  await expect(page.getByRole('heading', { name: 'Work', exact: true })).toBeVisible();
+  expect(Object.fromEntries(new URL(page.url()).searchParams)).toEqual({ room: roomB, view: 'work' });
+  await expect(page).toHaveTitle('Work · ' + b + ' · Converoom');
+  await expect(forward).toBeDisabled();
+  for (const heading of ['Approval queue', b, a]) {
+    await back.click();
+    await expect(page.getByRole('heading', { name: heading, exact: true })).toBeVisible();
+  }
+  // At either end the button stops working but keeps the keyboard focus it was pressed with.
+  await expect(back).toBeDisabled();
+  await expect(back).toBeFocused();
+  await expect(page).toHaveTitle(a + ' · Converoom');
+  for (const heading of [b, 'Approval queue', 'Work']) {
+    await forward.click();
+    await expect(page.getByRole('heading', { name: heading, exact: true })).toBeVisible();
+  }
+  await expect(forward).toBeDisabled();
+  await expect(forward).toBeFocused();
+
+  await tab(page, 'Room').click();
+  await expect(page.getByRole('heading', { name: b })).toBeVisible();
+  const box = page.getByLabel('Public message'), threadBox = page.getByLabel('Message in thread Thread 1');
+  await box.fill('Whole room draft');
+  const threads = page.getByRole('region', { name: 'Threads', exact: true });
+  await threads.getByRole('button', { name: 'New', exact: true }).click();
+  const create = page.getByRole('dialog', { name: 'New thread' });
+  await create.getByLabel(/^Title/).fill('Thread 1');
+  await create.getByRole('button', { name: 'Open thread', exact: true }).click();
+  await expect(create).toBeHidden();
+  await threads.getByRole('button', { name: 'Show', exact: true }).click();
+  await threadBox.fill('Thread draft');
+  await tab(page, 'Approvals').click();
+  await tab(page, 'Room').click();
+  await expect(threadBox).toHaveValue('Thread draft');
+  const size = page.viewportSize()!;
+  await page.setViewportSize({ width: 1000, height: 720 });
+  await page.getByRole('button', { name: 'All rooms', exact: true }).click();
+  await expect(threadBox).toBeHidden();
+  await page.keyboard.press('Escape');
+  await expect(threadBox).toHaveValue('Thread draft');
+  await page.setViewportSize(size);
+  await page.getByRole('button', { name: 'Show the whole room' }).click();
+  await expect(box).toHaveValue('Whole room draft');
+  await page.route('**/api/commands', (route) => route.request().postDataJSON()?.name === 'room_post'
+    ? route.fulfill({ status: 409, contentType: 'application/json', body: JSON.stringify({ error: { code: 'inactive', message: 'Room refused the post' } }) })
+    : route.fallback());
+  await page.getByRole('button', { name: 'Post message' }).click();
+  await expect(page.getByText('Room refused the post')).toBeVisible();
+  await expect(box).toHaveValue('Whole room draft');
+  await page.unroute('**/api/commands');
+  await page.getByRole('button', { name: 'Post message' }).click();
+  const catalogue = page.getByRole('list', { name: 'Room catalogue' });
+  await expect(catalogue.getByText('Whole room draft', { exact: true })).toBeVisible();
+  await expect(box).toHaveValue('');
+  await threads.getByRole('button', { name: 'Show', exact: true }).click();
+  await expect(threadBox).toHaveValue('Thread draft');
+  await page.getByRole('button', { name: 'Post message' }).click();
+  await expect(catalogue.getByText('Thread draft', { exact: true })).toBeVisible();
+  await expect(threadBox).toHaveValue('');
+  await page.getByRole('button', { name: 'Show the whole room' }).click();
+  await expect(catalogue.getByRole('listitem').filter({ hasText: 'Thread draft' }).getByText('In thread Thread 1')).toBeVisible();
+  await expect(catalogue.getByRole('listitem').filter({ hasText: 'Whole room draft' }).getByText(/In thread/)).toHaveCount(0);
+  // A send still in flight belongs to its draft too: after a visit to another view it cannot be posted a second time.
+  let answer!: () => void;
+  const held = new Promise<void>((resolve) => { answer = resolve; });
+  await page.route('**/api/commands', async (route) => {
+    if (route.request().postDataJSON()?.name === 'room_post') await held;
+    await route.fallback();
+  });
+  await box.fill('Slow draft');
+  await page.getByRole('button', { name: 'Post message' }).click();
+  await expect(page.getByRole('button', { name: 'Post message' })).toHaveText('Posting');
+  await tab(page, 'Approvals').click();
+  await tab(page, 'Room').click();
+  await expect(box).toHaveValue('Slow draft');
+  await expect(page.getByRole('button', { name: 'Post message' })).toBeDisabled();
+  answer();
+  await expect(catalogue.getByText('Slow draft', { exact: true })).toBeVisible();
+  await expect(box).toHaveValue('');
+  await expect(catalogue.getByText('Slow draft', { exact: true })).toHaveCount(1);
+  await page.unroute('**/api/commands');
+  await axe(page);
+  expect(errors).toEqual([]);
+});
+
+plan('keeps the room usable in short windows and the bar whole at every width with approvals waiting and the server down', async ({ page, request }, info) => {
+  const errors: string[] = [];
+  watch(page, errors);
+  const title = 'Viewport room ' + info.project.name;
+  const [roomId] = await fixtureRooms(request, [title], 30);
+  await openApp(page, '/?room=' + roomId);
+  await withRequests(page, roomId!, [1, 2, 3].map((n) => ({ action: 'turn_execute', summary: 'Run turn ' + n,
+    scope: { prompt: 'Turn ' + n, paths: ['src/one-' + n + '.ts', 'src/two-' + n + '.ts', 'src/three-' + n + '.ts'] } })));
+  await page.getByRole('button', { name: 'Refresh state' }).click();
+  const pinned = page.getByRole('region', { name: 'Needs you' });
+  await expect(pinned.getByRole('article')).toHaveCount(3);
+  await pinned.getByRole('article').first().getByText('Exact execution scope').click();
+  await page.route('**/api/state**', (route) => route.fulfill({ status: 503, contentType: 'application/json',
+    body: JSON.stringify({ error: { code: 'unavailable', message: 'Converoom is not answering' } }) }));
+  await page.getByRole('button', { name: 'Refresh state' }).click();
+  await expect(page.getByText(/Content may be out of date until the server answers/)).toBeVisible();
+  const feed = page.locator('.feed'), composer = page.locator('.composer');
+  for (const [width, height] of [[960, 540], [1280, 720]] as const) {
+    await page.setViewportSize({ width, height });
+    expect(await page.evaluate(() => document.documentElement.scrollHeight <= document.documentElement.clientHeight)).toBe(true);
+    expect(await feed.evaluate((el) => el.scrollHeight > el.clientHeight && getComputedStyle(el).overflowY === 'auto')).toBe(true);
+    const box = (await composer.boundingBox())!;
+    expect(box.y).toBeGreaterThanOrEqual(0);
+    expect(box.y + box.height).toBeLessThanOrEqual(height);
+    await page.screenshot({ path: `.artifacts/screenshots/${info.project.name}-room-${width}x${height}.png` });
+  }
+  await page.setViewportSize({ width: 360, height: 800 });
+  for (const part of [pinned, page.getByRole('list', { name: 'Room catalogue' }), page.getByLabel('Public message')]) {
+    await part.scrollIntoViewIfNeeded();
+    await expect(part).toBeInViewport();
+  }
+  const views = ['Room', 'Work', 'Approvals', 'Members', 'Connections', 'Artefacts'];
+  const word = page.locator('.connection-text');
+  for (const width of [360, 640, 900, 1280]) {
+    await page.setViewportSize({ width, height: 800 });
+    for (const name of views) await expect(tab(page, name)).toBeInViewport({ ratio: 1 });
+    await expect(tab(page, 'Approvals').locator('.count')).toHaveText(/^\d+$/);
+    await expect(word).toHaveText('Offline');
+    await expect(word).toBeInViewport({ ratio: 1 });
+    expect(await tab(page, 'Room').evaluate((el) => getComputedStyle(el, '::after').height)).toBe('2px');
+    expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
+    await tab(page, 'Room').focus();
+    for (const name of views.slice(1)) {
+      await page.keyboard.press('Tab');
+      await expect(tab(page, name)).toBeFocused();
+    }
+    await page.locator('.topbar').screenshot({ path: `.artifacts/screenshots/${info.project.name}-topbar-${width}.png` });
+  }
+  await page.unroute('**/api/state**');
+  expect(errors).toEqual([]);
+});
+
+plan('keeps the startup check on a server error with Retry, pairs only when refused, and resumes one event stream at desktop and mobile', async ({ page, request }, info) => {
+  const errors: string[] = [];
+  watch(page, errors);
+  const title = 'Recovery room ' + info.project.name;
+  const [roomId] = await fixtureRooms(request, [title]);
+  await openApp(page, '/?room=' + roomId);
+  const refuse = (status: number) => page.route('**/api/session', (route) => route.fulfill({ status, contentType: 'application/json',
+    body: JSON.stringify({ error: { code: status === 503 ? 'unavailable' : 'unauthorised', message: status === 503 ? 'Converoom is starting' : 'Pair this browser again' } }) }));
+  await refuse(503);
+  await page.reload();
+  await expect(page.getByRole('button', { name: 'Retry' })).toBeVisible();
+  await expect(page.getByText('Converoom is starting')).toBeVisible();
+  await expect(page.getByLabel('Pairing code')).toHaveCount(0);
+  await axe(page);
+  // While the server still fails, Retry stays where it is with the keyboard focus on it.
+  await page.getByRole('button', { name: 'Retry' }).click();
+  await expect(page.getByRole('button', { name: 'Retry' })).toBeFocused();
+  await expect(page.getByText('Converoom is starting')).toBeVisible();
+  // Once the server answers, coming back to the window is enough; no click is needed.
+  await page.unroute('**/api/session');
+  await page.evaluate(() => window.dispatchEvent(new Event('focus')));
+  await expect(page.getByRole('heading', { name: title })).toBeVisible();
+  await refuse(503);
+  await page.reload();
+  await expect(page.getByRole('button', { name: 'Retry' })).toBeVisible();
+  await page.unroute('**/api/session');
+  await page.getByRole('button', { name: 'Retry' }).click();
+  await expect(page.getByRole('heading', { name: title })).toBeVisible();
+  await refuse(401);
+  await page.reload();
+  await expect(page.getByLabel('Pairing code')).toBeVisible();
+  await page.unroute('**/api/session');
+  await refuse(403);
+  await page.reload();
+  await expect(page.getByLabel('Pairing code')).toBeVisible();
+  await expect(page.getByText('Pair this browser again')).toBeVisible();
+  await page.unroute('**/api/session');
+  // An answer that is no session at all also asks to pair again, since Retry could never get past it.
+  await page.route('**/api/session', (route) => route.fulfill({ status: 200, contentType: 'application/json', body: '{}' }));
+  await page.reload();
+  await expect(page.getByLabel('Pairing code')).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Retry' })).toHaveCount(0);
+  await page.unroute('**/api/session');
+  // A stream refused with a 503 stays closed until Refresh opens it again, once.
+  const streams: string[] = [];
+  page.on('request', (r) => { if (new URL(r.url()).pathname === '/api/events') streams.push(r.url()); });
+  await page.route('**/api/events', (route) => route.fulfill({ status: 503, contentType: 'text/plain', body: 'unavailable' }));
+  await page.reload();
+  await expect(page.getByRole('heading', { name: title })).toBeVisible();
+  const word = page.locator('.connection-text');
+  await expect(word).toHaveText('Reconnecting');
+  await page.unroute('**/api/events');
+  const before = streams.length;
+  await page.getByRole('button', { name: 'Refresh state' }).click();
+  await expect(word).toHaveText('Connected');
+  await page.waitForTimeout(1000);
+  expect(streams.length - before).toBe(1);
+  await request.post('http://127.0.0.1:43318/post', { data: { roomId, text: 'Arrived through the stream' } });
+  await expect(page.getByRole('list', { name: 'Room catalogue' }).getByText('Arrived through the stream', { exact: true })).toBeVisible({ timeout: 6000 });
+  expect(errors).toEqual([]);
+});
+
+plan('lists every view and room action in the Index beside 45 rooms and keeps the active row in view at desktop and mobile', async ({ page, request }, info) => {
+  const errors: string[] = [];
+  watch(page, errors);
+  await fixtureRooms(request, Array.from({ length: 45 }, (_, i) => `Index room ${i + 1} ${info.project.name}`));
+  await openApp(page);
+  await page.keyboard.press('Control+K');
+  const index = page.getByRole('dialog', { name: 'Index' });
+  await expect(index).toBeVisible();
+  for (const name of ['Go to Room', 'Go to Work', 'Go to Members', 'Go to Connections', 'Go to Artefacts', 'Create room…', 'Join room…'])
+    await expect(index.getByRole('option', { name, exact: true })).toHaveCount(1);
+  await expect(index.getByRole('option', { name: /^Go to Approvals/ })).toHaveCount(1);
+  await expect(index.getByRole('group', { name: 'Rooms' }).getByRole('option')).toHaveCount(12);
+  for (let i = 0; i < 16; i++) await page.keyboard.press('ArrowDown');
+  await expect(index.locator('[role="option"][aria-selected="true"]')).toBeInViewport({ ratio: 1 });
+  expect(await index.getByRole('listbox', { name: 'Index results' }).evaluate((el) => el.scrollTop)).toBeGreaterThan(0);
+  await axe(page);
+  await page.getByRole('combobox', { name: 'Search rooms, entry numbers and actions' }).fill('Index room 3 ' + info.project.name);
+  await page.keyboard.press('Enter');
+  await expect(page.getByRole('heading', { name: 'Index room 3 ' + info.project.name })).toBeVisible();
+  expect(errors).toEqual([]);
+});
+
+plan('jumps to an entry in another thread or the whole room, by the Index and by a reply link, at desktop and mobile', async ({ page, request }, info) => {
+  const errors: string[] = [];
+  watch(page, errors);
+  const title = 'Jump room ' + info.project.name;
+  const { roomId } = await (await request.post('http://127.0.0.1:43318/jumps?title=' + encodeURIComponent(title))).json();
+  await openApp(page, '/?room=' + roomId);
+  const threads = page.getByRole('region', { name: 'Threads', exact: true });
+  const show = (name: string) => threads.getByRole('listitem').filter({ hasText: name }).getByRole('button', { name: 'Show', exact: true }).click();
+  const showing = page.getByText('Showing thread');
+  const entry = (text: string) => page.getByRole('list', { name: 'Room catalogue' }).getByRole('listitem').filter({ hasText: text });
+  const landed = async (text: string) => {
+    await expect(entry(text)).toBeInViewport();
+    await expect(entry(text).locator('.entry-num')).toBeFocused();
+  };
+  await show('Thread A');
+  await entry('The rooms table owns it').getByRole('button', { name: /^Reply to / }).click();
+  await expect(showing).toContainText('Thread B');
+  await landed('Which table owns the index?');
+  await page.keyboard.press('Escape');
+  await show('Thread A');
+  await searchIndex(page, 'Unthreaded fixture note');
+  await expect(showing).toHaveCount(0);
+  await landed('Unthreaded fixture note');
+  await page.keyboard.press('Escape');
+  // A jump that needs no thread change lands the same way, and in a short window the entry is clear of the composer.
+  const size = page.viewportSize()!;
+  await page.setViewportSize({ width: 960, height: 540 });
+  await searchIndex(page, 'Filler message 11');
+  await landed('Filler message 11');
+  const number = (await entry('Filler message 11').locator('.entry-num').boundingBox())!, composer = (await page.locator('.composer').boundingBox())!;
+  expect(number.y + number.height).toBeLessThanOrEqual(composer.y);
+  await page.keyboard.press('Escape');
+  await page.setViewportSize(size);
+  // Leaving the room view closes an open entry, so coming back does not pull focus into the catalogue.
+  await searchIndex(page, 'Filler message 12');
+  await landed('Filler message 12');
+  await tab(page, 'Approvals').click();
+  await tab(page, 'Room').click();
+  await expect(tab(page, 'Room')).toBeFocused();
+  await show('Thread A');
+  await searchIndex(page, 'Which table owns the index?');
+  await expect(showing).toContainText('Thread B');
+  await landed('Which table owns the index?');
+  // Focus mode dims the other entries on purpose, so the page is checked once it ends.
+  await page.keyboard.press('Escape');
+  await axe(page);
+  expect(errors).toEqual([]);
+});
+
+plan('shows the latest submission’s changes when an earlier answer arrives late, at desktop and mobile', async ({ page, request }, info) => {
+  const errors: string[] = [];
+  watch(page, errors);
+  const title = 'Fresh diff room ' + info.project.name;
+  const first = await (await request.post('http://127.0.0.1:43318/review?title=' + encodeURIComponent(title))).json();
+  await openApp(page, '/?room=' + first.roomId + '&view=work');
+  const task = page.getByRole('listitem').filter({ hasText: 'Iterate on the readme' });
+  await expect(task.getByText('Checks passed', { exact: true })).toBeVisible();
+  // The first submission's changes are asked for, and their answer is held back.
+  let answer!: () => void, asked = 0;
+  const held = new Promise<void>((resolve) => { answer = resolve; });
+  await page.route('**/api/commands', async (route) => {
+    if (route.request().postDataJSON()?.name !== 'artefact_diff' || asked++ > 0) return route.fallback();
+    const response = await route.fetch();
+    await held;
+    await route.fulfill({ response });
+  });
+  await task.getByText(/^Changes · result/).click();
+  await expect(task.getByText('Loading changes…')).toBeVisible();
+  const second = await (await request.post('http://127.0.0.1:43318/resubmit?roomId=' + first.roomId + '&manifestId=' + first.manifestId)).json();
+  await page.getByRole('button', { name: 'Refresh state' }).click();
+  const changes = task.getByText(new RegExp('^Changes · result ' + String(second.resultDigest).slice(0, 12)));
+  await changes.click();
+  const readme = task.getByRole('region', { name: 'README.md' });
+  await expect(readme).toContainText('RESUBMITTED');
+  answer();
+  await page.waitForTimeout(500);
+  await expect(readme).toContainText('RESUBMITTED');
+  await expect(readme).not.toContainText('four');
+  // A new comment is drafted against the submission that is shown.
+  await readme.getByRole('button', { name: 'Comment on submitted line 4' }).click();
+  await readme.getByLabel('Your comment on submitted line 4').fill('Lower case, please');
+  await readme.getByRole('button', { name: 'Add comment' }).click();
+  await expect(task.getByText(new RegExp('^Changes · result ' + String(second.resultDigest).slice(0, 12) + ' · 1 draft comment$'))).toBeVisible();
+  await page.unroute('**/api/commands');
+  await axe(page);
+  expect(errors).toEqual([]);
+});
+
+plan('picks a room on Members, and reads a shared artefact without saving or reloading, at desktop and mobile', async ({ page, request }, info) => {
+  const errors: string[] = [];
+  watch(page, errors);
+  const title = 'Artefact room ' + info.project.name;
+  await openApp(page, '/?view=members');
+  await expect(page.getByRole('heading', { name: 'Choose a room' })).toBeVisible();
+  await fixtureRooms(request, [title]);
+  await page.getByRole('button', { name: 'Refresh state' }).click();
+  await page.locator('.room-picker').getByRole('button').filter({ hasText: title }).click();
+  await expect(page.getByRole('heading', { name: 'Members' })).toBeVisible();
+  await expect(page.locator('.record-id code')).toHaveText(/\S+/);
+  await tab(page, 'Artefacts').click();
+  await page.getByLabel('Reviewed public content').fill('Public artefact fixture');
+  await page.getByRole('button', { name: 'Review publication' }).click();
+  const bar = page.locator('.topbar'), height = (await bar.boundingBox())!.height;
+  await page.getByRole('dialog').getByRole('button', { name: 'Publish to room' }).click();
+  const saved = page.getByRole('status').filter({ hasText: 'Change saved.' });
+  await expect(saved).toBeVisible();
+  expect((await bar.boundingBox())!.height).toBe(height);
+  await expect(saved).toBeHidden({ timeout: 8000 });
+  const commands: unknown[] = [];
+  page.on('request', (r) => { if (new URL(r.url()).pathname === '/api/commands') commands.push(r.postDataJSON()?.name); });
+  await page.getByRole('button', { name: 'Read review.md' }).click();
+  await expect(page.getByRole('region', { name: 'Artefact content' })).toContainText('Public artefact fixture');
+  await page.waitForTimeout(1000);
+  await expect(saved).toBeHidden();
+  expect(commands).toEqual(['shared_artefact_get']);
+  await axe(page);
   expect(errors).toEqual([]);
 });

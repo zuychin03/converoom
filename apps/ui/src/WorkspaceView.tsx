@@ -1,4 +1,4 @@
-import { useState, type ReactNode } from 'react';
+import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { isRecord, list, objects, string, type RecordData, type Snapshot } from './api.js';
 import {
   Countdown,
@@ -6,6 +6,7 @@ import {
   Empty,
   ErrorNotice,
   JsonDetails,
+  RoomPicker,
   SeatCode,
   Status,
   useNow,
@@ -59,18 +60,7 @@ export function WorkspaceView({
           )}
         </p>
       </div>
-      {!room && (
-        <ul className="room-picker">
-          {state.rooms.map((r) => (
-            <li key={string(r, 'id')}>
-              <button type="button" className="room-item" onClick={() => onPickRoom(string(r, 'id'))}>
-                <span className="room-item-code num">{shortId(string(r, 'id'))}</span>
-                <span className="room-item-title">{string(r, 'title')}</span>
-              </button>
-            </li>
-          ))}
-        </ul>
-      )}
+      {!room && <RoomPicker rooms={state.rooms} onPick={onPickRoom} />}
       <InterruptedCommands entries={interruptedFor(state, roomId)} roomId={roomId} openAction={openAction} />
       {room && (
         <>
@@ -986,6 +976,7 @@ function TaskRow({
       )}
       {progress.manifest && (
         <SubmissionChanges
+          key={manifestId}
           manifest={progress.manifest}
           verifications={progress.verifications}
           review={state.reviews.filter((r) => r.manifestId === manifestId).sort((a, b) => (num(b, 'createdAt') ?? 0) - (num(a, 'createdAt') ?? 0))[0]}
@@ -1015,12 +1006,18 @@ function SubmissionChanges({
 }) {
   const [diff, setDiff] = useState<RecordData>();
   const [error, setError] = useState('');
+  // Keyed by manifest, so a newer submission starts empty; an answer that arrives after this one is replaced is dropped.
+  const live = useRef(true);
+  useEffect(() => {
+    live.current = true;
+    return () => { live.current = false; };
+  }, []);
   const load = () => {
     if (diff) return;
     setError('');
     read('artefact_diff', { roomId: manifest.roomId, manifestId: manifest.id }).then(
-      (result) => setDiff(isRecord(result) ? result : {}),
-      (cause: unknown) => setError(cause instanceof Error ? cause.message : 'The changes did not load. Try again.'),
+      (result) => { if (live.current) setDiff(isRecord(result) ? result : {}); },
+      (cause: unknown) => { if (live.current) setError(cause instanceof Error ? cause.message : 'The changes did not load. Try again.'); },
     );
   };
   const saved = (review ? objects(review, 'annotations') : []) as unknown as LineComment[];
@@ -1067,16 +1064,25 @@ function Checkpoints({
   openAction: (action: Action) => void;
 }) {
   const [view, setView] = useState<{ seq: number; result?: RecordData; error?: string }>();
+  // Only the latest request may fill the preview, so rapid clicks show the last one chosen and a closed preview stays closed.
+  const latest = useRef(0);
   const roomId = string(attempt, 'roomId'), attemptId = string(attempt, 'id');
   const current = num(attempt, 'checkpointSeq') ?? 0;
   const items = state.checkpoints.filter((c) => c.attemptId === attemptId).sort((a, b) => (num(a, 'seq') ?? 0) - (num(b, 'seq') ?? 0));
   if (!items.length) return null;
   const show = (seq: number) => {
+    const request = ++latest.current;
     setView({ seq });
     read('checkpoint_diff', { roomId, attemptId, checkpoint: seq }).then(
-      (result) => setView({ seq, result: isRecord(result) ? result : {} }),
-      (cause: unknown) => setView({ seq, error: cause instanceof Error ? cause.message : 'The changes did not load. Try again.' }),
+      (result) => { if (request === latest.current) setView({ seq, result: isRecord(result) ? result : {} }); },
+      (cause: unknown) => {
+        if (request === latest.current) setView({ seq, error: cause instanceof Error ? cause.message : 'The changes did not load. Try again.' });
+      },
     );
+  };
+  const close = () => {
+    latest.current++;
+    setView(undefined);
   };
   const rollBack = (seq: number) =>
     openAction({
@@ -1086,7 +1092,7 @@ function Checkpoints({
       label: 'Roll back',
       description: 'Restores the clone to exactly these files. Git-ignored and generated files stay, later checkpoints are kept for inspection, and any queued coding turn on this attempt is withdrawn.',
       fields: [{ key: 'reason', label: 'Why roll back', type: 'textarea', required: true }],
-      onSuccess: () => setView(undefined),
+      onSuccess: close,
     });
   const rows: { seq: number; title: string; changes: string; tree: string; state: [Kind, string]; kept: boolean }[] = [
     { seq: 0, title: 'Starting point', changes: '', tree: string(attempt, 'effectiveBase'), state: ['idle', 'Base'], kept: true },
@@ -1168,6 +1174,19 @@ function CandidateRow({
 }) {
   const [brief, setBrief] = useState<RecordData>();
   const [copied, setCopied] = useState(false);
+  const briefText = useRef<HTMLPreElement>(null);
+  // Without clipboard access the brief is selected and focused instead, ready for Ctrl+C.
+  const copyBrief = () => {
+    const select = () => {
+      setCopied(false);
+      const pre = briefText.current;
+      if (!pre) return;
+      pre.focus();
+      window.getSelection()?.selectAllChildren(pre);
+    };
+    if (!navigator.clipboard) return select();
+    navigator.clipboard.writeText(string(brief ?? {}, 'brief')).then(() => setCopied(true), select);
+  };
   const status = string(candidate, 'status');
   const room = state.rooms.find((r) => r.id === candidate.roomId) ?? {};
   const repo = state.repos.find((r) => r.id === candidate.repoId) ?? {};
@@ -1271,15 +1290,11 @@ function CandidateRow({
         <details className="task-changes candidate-brief" open>
           <summary>PR brief for {string(brief, 'branch')}</summary>
           <div className="row-actions">
-            <button
-              type="button"
-              className="button small"
-              onClick={() => void navigator.clipboard.writeText(string(brief, 'brief')).then(() => setCopied(true), () => setCopied(false))}
-            >
+            <button type="button" className="button small" onClick={copyBrief}>
               {copied ? 'Copied' : 'Copy brief'}
             </button>
           </div>
-          <pre tabIndex={0} aria-label={'PR brief text for ' + string(brief, 'branch')}>{string(brief, 'brief')}</pre>
+          <pre ref={briefText} tabIndex={0} aria-label={'PR brief text for ' + string(brief, 'branch')}>{string(brief, 'brief')}</pre>
         </details>
       )}
     </li>
