@@ -42,8 +42,8 @@
       "sha256": "f9b406c5cc90758afc872543eb7161552c69981d5b9c65a1d624775f0f88329a"
     },
     {
-      "path": "dist/ui/assets/index-BVg55P4z.js",
-      "sha256": "f30f52737695e542d58c95685952db1777e900a9d8d667cee8872bcbcbd6430d"
+      "path": "dist/ui/assets/index-D4ha3Rlb.js",
+      "sha256": "754c71c8a8973f91a47119368dcd3cad5f7eddd8ccc19fd036e9f404421a1525"
     },
     {
       "path": "dist/ui/assets/martian-mono-cyrillic-ext-wght-normal-DAknEryR.woff2",
@@ -75,7 +75,7 @@
     },
     {
       "path": "dist/ui/index.html",
-      "sha256": "a53ca17a32ecaf8fdd2f5234ab1e72b2cd85744b86d22b82216f3ff9a72583eb"
+      "sha256": "3120c0c19235872149a395a640f7c8d55a7f36d3f0a80521ab14b1f8a43bef5b"
     },
     {
       "path": "plugins/README.md",

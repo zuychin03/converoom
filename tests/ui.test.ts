@@ -67,12 +67,12 @@ describe('browser command boundary', () => {
       .toBe('Declared prompt, cancel · probed prompt · tested prompt');
     expect(capabilityLine({})).toBe('Declared none · probed not yet · tested not yet');
   });
-  it('confirms a host transfer as orchestration that authorises no execution', () => {
+  it('says in a host transfer that the new host’s turn requests for the owner’s own seats start without asking', () => {
     const request = { id: 'request', scopeDigest: 'digest', expiresAt: Date.UTC(2026, 9, 12) };
     const transfer = grantAction({ ...request, action: 'host_transfer', scope: { seatId: 'seat' } });
     expect(transfer).toMatchObject({ title: 'Confirm host transfer', command: 'host_transfer_confirm', label: 'Transfer host',
       args: { requestId: 'request', scopeDigest: 'digest' } });
-    expect(transfer.confirm).toContain('authorises no local execution');
+    expect(transfer.confirm).toMatch(/requests for your own seats start without asking you.*set to ask for every turn, each still needs your grant/);
     expect(transfer.confirm).not.toContain('authorises local execution');
     const execution = grantAction({ ...request, action: 'turn_execute' });
     expect(execution).toMatchObject({ title: 'Grant this exact request', command: 'permission_grant', label: 'Grant permission' });

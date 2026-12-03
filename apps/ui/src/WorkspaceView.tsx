@@ -806,7 +806,7 @@ function TaskRow({
               title: 'Continue coding',
               command: 'turn_request',
               args: { roomId, seatId: attempt.seatId, attemptId: attempt.id },
-              description: `The next managed session starts from ${at ? 'checkpoint ' + at : 'the starting point'} in this clone. Review and grant the request before the lease ends.`,
+              description: `The next managed session starts from ${at ? 'checkpoint ' + at : 'the starting point'} in this clone. It starts at once for your own seat. In a room that asks for every turn, review and grant the request before the lease ends.`,
               fields: [{ key: 'prompt', label: 'Coding instructions', type: 'textarea', required: true }],
             })
           }

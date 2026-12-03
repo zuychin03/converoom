@@ -187,7 +187,7 @@ export const phaseAction = (roomId: string, phase: RoomPhase): Action => {
     command: 'room_set_phase',
     args: { roomId },
     label: 'Change phase',
-    description: `The room is in ${phaseLabel(phase).toLowerCase()}. Approving a decision authorises no execution: every managed turn still needs its own grant.`,
+    description: `The room is in ${phaseLabel(phase).toLowerCase()}. Approving a decision starts no work by itself: turns begin with a turn request, a round robin or an agent’s question.`,
     fields: [
       { key: 'phase', label: 'Next phase', type: 'select', required: true, value: options[0]?.value, options },
       { key: 'reason', label: 'Reason', hint: 'Optional. Recorded in the room history.', type: 'textarea' },
@@ -314,7 +314,7 @@ export const requestTurnAction = (roomId: string, seatId: unknown, interactionId
   command: 'turn_request',
   args: { roomId, seatId, ...(interactionId ? { interactionId } : {}) },
   description:
-    remote ? 'This queues a public request for the participant. Their local Converoom requires their separate acceptance and execution grant.' : 'This creates an execution request. Grant it from the pinned slip or the Approvals queue before the new session runs.',
+    remote ? 'This queues a public request for the participant. Their local Converoom requires their separate acceptance and execution grant.' : 'This starts a new managed session for the seat. Your own seat starts at once. A seat that belongs to someone else, and any seat in a room set to ask for every turn, waits for a grant in the pinned slip or the Approvals queue.',
   fields: [
     {
       key: 'prompt',
@@ -370,7 +370,7 @@ export const grantAction = (permission: RecordData): Action => {
       command: 'host_transfer_confirm',
       args,
       label: 'Transfer host',
-      confirm: `Make the requested seat this room's host for scope digest ${digest}. Its agent can then set the agenda, propose decisions, request and cancel turns, and pause, resume or close the room. This authorises no local execution: every turn still needs its own grant. The current host becomes a member.`,
+      confirm: `Make the requested seat this room's host for scope digest ${digest}. Its agent can then set the agenda, propose decisions, request and cancel turns, and pause, resume or close the room. Turns it requests for your own seats start without asking you, as your own requests do. In a room set to ask for every turn, each still needs your grant. The current host becomes a member.`,
     };
   if (permission.action === 'seat_attach')
     return {
