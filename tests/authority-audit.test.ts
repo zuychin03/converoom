@@ -84,6 +84,8 @@ it.each<[string, (turn: Turn, lead: Actor) => unknown, (lead: Actor) => string]>
   const worker = await call<Seat>('seat_add', { roomId: room.id, product: 'codex', mode: 'managed', name: 'Worker' });
   const host = await call<Seat>('seat_add', { roomId: room.id, product: 'claude', mode: 'polling', name: 'Lead', role: 'host' });
   await call('seat_consent', { roomId: room.id, seatId: worker.id, consent: true });
+  // A room has no time limit unless its owner sets one.
+  await call('policy_update', { roomId: room.id, policy: { maxDurationMs: 5400000 } });
   const lead: Actor = { kind: 'agent', principalId: host.principalId, ownerId: owner.ownerId };
   await stop(await call<Turn>('turn_request', { roomId: room.id, seatId: worker.id, prompt: 'Review' }), lead);
   const withdrawn = store.events(room.id, 0, 1000).filter((e) => e.type === 'permission.cancelled');

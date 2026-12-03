@@ -872,6 +872,9 @@ textarea {
   align-items: center;
   gap: var(--space-2);
 }
+.gauge.plain {
+  grid-template-columns: auto auto;
+}
 .gauge-bar {
   position: relative;
   height: 1px;
@@ -1898,6 +1901,8 @@ textarea {
 .dialog {
   width: min(600px, calc(100vw - 24px));
   max-height: min(88dvh, 900px);
+  /* Tailwind's reset clears the margin a browser uses to centre a modal dialog. */
+  margin: auto;
   padding: var(--space-6);
 }
 .dialog::backdrop,

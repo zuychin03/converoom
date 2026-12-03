@@ -64,7 +64,7 @@ it('creates a room from a template with its agenda, turn policy, budgets and the
   const saved = await savedTemplate();
   const r = await call<Room>('room_create', { title: 'From template', objective: 'Ship the change', templateId: saved.id,
     seats: [{ product: 'codex', mode: 'managed', name: 'Builder', profile: { effort: 'max' } }, { product: 'claude', mode: 'polling', name: 'Lead', role: 'host' }] });
-  expect(r).toMatchObject({ workflow: 'coding', template: { id: saved.id, name: 'Storage review' }, policy: { peerWake: false, maxMessages: 40, maxRounds: 6 } });
+  expect(r).toMatchObject({ workflow: 'coding', template: { id: saved.id, name: 'Storage review' }, policy: { peerWake: false, maxMessages: 40, maxRounds: 20 } });
   const seats = store.list<Seat>('seat', { roomId: r.id });
   expect(seats.map((s) => [s.name, s.role, s.mode, s.profile])).toEqual([['Builder', 'member', 'managed', { effort: 'max' }], ['Lead', 'host', 'polling', undefined]]);
   expect(store.get<Room>('room', r.id)?.hostSeatId).toBe(seats[1]!.id);

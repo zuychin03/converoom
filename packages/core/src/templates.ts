@@ -62,12 +62,12 @@ export function findTemplate(store: Store, ownerId: string, id: string) {
   if (!t) throw new E('template_not_found', 'Template not found', 404);
   return t;
 }
-export const templatePolicy = (t: RoomTemplate, defaults: Record<string, number>): ToolArgs => ({
+export const templatePolicy = (t: RoomTemplate, defaults: Record<string, number>, clamp: (key: string, value: number) => number): ToolArgs => ({
   ...defaults, peerWake: t.policy.peerWake,
-  ...Object.fromEntries(BUDGETS.flatMap((k) => typeof t.policy[k] === 'number' ? [[k, Math.min(t.policy[k]!, defaults[k]!)]] : [])),
+  ...Object.fromEntries(BUDGETS.flatMap((k) => typeof t.policy[k] === 'number' ? [[k, clamp(k, t.policy[k]!)]] : [])),
 });
 
-// The owner's own seats become role slots that keep their product and profile; the policy keeps only the budgets lowered.
+// The owner's own seats become role slots that keep their product and profile; the policy keeps only the limits the owner changed.
 export function templateFromRoom(store: Store, r: Room, x: { name: string; description: string }, defaults: Record<string, number>): RoomTemplate {
   const seats = store.list<Seat>('seat', { roomId: r.id }).filter((s) => s.status !== 'left' && s.ownerId === r.ownerId).slice(0, 10);
   const agenda = store.lastEvent(r.id, 'agenda')?.data.agenda;
@@ -77,7 +77,7 @@ export function templateFromRoom(store: Store, r: Room, x: { name: string; descr
     agenda: typeof agenda === 'string' ? agenda : '',
     slots: seats.map((s) => ({ name: s.name, role: s.role, mode: s.mode, product: s.product, ...(s.profile ? { profile: s.profile } : {}) })),
     policy: { peerWake: r.policy.peerWake === true,
-      ...Object.fromEntries(BUDGETS.flatMap((k) => Number(r.policy[k]) < defaults[k]! ? [[k, Number(r.policy[k])]] : [])) },
+      ...Object.fromEntries(BUDGETS.flatMap((k) => typeof r.policy[k] === 'number' && r.policy[k] !== defaults[k] ? [[k, r.policy[k]]] : [])) },
     ...(plan ? { roundRobin: { rounds: plan.rounds } } : {}),
   };
 }

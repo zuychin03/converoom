@@ -80,6 +80,7 @@ it('enforces message budgets after more than one event page', async () => {
       title: 'Budget',
       objective: 'Paged history',
     })) as ToolArgs;
+    await runtime.core.dispatch(owner, 'policy_update', { roomId: room.id, policy: { maxMessages: 60 } });
     runtime.core.store.transaction(() => {
       for (let i = 0; i < 1001; i++) runtime.core.store.append(String(room.id), 'permission.fixture', 'owner', { i });
     });

@@ -443,6 +443,20 @@ function AgentDiscovery({ discovery, run, openAction }: { discovery: RecordData 
   const harnesses = discovery ? objects(discovery, 'harnesses') : [];
   const connectable = harnesses.filter((h) => h.installed === true && h.registered !== true);
   const names = connectable.map((h) => PRODUCT_PROFILES[string(h, 'product') as Product]?.label ?? string(h, 'product')).join(', ');
+  // Each vendor's own update command, for the installed agents that have one.
+  const [updates, setUpdates] = useState<RecordData[]>([]);
+  const label = (product: string) => PRODUCT_PROFILES[product as Product]?.label ?? product;
+  const updatable = harnesses.filter((h) => h.installed === true && PRODUCT_PROFILES[string(h, 'product') as Product]?.update);
+  const updateAction = (product?: string): Action => ({
+    title: product ? `Update ${label(product)}` : 'Update agents',
+    command: 'adapter_update',
+    args: product ? { product } : {},
+    label: 'Update',
+    confirm: (product ? `Runs ${label(product)}’s own update command. ` : `Runs each agent’s own update command, one after another: ${updatable.map((h) => label(string(h, 'product'))).join(', ')}. `) +
+      'The vendor’s updater decides what it downloads and installs. An agent with a turn in progress is skipped. ' +
+      'This can take a few minutes, and Converoom then discovers the agents again.',
+    onSuccess: (result) => setUpdates(isRecord(result) ? objects(result, 'results') : []),
+  });
   async function discover() {
     setBusy(true);
     setError('');
@@ -464,6 +478,11 @@ function AgentDiscovery({ discovery, run, openAction }: { discovery: RecordData 
           <button type="button" className="button small" disabled={busy} aria-busy={busy} onClick={() => void discover()}>
             {busy ? 'Discovering' : discovery ? 'Discover again' : 'Discover agents'}
           </button>
+          {updatable.length > 0 && (
+            <button type="button" className="button small" disabled={busy} onClick={() => openAction(updateAction())}>
+              Update agents
+            </button>
+          )}
           {connectable.length > 0 && (
             <button
               type="button"
@@ -492,6 +511,25 @@ function AgentDiscovery({ discovery, run, openAction }: { discovery: RecordData 
         prompt and keeps no account details. {discovery ? `Last run ${new Date(num(discovery, 'at') ?? 0).toLocaleString('en-AU')}.` : 'It has not run yet.'}
       </p>
       {error && <ErrorNotice dismiss={() => setError('')}>{error}</ErrorNotice>}
+      {updates.length > 0 && (
+        <ul className="sources" aria-label="Update results">
+          {updates.map((u) => {
+            const before = string(u, 'before'), after = string(u, 'after');
+            return (
+              <li key={string(u, 'product')} className="source">
+                <span className="source-kind">{label(string(u, 'product'))}</span>
+                <span className="source-name">
+                  {u.ok !== true
+                    ? `Not updated. ${string(u, 'output').trim().split('\n').at(-1) ?? ''}`
+                    : after && after !== before ? `Updated from ${before} to ${after}.` : `Already up to date${before ? ` at ${before}` : ''}.`}
+                  {u.signIn === 'opened' && ' It needs sign-in, and its sign-in window has opened. Finish signing in there, then choose Discover again.'}
+                  {u.signIn === 'needed' && ' It needs sign-in. Sign in through the agent itself, then choose Discover again.'}
+                </span>
+              </li>
+            );
+          })}
+        </ul>
+      )}
       {harnesses.length > 0 && (
         <ul className="sources">
           {harnesses.map((h) => {
@@ -508,6 +546,30 @@ function AgentDiscovery({ discovery, run, openAction }: { discovery: RecordData 
                   <span className="source-meta">
                     {[signIn, h.registered === true ? 'connected to Converoom' : ''].filter(Boolean).join(' · ')}
                   </span>
+                  {h.status === 'needs_login' && PRODUCT_PROFILES[product as Product]?.signIn && (
+                    <button
+                      type="button"
+                      className="button small"
+                      disabled={busy}
+                      onClick={() =>
+                        openAction({
+                          title: `Sign in to ${label(product)}`,
+                          command: 'adapter_sign_in',
+                          args: { product },
+                          label: 'Open sign-in',
+                          confirm: `Opens a console window that runs ${label(product)}’s own sign-in. You sign in with the vendor there, in its prompt or the browser page it opens, ` +
+                            'and Converoom sees none of it. When you have finished, choose Discover again.',
+                        })
+                      }
+                    >
+                      Sign in
+                    </button>
+                  )}
+                  {h.installed === true && PRODUCT_PROFILES[product as Product]?.update && (
+                    <button type="button" className="button small" disabled={busy} onClick={() => openAction(updateAction(product))}>
+                      Update
+                    </button>
+                  )}
                 </span>
               </li>
             );
@@ -535,7 +597,7 @@ function RoomTemplates({
         </h2>
       </div>
       <p className="rail-note">
-        A template sets up a room&rsquo;s roles, starter agenda, agent wakes and lowered budgets. Its roles are filled from the
+        A template sets up a room&rsquo;s roles, starter agenda, agent wakes and changed limits. Its roles are filled from the
         agents your last discovery found ready. Save your own from a room&rsquo;s controls.
       </p>
       <ul className="sources">
@@ -702,7 +764,7 @@ function TaskRow({
               title: 'Launch assigned coding turn',
               command: 'turn_request',
               args: { roomId, seatId: attempt.seatId, attemptId: attempt.id },
-              description: 'The new managed session is bound to this clone and generation. Review and grant the request before the approval window ends.',
+              description: 'The new managed session is bound to this clone and generation. It starts at once for your own seat. In a room that asks for every turn, review and grant the request before the approval window ends.',
               fields: [{ key: 'prompt', label: 'Coding instructions', type: 'textarea', required: true }],
             })
           }

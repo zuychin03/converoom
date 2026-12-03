@@ -1,7 +1,7 @@
 import { isRecord, string, type RecordData } from './api.js';
 import { discoveredModels, num, phaseLabel, rosterOptions, slotChoices, slotSeat } from './model.js';
 import { PRODUCT_IDS, PRODUCT_PROFILES } from '../../../packages/shared/src/products.js';
-import { PHASE_STEPS, type RoomPhase } from '../../../packages/shared/src/contracts.js';
+import { PHASE_STEPS, connectedTool, type RoomPhase } from '../../../packages/shared/src/contracts.js';
 import type { Action, Field } from './components.js';
 
 export const PRODUCTS = PRODUCT_IDS.map((value) => ({ value, label: PRODUCT_PROFILES[value].label }));
@@ -14,7 +14,7 @@ function seatField(discovery: RecordData | null): Field[] {
   const ready = rosterOptions(discovery);
   return ready.length ? [{
     key: 'seats', label: 'Agents to seat', type: 'choices', options: ready, value: ready.slice(0, 5).map((o) => o.value).join('\n'),
-    hint: 'Your last discovery found these ready. A room seats up to five, and each managed turn still needs your consent and grant.',
+    hint: 'Your last discovery found these ready. A room seats up to five.',
   }] : [];
 }
 const seatsOf = (args: RecordData) => Array.isArray(args.seats)
@@ -24,7 +24,7 @@ export const createRoomAction = (onCreated: (id: string) => void, discovery: Rec
   title: 'Create room',
   command: 'room_create',
   label: 'Create room',
-  description: 'Give the agents one clear objective. You keep authority over every execution.',
+  description: 'Give the agents one clear objective. Your own agents start their turns and work inside each turn’s folder without asking you. Anything outside it still asks.',
   fields: [
     { key: 'title', label: 'Room name', required: true },
     { key: 'objective', label: 'Objective', required: true, type: 'textarea' },
@@ -54,7 +54,7 @@ export function templateRoomAction(template: RecordData, onCreated: (id: string)
     title: 'Create room from ' + string(template, 'name'),
     command: 'room_create',
     label: 'Create room',
-    description: [string(template, 'description'), 'The template sets the starter agenda, agent wakes and any lowered budgets.']
+    description: [string(template, 'description'), 'The template sets the starter agenda, agent wakes and any limits you changed.']
       .filter(Boolean).map((s) => (/[.!?]$/.test(s) ? s : s + '.')).join(' '),
     fields: [
       { key: 'title', label: 'Room name', required: true },
@@ -64,7 +64,7 @@ export function templateRoomAction(template: RecordData, onCreated: (id: string)
         key: 'slot' + i, label: string(slot, 'name') + ' · ' + (ROLES[string(slot, 'role')] ?? 'member'), type: 'select', placeholder: 'Leave empty',
         options: ready, value,
         ...(i === slots.length - 1 ? { hint: ready.length
-          ? 'Filled from the agents your last discovery found ready. Each managed turn still needs your consent and grant.'
+          ? 'Filled from the agents your last discovery found ready.'
           : 'Discover agents on the Work page to fill these, or add seats to the room later.' } : {}),
       })),
     ],
@@ -82,7 +82,7 @@ export const saveTemplateAction = (roomId: string): Action => ({
   command: 'template_save',
   args: { roomId },
   label: 'Save template',
-  description: 'Saves this room’s seats as role slots with their products, models and efforts, its latest agenda, agent wakes and any budgets you lowered. Messages and turns stay in this room.',
+  description: 'Saves this room’s seats as role slots with their products, models and efforts, its latest agenda, agent wakes and any limits you changed. Messages and turns stay in this room.',
   fields: [
     { key: 'name', label: 'Template name', required: true },
     { key: 'description', label: 'Description', type: 'textarea', hint: 'Optional. Shown when you choose a template.' },
@@ -116,11 +116,16 @@ export function seatProfileAction(seat: RecordData, discovery: RecordData | null
     description: `Applies to turns requested from now on. ${label} is asked for exactly this before each turn; if it does not offer them, the turn fails and nothing is sent. Leave both empty for ${label}’s own defaults.`,
     fields: [
       models.length
-        ? { key: 'model', label: 'Model', type: 'select', placeholder: 'Agent default', options, value: current, hint: 'From your last discovery.' }
-        : { key: 'model', label: 'Model', value: current, hint: 'The name the agent uses for the model. Leave empty for its default.' },
-      { key: 'effort', label: 'Effort', type: 'select', placeholder: 'Agent default', options: EFFORTS, value: string(profile, 'effort') },
+        ? { key: 'model', label: 'Model', type: 'select', placeholder: 'Agent default', options, value: current, hint: `What ${label} offered at your last discovery.` }
+        : { key: 'model', label: 'Model', value: current,
+          hint: `The name the agent uses for the model. Leave empty for its default. Run Discover agents on the Work page to choose from ${label}’s own list.` },
+      ...(models.length ? [{ key: 'other', label: 'Another model', hint: 'Optional. A model name that is not in the list; it replaces the choice above.' }] : []),
+      { key: 'effort', label: 'Effort', type: 'select' as const, placeholder: 'Agent default', options: EFFORTS, value: string(profile, 'effort') },
     ],
-    prepare: ({ model, effort, ...rest }) => ({ ...rest, profile: { ...(model ? { model } : {}), ...(effort ? { effort } : {}) } }),
+    prepare: ({ model, other, effort, ...rest }) => {
+      const chosen = (typeof other === 'string' && other.trim()) || model;
+      return { ...rest, profile: { ...(chosen ? { model: chosen } : {}), ...(effort ? { effort } : {}) } };
+    },
   };
 }
 
@@ -199,7 +204,7 @@ export const roundRobinAction = (roomId: string, seats: RecordData[], maxRounds:
     command: 'round_robin_propose',
     args: { roomId },
     label: 'Approve and start',
-    description: 'Each speaker takes one turn per round, one at a time, and the plan keeps going if the host disconnects. Room budgets still apply.',
+    description: 'Each speaker takes one turn per round, one at a time, and the plan keeps going if the host disconnects. The room’s limits still apply.',
     confirm: 'Starting the plan approves each managed turn in it. It stops at the first turn that does not complete, and you can stop it at any time.',
     fields: [
       {
@@ -227,6 +232,68 @@ export const stopRoundRobinAction = (roomId: string): Action => ({
   danger: true,
 });
 
+export const autoModeAction = (roomId: string, on: boolean): Action => ({
+  title: on ? 'Turn off Auto mode' : 'Turn on Auto mode',
+  command: 'policy_update',
+  args: { roomId, policy: { autoMode: !on } },
+  label: on ? 'Turn off Auto mode' : 'Turn on Auto mode',
+  confirm: on
+    ? 'Round-robin plans, pins and host changes that your agents propose wait for your approval again, and a round robin that Auto mode approved ' +
+      'waits for you at its next turn. In a room set to ask for every turn, new turns and tool requests wait for you again too. This creates a new policy version.'
+    : 'This room runs without you. Your seats already start their turns and work inside each turn’s folder without asking, ' +
+      'any command an agent starts in that workspace folder included. Auto mode adds the round-robin plans, pins and host changes that your agents propose. ' +
+      'Converoom does not judge what a command does. It still asks before anything outside the workspace folder, before a connected tool you have not allowed, ' +
+      'before work reaches your own repository, and for requests from other people. The room’s limits and Pause still apply, and each approval is recorded as Auto mode. ' +
+      'This creates a new policy version.',
+  danger: !on,
+});
+
+const minutes = (ms: number | undefined) => (ms === undefined ? '' : String(Math.round(ms / 60000)));
+// A room on this computer has no message or turn budget, so saving its limits also clears one left by an earlier version.
+// A shared room's local copy keeps its own: that is the turn budget its participant agreed to.
+export const limitsAction = (roomId: string, policy: RecordData, sharedCopy = false): Action => ({
+  title: 'Change limits',
+  command: 'policy_update',
+  args: { roomId },
+  label: 'Save limits',
+  description: 'A room has no message, turn or time budget unless you set a time limit here. ' +
+    (num(policy, 'maxMessages') !== undefined && !sharedCopy ? `Saving also removes this room’s budget of ${String(num(policy, 'maxMessages'))} messages and turns, which an earlier version set. ` : '') +
+    'Each change creates a new policy version.',
+  fields: [
+    { key: 'roomMinutes', label: 'Room time limit in minutes', type: 'number', min: 0, value: minutes(num(policy, 'maxDurationMs')),
+      hint: 'Leave empty for no limit. When the time is used up, new turns are refused.' },
+    { key: 'turnMinutes', label: 'Longest turn in minutes', type: 'number', min: 1, max: 1440, required: true, value: minutes(num(policy, 'maxTurnMs') ?? 3600000),
+      hint: 'A turn still running after this is stopped, which frees its seat.' },
+    { key: 'maxMentionHops', label: 'Agent wakes in a row', type: 'number', min: 1, max: 1000, required: true, value: String(num(policy, 'maxMentionHops') ?? 20),
+      hint: 'How many times agents may wake each other after your message before the chain stops.' },
+    { key: 'maxRounds', label: 'Rounds', type: 'number', min: 1, max: 1000, required: true, value: String(num(policy, 'maxRounds') ?? 20),
+      hint: 'The most rounds for a round-robin plan, and agendas for the room.' },
+    { key: 'maxActiveTurns', label: 'Turns at once', type: 'number', min: 1, max: 5, required: true, value: String(num(policy, 'maxActiveTurns') ?? 2) },
+  ],
+  prepare: (args) => ({ roomId, policy: {
+    ...(sharedCopy ? {} : { maxMessages: null }),
+    maxDurationMs: Number(args.roomMinutes) > 0 ? Number(args.roomMinutes) * 60000 : null, maxTurnMs: Number(args.turnMinutes) * 60000,
+    maxMentionHops: Number(args.maxMentionHops), maxRounds: Number(args.maxRounds), maxActiveTurns: Number(args.maxActiveTurns) } }),
+});
+
+export const projectFolderAction = (roomId: string, current: string): Action => ({
+  title: 'Project folder',
+  command: 'room_project_set',
+  args: { roomId },
+  label: 'Save folder',
+  description: 'Agents in this room may read and search the files in this folder without asking you, and each discussion turn is told where it is. ' +
+    'Changing anything in it still asks you first.',
+  fields: [{ key: 'path', label: 'Folder path', value: current, hint: 'The full path of a folder on this computer. Leave it empty to remove the folder from the room.' }],
+});
+
+export const forgetToolAction = (roomId: string, rule: RecordData): Action => ({
+  title: 'Stop allowing this tool',
+  command: 'tool_forget',
+  args: { roomId, product: rule.product, tool: rule.tool },
+  label: 'Stop allowing',
+  confirm: `The next request for ${string(rule, 'tool')} in this room waits for your approval again.`,
+});
+
 export const peerWakeAction = (roomId: string, on: boolean): Action => ({
   title: on ? 'Stop agent wakes' : 'Let agents wake each other',
   command: 'policy_update',
@@ -235,7 +302,7 @@ export const peerWakeAction = (roomId: string, on: boolean): Action => ({
   confirm: on
     ? 'Agents’ questions stay in the recipient’s inbox until the host or you request a turn. This creates a new policy version.'
     : 'When an agent asks, reviews or challenges a managed agent, the runtime queues a turn for it, one at a time per agent. ' +
-      'Each turn still needs its owner’s grant, and hop limits and budgets apply. This creates a new policy version.',
+      'A turn for another person’s seat still needs its owner’s grant, and the limit on wakes in a row applies. This creates a new policy version.',
 });
 
 // FR-63: a reply to a message receives the context that message attached unless other context is chosen here.
@@ -336,13 +403,17 @@ export const grantAction = (permission: RecordData): Action => {
       command: 'permission_grant',
       args,
       label: 'Approve plan',
-      confirm: `Approve the round-robin plan with scope digest ${digest}. This approves each managed turn in the plan, one at a time in the listed order. Room budgets still apply, the plan stops at the first turn that does not complete, and you can stop it at any time.`,
+      confirm: `Approve the round-robin plan with scope digest ${digest}. This approves each managed turn in the plan, one at a time in the listed order. The room’s limits still apply, the plan stops at the first turn that does not complete, and you can stop it at any time.`,
     };
+  // A connected tool that names itself can be allowed for the rest of the room, so the same question is not asked again.
+  const tool = permission.action === 'vendor_tool' && isRecord(permission.scope) ? connectedTool(permission.scope) : undefined;
   return {
     title: 'Grant this exact request',
     command: 'permission_grant',
     args,
     label: 'Grant permission',
+    ...(tool ? { fields: [{ key: 'remember', label: `Allow ${tool.tool} for the rest of this room`, type: 'checkbox' as const,
+      hint: 'Later requests from this agent for the same tool then run without asking. You can take this back in Room controls.' }] } : {}),
     confirm: `Grant “${action}” only for scope digest ${digest}. This authorises local execution until ${expiry}. Review any commands and paths in the scope first.`,
   };
 };

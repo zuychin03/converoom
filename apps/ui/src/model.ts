@@ -188,8 +188,8 @@ export function turnTiming(turn: RecordData, room: RecordData, state: Snapshot) 
   const policy = isRecord(room.policy) ? room.policy : {};
   const budget =
     attempt && started
-      ? Math.min(1800000, (num(attempt, 'wallDeadline') ?? started + 1800000) - started)
-      : (num(policy, 'maxTurnMs') ?? 600000);
+      ? (num(attempt, 'wallDeadline') ?? started + (num(policy, 'maxTurnMs') ?? 3600000)) - started
+      : (num(policy, 'maxTurnMs') ?? 3600000);
   const ending = state.events.find(
     (event) => TURN_END.includes(string(event, 'type')) && data(event).turnId === turn.id,
   );

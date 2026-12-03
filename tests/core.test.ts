@@ -61,6 +61,7 @@ it('removes stored mutation results a week after a later startup pass, so expire
 it('applies the discussion duration to ordinary rooms but not to a remote connection’s local room', async () => {
   let now = Date.now(); vi.spyOn(Date, 'now').mockImplementation(() => now);
   const ordinary = await room(human), local = await room(human);
+  for (const r of [ordinary, local]) await call('policy_update', { roomId: r.id, policy: { maxDurationMs: 5400000 } });
   store.put('room', local.id, { ...store.get<Room>('room', local.id)!, remoteConnectionId: 'connection' });
   const first = await seat(ordinary.id, 'polling'), second = await seat(local.id, 'polling');
   now += 5400001;
@@ -225,10 +226,9 @@ describe('room authority and interactions', () => {
     await expect(seat(r.id)).rejects.toThrow(/seat/i);
     await expect(seat(r.id, 'polling', 'observer')).resolves.toMatchObject({ role: 'observer' });
   });
-  it.each(['claude', 'opencode'])('refuses a managed %s seat at setup because it has no managed adapter', async (product) => {
+  it.each(['claude', 'opencode'])('seats %s as a managed or a polling seat', async (product) => {
     const r = await room(human);
-    await expect(call('seat_add', { roomId: r.id, product, mode: 'managed', name: 'Unsupported' })).rejects.toMatchObject({ code: 'managed_unsupported' });
-    expect(store.list<Seat>('seat', { roomId: r.id })).toHaveLength(0);
+    await expect(call<Seat>('seat_add', { roomId: r.id, product, mode: 'managed', name: 'Managed' })).resolves.toMatchObject({ product, mode: 'managed' });
     await expect(call<Seat>('seat_add', { roomId: r.id, product, mode: 'polling', name: 'Polling' })).resolves.toMatchObject({ product, mode: 'polling' });
   });
   it('records an owner inspection of an uncertain turn without changing or rerunning it', async () => {
@@ -401,7 +401,7 @@ it('creates a room with the owner\'s chosen roster in one step, and refuses a ro
     ['Codex', 'codex', 'managed', 'member'], ['Claude Code', 'claude', 'polling', 'member']]);
   await expect(call('room_create', { title: 'Agent roster', objective: 'Add seats', seats: [{ product: 'codex', mode: 'managed' }] }, agent))
     .rejects.toMatchObject({ code: 'human_required' });
-  await expect(call('room_create', { title: 'Unseatable', objective: 'Managed Claude Code', seats: [{ product: 'claude', mode: 'managed' }] }))
-    .rejects.toMatchObject({ code: 'managed_unsupported' });
+  await expect(call('room_create', { title: 'Unseatable', objective: 'Unknown product', seats: [{ product: 'codex', mode: 'managed' }, { product: 'copilot', mode: 'managed' }] }))
+    .rejects.toMatchObject({ code: 'invalid_product' });
   expect(store.list<Room>('room').map((room) => room.title)).toEqual(['Roster']);
 });

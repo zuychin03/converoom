@@ -74,7 +74,7 @@ it('releases abandoned claims as uncertain at the turn deadline instead of holdi
   await call('turn_claim', first.args, first.actor);
   await call('turn_claim', second.args, second.actor);
   await expect(call('turn_claim', third.args, third.actor)).rejects.toThrow(/capacity/i);
-  now += 599999;
+  now += 3599999;
   await expect(call('turn_claim', third.args, third.actor)).rejects.toThrow(/capacity/i);
   now += 1;
   await expect(call('turn_complete', { ...first.args, text: 'Late answer' }, first.actor)).rejects.toThrow(/budget/i);

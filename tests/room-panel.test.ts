@@ -59,7 +59,7 @@ it('shows a seat its room, roster, waiting work, open requests and its owner\'s 
   expect((panel.approvals as ToolArgs[]).map((p) => p.id)).not.toEqual(expect.arrayContaining(['granted']));
   expect((panel.approvals as ToolArgs[]).map((p) => p.id)).not.toEqual(expect.arrayContaining(['expired']));
   expect((panel.approvals as ToolArgs[]).find((p) => p.id === 'mine')).toEqual({ id: 'mine', action: 'context_pin', summary: 'Pin mine', expiresAt: now + 3600000 });
-  expect(panel.budgets).toMatchObject({ messages: { used: 2, limit: 60 } });
+  expect(panel.budgets).toEqual({ messages: { used: 2 }, turns: { used: expect.any(Number) } });
   expect(panel.rooms).toEqual([expect.objectContaining({ id: room.id, title: 'Panel room' })]);
 });
 

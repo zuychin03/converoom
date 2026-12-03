@@ -200,7 +200,7 @@ it('asks the owner to approve an agent host’s round robin, which then carries 
   const propose = (args: ToolArgs = {}, actor = agentOf(host)) =>
     call<RoundRobinPlan>('round_robin_propose', { roomId: r.id, prompt: 'Compare', rounds: 1, seatIds: [critic.id], ...args }, actor);
   await expect(propose({}, agentOf(critic))).rejects.toThrow(/host/i);
-  await expect(propose({ rounds: 7 })).rejects.toThrow(/rounds/i);
+  await expect(propose({ rounds: 21 })).rejects.toThrow(/rounds/i);
   await expect(propose({ seatIds: [critic.id, critic.id] })).rejects.toThrow(/different seats/i);
   await expect(propose({ seatIds: [observer.id] })).rejects.toThrow(/observer/i);
   await expect(call('permission_request', { roomId: r.id, action: 'round_robin', scope: { planId: 'forged' }, summary: 'Run it' }, agentOf(host)))

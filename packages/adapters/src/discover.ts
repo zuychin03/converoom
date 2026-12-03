@@ -1,9 +1,12 @@
 import * as acp from '@agentclientprotocol/sdk';
 import { Readable, Writable } from 'node:stream';
+import { mkdir } from 'node:fs/promises';
+import { join } from 'node:path';
 import { executable, launch, run } from './process.js';
 import { RpcPeer } from './rpc.js';
-import { NATIVE_AUTH, bounded } from './acp.js';
+import { NATIVE_AUTH, SESSION_SIGN_IN, accountPlan, bounded, choices, optionFor } from './acp.js';
 import { managedEntry } from './index.js';
+import { claudeEnv, claudeSignIn } from './claude.js';
 import { PRODUCT_IDS, PRODUCT_PROFILES, isManagedProduct, type Product } from '../../shared/src/products.js';
 import { ConveroomError, type ToolArgs } from '../../shared/src/contracts.js';
 
@@ -25,7 +28,8 @@ export interface Discovery { at: number; harnesses: Harness[] }
 type Handshake = { signIn: SignIn; models?: string[]; blocked?: string } | { failed: string };
 const CLIENT = { name: 'converoom', version: '0.3.2' };
 
-// FR-62: no thread, session or prompt is started, nothing is authenticated or refreshed, and no account detail is kept.
+// FR-62: no prompt is sent, nothing is authenticated or refreshed, and no account detail is kept. Codex starts no thread; an ACP agent that
+// needs no sign-in call opens one empty session, which is how it says which models a seat can be given.
 async function codexHandshake(entry: { command: string; args: string[] }, cwd: string, env: NodeJS.ProcessEnv, waitMs: number): Promise<Handshake> {
   const child = launch(entry.command, [...entry.args, 'app-server', '--stdio'], cwd, env), rpc = new RpcPeer(child);
   child.stderr.resume();
@@ -55,8 +59,38 @@ async function acpHandshake(product: Product, entry: { command: string; args: st
     const method = NATIVE_AUTH[product];
     if (method && !init.authMethods?.some((m) => m.id === method && !('type' in m && m.type === 'terminal')))
       return { signIn: 'not_checked', blocked: `does not offer its native ${method} sign-in, and managed sessions do not use API keys` };
-    return { signIn: 'not_checked' };
+    // Cursor and Grok would need an authenticate call first, and discovery never signs in, so their models are not listed.
+    if (method && !SESSION_SIGN_IN.has(product)) return { signIn: 'not_checked' };
+    const folder = join(cwd, 'sessions', 'discovery');
+    await mkdir(folder, { recursive: true });
+    let session: acp.NewSessionResponse;
+    try { session = await bounded(connection.agent.request(acp.methods.agent.session.new, { cwd: folder, mcpServers: [] }), waitMs); }
+    catch (error) {
+      // ACP's authentication-required code: the agent has no sign-in of its own to start a session on.
+      if (SESSION_SIGN_IN.has(product) && (error as { code?: unknown }).code === -32000) return { signIn: 'signed_out' };
+      if (SESSION_SIGN_IN.has(product)) throw error;
+      return { signIn: 'not_checked' };
+    }
+    const offered = optionFor(session.configOptions ?? [], 'model');
+    const models = offered ? choices(offered).map((o) => o.value).slice(0, 100) : [];
+    const sessions = init.agentCapabilities?.sessionCapabilities;
+    const tidy = sessions?.delete ? acp.methods.agent.session.delete : sessions?.close ? acp.methods.agent.session.close : undefined;
+    if (tidy) await bounded(connection.agent.request(tidy, { sessionId: session.sessionId }), 5000).catch(() => {});
+    if (SESSION_SIGN_IN.has(product) && !accountPlan(session))
+      return { signIn: 'not_checked', blocked: 'reports no Google account plan for a session, and managed sessions do not use API keys' };
+    return { signIn: SESSION_SIGN_IN.has(product) ? 'signed_in' : 'not_checked', ...(models.length ? { models } : {}) };
   } finally { connection.close(); child.kill(); }
+}
+
+// Reads only the sign-in method Claude Code reports about itself.
+async function claudeHandshake(entry: { command: string; args: string[] }, cwd: string, env: NodeJS.ProcessEnv, waitMs: number): Promise<Handshake> {
+  const signIn = await claudeSignIn(entry, cwd, env, waitMs);
+  // Claude Code has no model list to ask for; its help names the aliases that --model takes.
+  const help = signIn === 'plan' ? (await run(entry.command, [...entry.args, '--help'], cwd, waitMs, claudeEnv(env)).catch(() => undefined))?.output ?? '' : '';
+  const named = /alias(?:es)? for the latest model \(e\.g\.([^)]*)\)/.exec(help.replace(/\s+/g, ' '))?.[1] ?? '';
+  const models = [...named.matchAll(/'([a-z0-9][a-z0-9.-]*)'/g)].map((m) => m[1]!).slice(0, 20);
+  return signIn === 'plan' ? { signIn: 'signed_in', ...(models.length ? { models } : {}) } : signIn === 'signed_out' ? { signIn: 'signed_out' }
+    : { signIn: 'not_checked', blocked: 'is signed in with an API key or another provider, and managed sessions use a Claude plan sign-in only' };
 }
 
 const failure = (e: unknown, waitMs: number) => e instanceof ConveroomError && ['protocol_timeout', 'vendor_timeout'].includes(e.code)
@@ -98,9 +132,10 @@ async function discoverProduct(product: Product, cwd: string, registered: (produ
   } catch { /* Not installed. */ }
   if (isManagedProduct(product)) {
     const entry = await managedEntry(product, env).catch(() => undefined);
-    if (entry) handshake = await (product === 'codex' ? codexHandshake(entry, cwd, env, waitMs) : acpHandshake(product, entry, cwd, env, waitMs))
+    if (entry) handshake = await (product === 'codex' ? codexHandshake(entry, cwd, env, waitMs)
+      : product === 'claude' ? claudeHandshake(entry, cwd, env, waitMs) : acpHandshake(product, entry, cwd, env, waitMs))
       .catch((e: unknown) => ({ failed: failure(e, waitMs) }));
-    else if (cli && profile.managedCommand) handshake = { failed: `its ${profile.managedCommand} ACP server is not installed` };
+    else if (cli && product === 'antigravity') handshake = { failed: 'its CLI has no acp command yet; update it with agy update' };
   }
   return classify(product, cli || !!handshake, version, await registered(product), handshake);
 }

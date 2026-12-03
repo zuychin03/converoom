@@ -131,6 +131,17 @@ export function contextPacket(store: Store, r: Room, t: Turn, directives: Direct
   const refs = [...(thread?.contextRefs ?? []), ...(t.contextRefs ?? [])]
     .filter((ref, i, all) => all.findIndex((v) => v.ref === ref.ref) === i);
   return [
+    // The room tools take these IDs and nothing else tells a managed agent what they are.
+    `Converoom room ID: ${r.id}. Your seat ID: ${t.seatId}. Pass this room ID to the Converoom tools.`,
+    // The runtime posts the turn's answer itself; an agent that also posts it leaves the room with the same message twice.
+    'Converoom posts your final answer in the room when this turn ends, so do not post that answer yourself with room_post.',
+    // No room tool lists the seats, and a mention needs the seat's ID (seen live: an agent had to dig one out of an old message).
+    'Seats in this room: ' + store.list<Seat>('seat', { roomId: r.id }).filter((s) => s.status !== 'left')
+      .map((s) => `${s.name} (${s.product}, ${s.role}${s.id === t.seatId ? ', you' : ''}) ${s.id}`).join('; ') +
+      '. To ask another seat, mention its seat ID in room_post with the intent question, review or challenge.',
+    // A coding turn already works in its own clone of the code, so only a discussion turn is pointed at the owner's folder.
+    ...(typeof r.projectDir === 'string' && !t.attemptId ? ['Project folder for this room, for you to read: ' + r.projectDir +
+      '. Read and search its files by their full path. Do not change, create or delete anything in it.'] : []),
     'Converoom objective: ' + layers.objective,
     ...(layers.pins.length ? ['Pinned by the room owner (room invariants; later messages never override them):',
       ...layers.pins.map((p) => '- ' + p.text)] : []),

@@ -9,6 +9,7 @@ export default defineConfig({
     maxWorkers: 2,
     isolate: true,
     // Fixture data folders must not write to the developer's Windows Credential Manager; tests/credentials.test.ts covers it.
-    env: { CONVEROOM_CREDENTIAL_STORE: 'file' },
+    // Rooms in these tests ask for every turn and tool, so each approval step can be driven by hand; tests/default-mode.test.ts covers the standing rules.
+    env: { CONVEROOM_CREDENTIAL_STORE: 'file', CONVEROOM_APPROVALS: 'ask' },
   },
 });

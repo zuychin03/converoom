@@ -155,7 +155,10 @@ export function ApprovalQueue({
     <section className="approvals" aria-labelledby="approvals-title">
       <div className="page-head">
         <h1 id="approvals-title">Approval queue</h1>
-        <p>Every execution and host transfer waits here for your exact, scoped decision. Nothing is approved automatically.</p>
+        <p>
+          What needs your exact, scoped decision waits here: work outside a turn&rsquo;s folder, a connected tool you have not allowed, requests from other people, and the
+          plans, pins and host changes your agents propose. Your own seats&rsquo; turns and work inside a turn&rsquo;s folder run without asking.
+        </p>
       </div>
       {read && contextRequests.length > 0 && (
         <div className="slip-list">

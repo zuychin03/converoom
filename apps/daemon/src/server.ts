@@ -60,6 +60,7 @@ const roomScoped = {
   interactions: 'interaction',
   turns: 'turn',
   permissions: 'permission',
+  toolRules: 'tool_rule',
   tasks: 'task',
   attempts: 'attempt',
   manifests: 'manifest',
@@ -269,6 +270,9 @@ export async function createServer(
   });
   const humanCommands = new Set([
     'adapter_discover',
+    'adapter_update',
+    'adapter_sign_in',
+    'room_project_set',
     'adapter_autoconnect',
     'seat_add',
     'seat_consent',
@@ -278,6 +282,7 @@ export async function createServer(
     'policy_update',
     'permission_grant',
     'permission_deny',
+    'tool_forget',
     'host_transfer_confirm',
     'room_archive',
     'repo_register',

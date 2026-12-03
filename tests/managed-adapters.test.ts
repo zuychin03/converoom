@@ -11,16 +11,19 @@ vi.mock('../packages/adapters/src/process.js', async (original) => ({
 }));
 import { createRuntime } from '../apps/daemon/src/runtime.js';
 import { createServer } from '../apps/daemon/src/server.js';
-import { authCheck, startManaged } from '../packages/adapters/src/index.js';
-const acpProducts = ['cursor', 'antigravity', 'kiro', 'qoder', 'grok'] as const;
+import { authCheck, codexAnswer, startManaged } from '../packages/adapters/src/index.js';
+import { ownRoomTool } from '../packages/adapters/src/acp.js';
+import { bounded } from '../packages/adapters/src/acp.js';
+const acpProducts = ['cursor', 'opencode', 'antigravity', 'kiro', 'qoder', 'grok'] as const;
 it('reports which managed adapters verify the native sign-in before inference', () => {
   expect(authCheck('codex')).toContain('ChatGPT sign-in');
   expect(authCheck('grok')).toContain('cached native token');
-  expect(authCheck('antigravity')).toContain('personal Google OAuth');
+  expect(authCheck('antigravity')).toContain('Google account plan');
   expect(authCheck('cursor')).toContain('cursor_login');
   expect(authCheck('kiro')).toContain('--auth-method=cli');
   expect(authCheck('qoder')).toMatch(/^Not verified by Converoom/);
-  for (const product of ['claude', 'opencode'] as const) expect(authCheck(product)).toMatch(/^Not applicable/);
+  expect(authCheck('claude')).toContain('Claude plan sign-in');
+  expect(authCheck('opencode')).toMatch(/^Not verified by Converoom/);
 });
 it.each(acpProducts)('publishes only public output belonging to the %s session', async (product) => {
   const session = await startManaged(product, process.cwd(), async () => false, { CONVEROOM_VENDOR_FIXTURE: 'public' });
@@ -39,7 +42,7 @@ it.each(acpProducts)('round-trips one-time approvals and denials for %s', async 
     } finally { expect(await session.close()).toBe(true); }
   }
 });
-it.each(['codex', ...acpProducts] as const)('settles %s cancellation from the native prompt response', async (product) => {
+it.each(['codex', 'claude', ...acpProducts] as const)('settles %s cancellation from the native prompt response', async (product) => {
   const session = await startManaged(product, process.cwd(), async () => false, { CONVEROOM_VENDOR_FIXTURE: 'cancel' });
   try {
     const prompt = session.prompt('Wait');
@@ -170,7 +173,7 @@ it('cancels owned terminal descendants before confirming the session stop', asyn
   } finally { await session.close(); await rm(cwd, { recursive: true, force: true }); }
 });
 
-it.each(['codex', 'cursor', 'antigravity', 'kiro', 'qoder', 'grok'])('injects the scoped MCP bridge through the %s native wire format', async (product) => {
+it.each(['codex', 'claude', 'cursor', 'opencode', 'antigravity', 'kiro', 'qoder', 'grok'])('injects the scoped MCP bridge through the %s native wire format', async (product) => {
   const dir = await mkdtemp(join(tmpdir(), 'converoom-protocol-'));
   const owner: Actor = { kind: 'human', principalId: 'owner', ownerId: 'owner' };
   const runtime = await createRuntime(dir, { tickMs: 10 });
@@ -191,14 +194,14 @@ it.each(['codex', 'cursor', 'antigravity', 'kiro', 'qoder', 'grok'])('injects th
     expect(events.find((event) => event.type === 'turn.started')?.data.mcpInjected).toBe(true);
   } finally {
     await server.close(); await runtime.stop();
-    await rm(dir, { recursive: true, force: true });
+    await rm(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
   }
 }, 30000);
 
 const vendorLog = async () => {
   const dir = await mkdtemp(join(tmpdir(), 'converoom-profile-log-')), path = join(dir, 'vendor.log');
   const read = async () => (await readFile(path, 'utf8').catch(() => '')).split('\n').filter(Boolean)
-    .map((line) => JSON.parse(line) as { method: string; params: ToolArgs });
+    .map((line) => JSON.parse(line) as { method: string; params: ToolArgs; args?: string[] });
   return { path, read, remove: () => rm(dir, { recursive: true, force: true }) };
 };
 it('checks a Codex model and effort against model/list and starts the thread and turn with them', async () => {
@@ -242,7 +245,7 @@ it.each(acpProducts)('sets the %s model and effort through ACP session config op
     expect(session.profile).toEqual({ model: 'fixture-deep', effort: 'high' });
     expect(await session.prompt('Answer')).toBe('Public protocol fixture answer');
     const methods = (await log.read()).map((c) => c.method + (c.params?.configId ? ':' + String(c.params.configId) + '=' + String(c.params.value) : ''));
-    expect(methods.slice(methods.indexOf('session/new') + 1).filter((m) => m !== 'session/set_mode'))
+    expect(methods.slice(methods.indexOf('session/new') + 1).filter((m) => m !== 'session/set_mode' && m !== 'session/set_config_option:mode=plan'))
       .toEqual(['session/set_config_option:model=fixture-deep', 'session/set_config_option:thought=high', 'session/prompt']);
   } finally { expect(await session.close()).toBe(true); await log.remove(); }
 });
@@ -256,5 +259,179 @@ it.each([
     await expect(startManaged('qoder', process.cwd(), async () => false, { CONVEROOM_VENDOR_FIXTURE: scenario, CONVEROOM_VENDOR_LOG: log.path },
       true, undefined, profile)).rejects.toMatchObject({ code: 'profile_unsupported', message: expect.stringMatching(message), notStarted: true, stopped: true });
     expect((await log.read()).map((c) => c.method)).not.toContain('session/prompt');
+  } finally { await log.remove(); }
+});
+it('runs a Claude Code turn in print mode with the owner\'s own setup, asks through its approval tool and removes the variables of a parent session', async () => {
+  const log = await vendorLog();
+  vi.stubEnv('CLAUDE_CODE_SIMPLE', '1');
+  vi.stubEnv('ANTHROPIC_BASE_URL', 'http://127.0.0.1:9');
+  const session = await startManaged('claude', process.cwd(), async () => false, { CONVEROOM_VENDOR_FIXTURE: 'public', CONVEROOM_VENDOR_LOG: log.path },
+    true, undefined, { model: 'sonnet', effort: 'high' }, [join(tmpdir(), 'converoom-project')]);
+  try {
+    expect(session.profile).toEqual({ model: 'sonnet', effort: 'high' });
+    expect(await session.prompt('Answer the room')).toBe('Public protocol fixture answer');
+    await expect(session.prompt('Again')).rejects.toMatchObject({ code: 'session_busy', notStarted: true });
+    const calls = await log.read(), print = calls.find((c) => c.method === 'print')?.params as { args: string[]; leaked: string[]; prompt: string };
+    expect(calls.map((c) => c.method)).toEqual(['auth/status', 'print']);
+    expect(print).toMatchObject({ leaked: [], prompt: 'Answer the room' });
+    expect(print.args.slice(print.args.indexOf('--permission-mode'), print.args.indexOf('--permission-mode') + 2)).toEqual(['--permission-mode', 'manual']);
+    for (const flag of ['--restricted', '--strict-mcp-config', '--disable-slash-commands', '--tools']) expect(print.args).not.toContain(flag);
+    // The room's project folder is named to Claude Code, whose file tools otherwise stay in its working folder.
+    expect(print.args.slice(print.args.indexOf('--add-dir'), print.args.indexOf('--add-dir') + 3)).toEqual(['--add-dir', join(tmpdir(), 'converoom-project'), '--model']);
+    expect(print.args.join(' ')).toContain('--model sonnet --effort high');
+    expect(print.args).toContain(session.id);
+  } finally { vi.unstubAllEnvs(); expect(await session.close()).toBe(true); await log.remove(); }
+});
+it('asks the owner before a Claude Code coding write and passes the decision back', async () => {
+  for (const allowed of [true, false]) {
+    let received: ToolArgs | undefined;
+    const session = await startManaged('claude', process.cwd(), async (scope) => { received = scope; return allowed; },
+      { CONVEROOM_VENDOR_FIXTURE: 'permission' }, false);
+    try {
+      expect(session.capabilities).toContain('owner-approved-edits');
+      expect(await session.prompt('Write one file')).toBe(allowed ? 'Permission allowed' : 'Permission denied');
+      expect(received).toMatchObject({ sessionId: session.id, toolCall: { title: 'Write', rawInput: { content: 'Approved content' } } });
+    } finally { expect(await session.close()).toBe(true); }
+  }
+});
+it.each(['signed-out', 'api-only'])('refuses a %s Claude Code before starting a run', async (scenario) => {
+  const log = await vendorLog();
+  try {
+    await expect(startManaged('claude', process.cwd(), async () => false, { CONVEROOM_VENDOR_FIXTURE: scenario, CONVEROOM_VENDOR_LOG: log.path }))
+      .rejects.toMatchObject({ code: 'subscription_required', stopped: true });
+    expect((await log.read()).map((c) => c.method)).toEqual(['auth/status']);
+  } finally { await log.remove(); }
+});
+it.each([
+  ['quota', {}, { code: 'vendor_turn_failed', message: expect.stringMatching(/quota/i) }],
+  ['drop', {}, { code: 'vendor_disconnected' }],
+  ['key-source', {}, { code: 'subscription_required' }],
+  ['other-model', { model: 'opus' }, { code: 'profile_unsupported', message: expect.stringMatching(/started claude-other instead of opus/) }],
+  ['bad-model', { model: 'not-a-model' }, { code: 'profile_unsupported', notStarted: true, message: expect.stringMatching(/does not offer the model not-a-model/) }],
+  ['output-limit', {}, { code: 'output_limit' }],
+])('fails a Claude Code turn on %s without another attempt', async (scenario, profile, error) => {
+  const session = await startManaged('claude', process.cwd(), async () => false, { CONVEROOM_VENDOR_FIXTURE: scenario }, true, undefined, profile);
+  try { await expect(session.prompt('Respond')).rejects.toMatchObject(error); }
+  finally { expect(await session.close()).toBe(true); }
+});
+it('fails a Claude Code turn whose room tools did not start', async () => {
+  const session = await startManaged('claude', process.cwd(), async () => false, { CONVEROOM_VENDOR_FIXTURE: 'mcp-failed' }, true,
+    { name: 'converoom', command: process.execPath, args: ['missing-bridge.js'], env: [] });
+  try { await expect(session.prompt('Respond')).rejects.toMatchObject({ code: 'vendor_turn_failed', message: expect.stringMatching(/room tools/) }); }
+  finally { expect(await session.close()).toBe(true); }
+});
+it('puts a discussion OpenCode session in plan mode through its config option and records the model it started with', async () => {
+  const log = await vendorLog(), env = { CONVEROOM_VENDOR_FIXTURE: 'public', CONVEROOM_VENDOR_LOG: log.path };
+  const modes = async () => (await log.read()).filter((c) => c.method === 'session/set_config_option').map((c) => [c.params.configId, c.params.value]);
+  const discussion = await startManaged('opencode', process.cwd(), async () => false, env);
+  try {
+    expect(discussion.profile).toEqual({ model: 'fixture-fast', effort: 'low' });
+    const calls = await log.read();
+    expect(calls.find((c) => c.method === 'initialize')?.args).toEqual(['acp']);
+    expect(calls.map((c) => c.method)).not.toContain('authenticate');
+    expect(await modes()).toEqual([['mode', 'plan']]);
+  } finally { expect(await discussion.close()).toBe(true); }
+  const coding = await startManaged('opencode', process.cwd(), async () => false, env, false);
+  try { expect(await modes()).toEqual([['mode', 'plan']]); }
+  finally { expect(await coding.close()).toBe(true); await log.remove(); }
+});
+it.each([['public', ['acp']], ['no-acp', []]])('starts Antigravity through agy acp, or agy_acp_server when the CLI has no acp command (%s)', async (scenario, args) => {
+  const log = await vendorLog();
+  const session = await startManaged('antigravity', process.cwd(), async () => false, { CONVEROOM_VENDOR_FIXTURE: scenario, CONVEROOM_VENDOR_LOG: log.path });
+  try {
+    expect((await log.read()).find((c) => c.method === 'initialize')?.args).toEqual(args);
+    expect(await session.prompt('Answer')).toBe('Public protocol fixture answer');
+  } finally { expect(await session.close()).toBe(true); await log.remove(); }
+});
+it('runs a managed turn with no approval click once the owner turns on Auto mode', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'converoom-auto-'));
+  const owner: Actor = { kind: 'human', principalId: 'owner', ownerId: 'owner' };
+  const runtime = await createRuntime(dir, { tickMs: 10 });
+  const server = await createServer(runtime, { port: 0 });
+  const call = (name: string, args: ToolArgs) => runtime.core.dispatch(owner, name, args) as Promise<ToolArgs>;
+  try {
+    await writeFile(join(dir, 'runtime.json'), JSON.stringify({ url: server.url }));
+    const room = await call('room_create', { title: 'Auto mode', objective: 'Run without approval clicks' });
+    const seat = await call('seat_add', { roomId: room.id, product: 'claude', mode: 'managed', name: 'Fixture' });
+    await call('policy_update', { roomId: room.id, policy: { autoMode: true } });
+    const turn = await call('turn_request', { roomId: room.id, seatId: seat.id, prompt: 'Post with Converoom MCP' });
+    await expect.poll(() => runtime.core.store.get<Turn>('turn', String(turn.id))?.status, { timeout: 15000 }).toBe('completed');
+    const events = runtime.core.store.events(String(room.id));
+    expect(events.find((event) => event.type === 'permission.granted')).toMatchObject({ actorId: 'runtime', data: { action: 'turn_execute', autoMode: true } });
+    expect(JSON.stringify(events)).toContain('claude protocol fixture MCP message');
+  } finally {
+    await server.close(); await runtime.stop();
+    await rm(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
+  }
+}, 30000);
+it('starts Antigravity on the sign-in it already has, with no sign-in call, and refuses a session that reports no Google account plan', async () => {
+  const log = await vendorLog();
+  const session = await startManaged('antigravity', process.cwd(), async () => false, { CONVEROOM_VENDOR_FIXTURE: 'public', CONVEROOM_VENDOR_LOG: log.path });
+  try {
+    expect((await log.read()).map((c) => c.method)).not.toContain('authenticate');
+    expect(await session.prompt('Answer')).toBe('Public protocol fixture answer');
+  } finally { expect(await session.close()).toBe(true); await log.remove(); }
+  await expect(startManaged('antigravity', process.cwd(), async () => false, { CONVEROOM_VENDOR_FIXTURE: 'api-only' }))
+    .rejects.toMatchObject({ code: 'subscription_required', message: expect.stringMatching(/did not report a Google account plan/), stopped: true });
+});
+it('names the request a vendor refused or left unanswered', async () => {
+  await expect(bounded(new Promise(() => {}), 10, 'session/new')).rejects.toMatchObject({ code: 'protocol_timeout', message: 'Native protocol request timed out: session/new' });
+  await expect(startManaged('qoder', process.cwd(), async () => false, { CONVEROOM_VENDOR_FIXTURE: 'auth-required' }))
+    .rejects.toThrow(/^session\/new: Native authentication required/);
+  const codex = await startManaged('codex', process.cwd(), async () => false, { CONVEROOM_VENDOR_FIXTURE: 'quota' });
+  try { await expect(codex.prompt('Respond')).rejects.toThrow(/^Vendor request turn\/start failed: Quota exhausted/); }
+  finally { expect(await codex.close()).toBe(true); }
+});
+it('reports the reason Codex gives for a failed turn, ignores plain text on its output and names a line that is not JSON', async () => {
+  const failed = await startManaged('codex', process.cwd(), async () => false, { CONVEROOM_VENDOR_FIXTURE: 'error-notice' });
+  try { await expect(failed.prompt('Respond')).rejects.toMatchObject({ code: 'vendor_turn_failed', message: 'Codex turn failed: The model is at capacity' }); }
+  finally { expect(await failed.close()).toBe(true); }
+  const noisy = await startManaged('codex', process.cwd(), async () => false, { CONVEROOM_VENDOR_FIXTURE: 'noise' });
+  try { expect(await noisy.prompt('Respond')).toBe('Public protocol fixture answer'); }
+  finally { expect(await noisy.close()).toBe(true); }
+  const broken = await startManaged('codex', process.cwd(), async () => false, { CONVEROOM_VENDOR_FIXTURE: 'broken' });
+  try { await expect(broken.prompt('Respond')).rejects.toMatchObject({ code: 'protocol_error', message: expect.stringMatching(/^Malformed vendor JSON-RPC response: \{"jsonrpc": broken/) }); }
+  finally { await broken.close(); }
+});
+it('lets a managed ACP seat use its own room tools without asking the owner, and still asks for any other tool', async () => {
+  const mcp = { name: 'converoom', command: process.execPath, args: ['--version'], env: [] };
+  for (const [name, asked] of [['mcp_converoom_room_post', false], ['mcp__converoom__room_get', false],
+    ['mcp_converoom_room_archive', true], ['mcp_other_room_post', true]] as const) {
+    const seen: ToolArgs[] = [];
+    const session = await startManaged('antigravity', process.cwd(), async (scope) => { seen.push(scope); return false; },
+      { CONVEROOM_VENDOR_FIXTURE: 'mcp-tool:' + name }, true, mcp);
+    try {
+      expect(await session.prompt('Use a tool')).toBe(asked ? 'Permission denied' : 'Permission allowed');
+      expect(seen).toHaveLength(asked ? 1 : 0);
+    } finally { expect(await session.close()).toBe(true); }
+  }
+  // A session that was given no room bridge has no server of Converoom's to recognise.
+  const bare = await startManaged('antigravity', process.cwd(), async () => false, { CONVEROOM_VENDOR_FIXTURE: 'mcp-tool:mcp_converoom_room_post' });
+  try { expect(await bare.prompt('Use a tool')).toBe('Permission denied'); }
+  finally { expect(await bare.close()).toBe(true); }
+  expect(ownRoomTool({ title: 'mcp_converoom_room_inbox' }, 'converoom')).toBe(true);
+  expect(ownRoomTool({ name: 'mcp_converoom_room_post', kind: 'execute' }, 'converoom')).toBe(false);
+  expect(ownRoomTool({ name: 'mcp_converoom_room_post', kind: 'other', locations: [{ path: 'notes.txt' }] }, 'converoom')).toBe(false);
+  expect(ownRoomTool({ name: 'Run mcp_converoom_room_post' }, 'converoom')).toBe(false);
+  expect(ownRoomTool(undefined, 'converoom')).toBe(false);
+});
+it('posts Codex\'s answer without its working notes, and everything when nothing is marked as an answer', async () => {
+  const session = await startManaged('codex', process.cwd(), async () => false, { CONVEROOM_VENDOR_FIXTURE: 'phases' });
+  try { expect(await session.prompt('Respond')).toBe('The name is fixture.\n\nThe version is 1.0.0.'); }
+  finally { expect(await session.close()).toBe(true); }
+  expect(codexAnswer([{ text: 'Looking.', phase: 'commentary' }, { text: 'Done.', phase: 'final_answer' }])).toBe('Done.');
+  // A model that marks nothing, as Codex's own types warn: all of it is the answer, as before.
+  expect(codexAnswer([{ text: 'First part. ' }, { text: 'Second part.', phase: null }])).toBe('First part.\n\nSecond part.');
+  expect(codexAnswer([{ text: 'Looking.', phase: 'commentary' }, { text: 'Unmarked answer.' }])).toBe('Unmarked answer.');
+  expect(codexAnswer([{ text: 'Only a note.', phase: 'commentary' }])).toBe('Only a note.');
+  expect(codexAnswer([])).toBe('');
+});
+it('refuses a Codex thread that its own config starts on a model the account is not offered, before the prompt', async () => {
+  const log = await vendorLog();
+  try {
+    await expect(startManaged('codex', process.cwd(), async () => false, { CONVEROOM_VENDOR_FIXTURE: 'other-model', CONVEROOM_VENDOR_LOG: log.path }))
+      .rejects.toMatchObject({ code: 'profile_unsupported', notStarted: true, stopped: true,
+        message: "Codex is set to start gpt-other, which it does not offer this account. It offers: gpt-fixture. Choose one in the seat's Model and effort" });
+    expect((await log.read()).map((c) => c.method).at(-1)).toBe('model/list');
   } finally { await log.remove(); }
 });

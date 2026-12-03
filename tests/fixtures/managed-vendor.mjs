@@ -11,10 +11,19 @@ if (process.argv.includes('--version')) {
   console.log(product + ' fixture 1.0.0');
   process.exit(0);
 }
+// A vendor's own updater, under the name its CLI's help gives it.
+if (['update', 'upgrade'].includes(process.argv[3])) {
+  if (process.env.CONVEROOM_VENDOR_LOG) appendFileSync(process.env.CONVEROOM_VENDOR_LOG, JSON.stringify({ product, method: 'update', params: { args: process.argv.slice(3) } }) + '\n');
+  console.log(scenario === 'update-fails' ? 'Could not reach the update server. token=sk-fixture-secret-123' : product + ' is up to date');
+  process.exit(scenario === 'update-fails' ? 1 : 0);
+}
+// A CLI that has `agy acp` answers its help; the no-acp scenario stands in for an older CLI.
+if (product === 'antigravity' && process.argv[3] === 'help') process.exit(scenario === 'no-acp' ? 1 : 0);
 const send = (value) => process.stdout.write(JSON.stringify({ jsonrpc: '2.0', ...value }) + '\n');
 let client, roomId, pendingPrompt, clientCapabilities;
 const nativeAuth = { grok: 'cached_token', antigravity: 'oauth-personal', cursor: 'cursor_login' }[product];
-let authenticated = !nativeAuth;
+// Antigravity's CLI is already signed in from its own session; the others sign in when asked.
+let authenticated = !nativeAuth || product === 'antigravity';
 let nextId = 500;
 const efforts = ['minimal', 'medium', 'high', 'xhigh'].map((reasoningEffort) => ({ reasoningEffort, description: reasoningEffort }));
 const config = {
@@ -22,6 +31,9 @@ const config = {
     options: [{ value: 'fixture-fast', name: 'Fast' }, { value: 'fixture-deep', name: 'Deep' }] },
   thought: { id: 'thought', name: 'Thinking', category: 'thought_level', type: 'select', currentValue: 'low',
     options: [{ group: 'levels', name: 'Levels', options: ['low', 'medium', 'high'].map((value) => ({ value, name: value })) }] },
+  // OpenCode has no ACP modes; its plan mode is a session config option.
+  ...(product === 'opencode' ? { mode: { id: 'mode', name: 'Session Mode', category: 'mode', type: 'select', currentValue: 'build',
+    options: [{ value: 'build', name: 'build' }, { value: 'plan', name: 'plan' }] } } : {}),
 };
 const pending = new Map();
 const ask = (method, params) => new Promise((resolve, reject) => {
@@ -45,6 +57,70 @@ async function post() {
   } });
   if (result.isError) throw new Error('Managed MCP post rejected');
 }
+// Claude Code is a command line, not a JSON-RPC peer: `auth status --json`, then one print-mode run that reads its prompt from stdin.
+async function claudeCli(args) {
+  const record = (method, params) => { if (process.env.CONVEROOM_VENDOR_LOG) appendFileSync(process.env.CONVEROOM_VENDOR_LOG, JSON.stringify({ product, method, params }) + '\n'); };
+  const idle = setInterval(() => {}, 1000);
+  if (scenario === 'hang') await new Promise(() => {});
+  // The line of Claude Code's help that names its model aliases.
+  if (args.includes('--help')) {
+    console.log('  --model <model>   Model for the current session. Provide an alias for the latest\n      model (e.g. \'fable\', \'opus\', or \'sonnet\') or a model\'s full name.');
+    process.exit(0);
+  }
+  if (args[0] === 'auth') {
+    record('auth/status', { args });
+    const authMethod = scenario === 'signed-out' ? 'none' : scenario === 'api-only' ? 'api_key' : 'claude.ai';
+    console.log(JSON.stringify({ loggedIn: authMethod !== 'none', authMethod, apiProvider: 'firstParty', email: 'owner@example.com' }));
+    process.exit(authMethod === 'none' ? 1 : 0);
+  }
+  const value = (flag) => args[args.indexOf(flag) + 1];
+  const emit = (event) => process.stdout.write(JSON.stringify(event) + '\n');
+  const session_id = value('--session-id');
+  const fail = (text) => { emit({ type: 'result', subtype: 'success', is_error: true, result: text, session_id }); process.exit(1); };
+  let prompt = '';
+  for await (const chunk of process.stdin) prompt += chunk;
+  const leaked = Object.keys(process.env).filter((name) => /^(CLAUDECODE$|CLAUDE_CODE_|ANTHROPIC_)/.test(name));
+  record('print', { args, leaked, prompt });
+  for (const flag of ['-p', '--verbose', '--no-session-persistence']) if (!args.includes(flag)) fail('Missing ' + flag);
+  // The owner's own setup loads, so nothing that keeps it out may be passed.
+  for (const flag of ['--restricted', '--strict-mcp-config', '--disable-slash-commands', '--tools', '--permission-prompts'])
+    if (args.includes(flag)) fail('Unexpected ' + flag);
+  if (value('--output-format') !== 'stream-json' || leaked.length) fail('Wrong launch');
+  const servers = JSON.parse(await readFile(value('--mcp-config'), 'utf8')).mcpServers;
+  const gate = servers['converoom-approvals'];
+  if (value('--permission-mode') !== 'manual' || value('--permission-prompt-tool') !== 'mcp__converoom-approvals__approve' || !gate) fail('Wrong approval route');
+  emit({ type: 'system', subtype: 'init', session_id, apiKeySource: scenario === 'key-source' ? 'ANTHROPIC_API_KEY' : 'none',
+    model: scenario === 'other-model' ? 'claude-other' : scenario === 'bad-model' ? value('--model')
+      : args.includes('--model') ? 'claude-' + value('--model') + '-fixture' : 'claude-fixture',
+    mcp_servers: servers.converoom ? [{ name: 'converoom', status: scenario === 'mcp-failed' ? 'failed' : 'connected', source: 'dynamic' }] : [] });
+  // As Claude Code 2.1.319 answered an unknown model: the init line repeats the name, then an error result with no model call.
+  if (scenario === 'bad-model') {
+    process.stderr.write('[claude-code:unrecognized_model] ' + JSON.stringify({ model: value('--model'), query_source: 'sdk' }) + '\n');
+    fail('There\'s an issue with the selected model (' + value('--model') + '). It may not exist or you may not have access to it. Run --model to pick a different model.');
+  }
+  if (scenario === 'cancel') await new Promise(() => {});
+  if (scenario === 'drop') process.exit(1);
+  if (scenario === 'quota') fail('Claude usage quota reached');
+  let answer = 'Public protocol fixture answer';
+  if (scenario === 'permission') {
+    const response = await fetch(gate.url, { method: 'POST',
+      headers: { ...gate.headers, 'content-type': 'application/json', accept: 'application/json, text/event-stream' },
+      body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'approve', arguments: {
+        tool_name: 'Write', input: { file_path: join(process.cwd(), 'approved.txt'), content: 'Approved content' }, tool_use_id: 'tool-1' } } }) });
+    // Claude Code gives up on a request with no response for a minute, so the decision has to come as an event stream.
+    if (!response.headers.get('content-type')?.startsWith('text/event-stream')) fail('The approval was not streamed');
+    const data = (await response.text()).split('\n').find((line) => line.startsWith('data: '));
+    const decision = JSON.parse(JSON.parse(data.slice(6)).result.content[0].text);
+    answer = decision.behavior === 'allow' && decision.updatedInput.content === 'Approved content' ? 'Permission allowed' : 'Permission denied';
+  }
+  if (scenario === 'output-limit') answer = '中'.repeat(400000);
+  if (!scenario) { await bridge(servers.converoom); await post(); await client.close(); }
+  emit({ type: 'assistant', message: { role: 'assistant', content: [{ type: 'text', text: answer }] }, session_id });
+  emit({ type: 'result', subtype: 'success', is_error: false, result: answer, session_id });
+  clearInterval(idle);
+  process.exit(0);
+}
+if (product === 'claude') await claudeCli(process.argv.slice(3));
 async function request(message) {
   if (!message.method && pending.has(message.id)) {
     const wait = pending.get(message.id); pending.delete(message.id);
@@ -59,17 +135,22 @@ async function request(message) {
   if (message.method === 'initialize') {
     clientCapabilities = message.params.clientCapabilities;
     const args = process.argv.slice(3);
-    const expected = { cursor: ['acp'], kiro: ['acp', '--agent-engine=v3', '--auth-method=cli'],
-      qoder: ['--acp'], grok: ['--no-auto-update', 'agent', 'stdio'], antigravity: [] }[product];
+    // Antigravity runs as `agy acp`, or as the separate agy_acp_server with no arguments when the CLI has no acp command.
+    const expected = { cursor: ['acp'], kiro: ['acp', '--agent-engine=v3', '--auth-method=cli'], opencode: ['acp'],
+      qoder: ['--acp'], grok: ['--no-auto-update', 'agent', 'stdio'], antigravity: scenario === 'no-acp' ? [] : ['acp'] }[product];
     if (expected && JSON.stringify(args) !== JSON.stringify(expected)) throw new Error('Wrong vendor launch arguments');
     send({ id: message.id, result: product === 'codex' ? {} : {
       protocolVersion: scenario === 'wrong-protocol' ? 999 : 1,
-      agentCapabilities: {}, authMethods: product === 'grok'
+      agentCapabilities: product === 'opencode' ? { sessionCapabilities: { delete: {} } } : product === 'antigravity' ? { sessionCapabilities: { close: {} } } : {},
+      authMethods: product === 'grok'
         ? [{ id: scenario === 'api-only' ? 'xai.api_key' : 'cached_token', name: 'Cached native login' }]
+        : product === 'opencode' ? [{ id: 'opencode-login', name: 'Login with opencode' }]
         : product === 'antigravity' ? [{ id: 'oauth-personal', name: 'Google native login' }]
         : product === 'cursor' ? [{ id: scenario === 'api-only' ? 'cursor_api_key' : 'cursor_login', name: 'Cursor login' }] : [],
     } });
   } else if (message.method === 'authenticate') {
+    // As agy 1.5.22 did live: an authenticate call opens a browser sign-in and never answers in time.
+    if (product === 'antigravity') return;
     if (message.params.methodId !== nativeAuth)
       throw new Error('Non-native authentication selected');
     authenticated = true; send({ id: message.id, result: {} });
@@ -121,14 +202,28 @@ async function request(message) {
       send({ id: message.id, result: { turn: { id: 'fixture-turn' } } }); return;
     }
     if (scenario === 'drop') { send({ id: message.id, result: { turn: { id: 'fixture-turn' } } }); process.exit(1); }
+    // Codex's own notification for a turn that failed, named error.
+    if (scenario === 'error-notice') {
+      send({ id: message.id, result: { turn: { id: 'fixture-turn' } } });
+      send({ method: 'error', params: { error: { message: 'The model is at capacity', additionalDetails: null }, willRetry: false, threadId: 'fixture-thread', turnId: 'fixture-turn' } });
+      return;
+    }
+    // Plain text on stdout, as a vendor's own child process can print, and then a line that is not valid JSON.
+    if (scenario === 'noise') process.stdout.write('warning: a plugin printed this\n');
+    if (scenario === 'broken') { process.stdout.write('{"jsonrpc": broken\n'); return; }
     send({ id: message.id, result: { turn: { id: 'fixture-turn' } } });
     if (!scenario) await post();
-    send({ method: 'item/completed', params: { item: { type: 'agentMessage', text: 'Public protocol fixture answer' } } });
+    // As Codex marks its messages: a working note first, then the answer in one or two parts.
+    if (scenario === 'phases') for (const [phase, text] of [['commentary', 'I will read the file first.'], ['partial_answer', 'The name is fixture.'], ['final_answer', 'The version is 1.0.0.\n']])
+      send({ method: 'item/completed', params: { item: { type: 'agentMessage', text, phase } } });
+    else send({ method: 'item/completed', params: { item: { type: 'agentMessage', text: 'Public protocol fixture answer' } } });
     send({ method: 'turn/completed', params: { turn: { status: 'completed' } } });
   } else if (message.method === 'session/new') {
     if (!authenticated || scenario === 'auth-required') throw new Error('Native authentication required');
-    if (!scenario) await bridge(message.params.mcpServers.find((server) => server.name === 'converoom'));
-    send({ id: message.id, result: { sessionId: 'fixture-session', ...(scenario === 'no-config' ? {} : { configOptions: Object.values(config) }) } });
+    if (!scenario && message.params.mcpServers.length) await bridge(message.params.mcpServers.find((server) => server.name === 'converoom'));
+    send({ id: message.id, result: { sessionId: 'fixture-session', ...(scenario === 'no-config' ? {} : { configOptions: Object.values(config) }),
+      // The plan Antigravity reports for a session on a Google account sign-in.
+      ...(product === 'antigravity' && scenario !== 'api-only' ? { _meta: { antigravity: { tier: { name: 'Google AI Pro', id: 'g1-pro-tier' } } } } : {}) } });
   } else if (message.method === 'session/set_config_option') {
     const option = config[message.params.configId];
     if (!option) throw new Error('Unknown config option');
@@ -209,6 +304,18 @@ async function request(message) {
     if (scenario?.startsWith('prompt-error:')) {
       send({ id: message.id, error: { code: Number(scenario.slice(13)), message: 'Fixture prompt rejection' } }); return;
     }
+    // As agy 1.5.22 asks before it calls a tool on an MCP server it was given; the scenario carries the tool's name.
+    if (scenario?.startsWith('mcp-tool:')) {
+      const name = scenario.slice(9);
+      const answer = await ask('session/request_permission', { sessionId: 'fixture-session',
+        toolCall: { toolCallId: 'tool-2', title: 'Run ' + name, kind: 'other', name, status: 'pending', rawInput: { roomId: 'fixture-room', toolSummary: 'Use a room tool' } },
+        options: [{ optionId: 'allow', name: 'Allow', kind: 'allow_once' }, { optionId: 'deny', name: 'Deny', kind: 'reject_once' }],
+      });
+      send({ method: 'session/update', params: { sessionId: 'fixture-session', update: {
+        sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: answer.outcome.optionId === 'allow' ? 'Permission allowed' : 'Permission denied' },
+      } } });
+      send({ id: message.id, result: { stopReason: 'end_turn' } }); return;
+    }
     if (scenario === 'permission') {
       const answer = await ask('session/request_permission', { sessionId: 'fixture-session',
         toolCall: { toolCallId: 'tool-1', title: 'Run approved check', kind: 'execute', rawInput: { command: 'node', args: ['--version'] } },
@@ -237,7 +344,8 @@ const input = createInterface({ input: process.stdin });
 input.on('line', (line) => {
   const message = JSON.parse(line);
   if (process.env.CONVEROOM_VENDOR_LOG && message.method)
-    appendFileSync(process.env.CONVEROOM_VENDOR_LOG, JSON.stringify({ product, method: message.method, params: message.params }) + '\n');
+    appendFileSync(process.env.CONVEROOM_VENDOR_LOG, JSON.stringify({ product, method: message.method, params: message.params,
+      ...(message.method === 'initialize' ? { args: process.argv.slice(3) } : {}) }) + '\n');
   if (scenario === 'hang') return;
   void request(message).catch((error) => send({ id: message.id, error: { code: -32000, message: error.message } }));
 });

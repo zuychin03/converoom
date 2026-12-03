@@ -56,6 +56,8 @@ export interface Room {
   seq: number;
   rounds?: number;
   remoteConnectionId?: string;
+  // A folder on this computer that the owner lets the room's agents read, such as the project under discussion.
+  projectDir?: string;
   exhaustedBudgets?: RoomBudget[];
   template?: { id: string; name: string; rounds?: number };
 }
@@ -79,7 +81,7 @@ export interface RoomTemplate {
   workflow: 'discussion' | 'coding';
   agenda: string;
   slots: TemplateSlot[];
-  // Budgets only ever lower the defaults.
+  // Only the limits the owner changed from the defaults.
   policy: { peerWake: boolean } & Partial<Record<'maxRounds' | 'maxMessages' | 'maxDurationMs' | 'maxTurnMs', number>>;
   // Suggested for the owner to start; a template never starts a plan itself.
   roundRobin?: { rounds: number };
@@ -227,6 +229,8 @@ export interface RoundRobinPlan {
   requestId?: string;
   approvedBy?: string;
   approvedAt?: number;
+  // Approved by Auto mode rather than by the owner, so the plan is no approval of its own once Auto mode is off.
+  autoMode?: boolean;
   endedAt?: number;
   reason?: string;
 }
@@ -347,4 +351,12 @@ export function requiredString(args: ToolArgs, key: string, max = 65536): string
 }
 export function uuid(): string {
   return crypto.randomUUID();
+}
+// A tool of the agent's own harness that is no file, command or lookup: an MCP server's or a plugin's, which can act outside this computer.
+// Returns the name the owner's allowance is kept under, and nothing for a request that does not name its tool.
+export function connectedTool(scope: ToolArgs): { product: string; tool: string } | undefined {
+  const call = (scope.request as ToolArgs | null | undefined)?.toolCall as ToolArgs | null | undefined;
+  if (!call || typeof call !== 'object' || Array.isArray(call) || (call.kind != null && call.kind !== 'other')) return undefined;
+  const { name } = call;
+  return typeof name === 'string' && name && name.length <= 200 && typeof scope.product === 'string' ? { product: scope.product, tool: name } : undefined;
 }

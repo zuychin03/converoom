@@ -7,6 +7,7 @@ import {
   createRoomAction,
   joinRoomAction,
   peerWakeAction,
+  autoModeAction,
   phaseAction,
   requestTurnAction,
   roundRobinAction,
@@ -258,9 +259,14 @@ export function App() {
           list.push({ id: 'round-robin-stop', group: 'Actions', label: 'Stop round robin…', hint, run: () => setAction(stopRoundRobinAction(id)) });
         else if (seats.some((s) => s.role !== 'observer'))
           list.push({ id: 'round-robin', group: 'Actions', label: 'Start round robin…', hint,
-            run: () => setAction(roundRobinAction(id, seats, isRecord(room.policy) ? num(room.policy, 'maxRounds') ?? 6 : 6, room.template)) });
+            run: () => setAction(roundRobinAction(id, seats, isRecord(room.policy) ? num(room.policy, 'maxRounds') ?? 20 : 20, room.template)) });
         list.push({ id: 'peer-wake', group: 'Actions', label: peerWake ? 'Stop agent wakes…' : 'Allow agent wakes…', hint,
           run: () => setAction(peerWakeAction(id, peerWake)) });
+        if (typeof room.remoteConnectionId !== 'string') {
+          const autoMode = isRecord(room.policy) && room.policy.autoMode === true;
+          list.push({ id: 'auto-mode', group: 'Actions', label: autoMode ? 'Turn off Auto mode…' : 'Turn on Auto mode…', hint,
+            run: () => setAction(autoModeAction(id, autoMode)) });
+        }
       }
       list.push({ id: 'save-template', group: 'Actions', label: 'Save as template…', hint, run: () => setAction(saveTemplateAction(id)) });
       for (const seat of snapshot.seats.filter((s) => s.roomId === id && s.mode === 'managed' && s.consent === true && turnTarget(s)))

@@ -4,7 +4,7 @@ import { launch } from './process.js';
 import { ConveroomError, type AppliedProfile, type Product, type SeatProfile } from '../../shared/src/contracts.js';
 import { PRODUCT_PROFILES } from '../../shared/src/products.js';
 import { redactPublic } from '../../store/src/index.js';
-import type { ManagedMcp } from '../../mcp/src/managed.js';
+import { MANAGED_TOOLS, type ManagedMcp } from '../../mcp/src/managed.js';
 import type { ManagedSession, PermissionHandler } from './index.js';
 import { mountAcpWorkspace } from './acp-workspace.js';
 import { offers, resolveEffort, unsupported, type Offered } from './profile.js';
@@ -22,22 +22,50 @@ function promptFailure(error: unknown): never {
   throw typeof code === 'number' && REFUSED.has(code) ? notStarted(error as Error) : error;
 }
 
-export async function bounded<T>(request: Promise<T>, ms: number): Promise<T> {
+export async function bounded<T>(request: Promise<T>, ms: number, what?: string): Promise<T> {
   let timer: NodeJS.Timeout | undefined;
   try {
     return await Promise.race([request, new Promise<never>((_, reject) => {
-      timer = setTimeout(() => reject(new ConveroomError('protocol_timeout', 'Native protocol request timed out')), ms);
+      timer = setTimeout(() => reject(new ConveroomError('protocol_timeout', 'Native protocol request timed out' + (what ? ': ' + what : ''))), ms);
     })]);
   } finally { clearTimeout(timer); }
+}
+// Names the startup request a vendor refused or left unanswered; the vendor's own message alone rarely says.
+async function step<T>(what: string, request: Promise<T>, ms: number): Promise<T> {
+  try { return await bounded(request, ms, what); }
+  catch (error) {
+    if (error instanceof Error && !(error instanceof ConveroomError)) error.message = what + ': ' + error.message;
+    throw error;
+  }
 }
 
 // Native login method IDs these vendors document; selecting one refuses API-key authentication.
 export const NATIVE_AUTH: Partial<Record<Product, string>> = { grok: 'cached_token', antigravity: 'oauth-personal', cursor: 'cursor_login' };
+// Antigravity starts a session on the sign-in its CLI already has, and its authenticate call opens a browser sign-in even then
+// (seen live with agy 1.5.22). So no authenticate call is made, and the session must report a Google account plan instead.
+export const SESSION_SIGN_IN: ReadonlySet<Product> = new Set(['antigravity']);
+// The plan such a session reports. An API key session has no account plan to report.
+export const accountPlan = (session: { _meta?: unknown }) => {
+  const plan = (session._meta as { antigravity?: { tier?: unknown } } | null | undefined)?.antigravity?.tier;
+  return !!plan && typeof plan === 'object';
+};
 
+// An agent can ask before it calls a tool on the MCP server Converoom gave it. Those are the seat's own room tools: the owner's
+// approval of the turn covers them and the daemon holds the bridge to this turn's room, so the answer is yes without asking.
+// Only the name mcp_<server>_<tool>, with one or two underscores, is recognised (toolCall.name, seen live from agy 1.5.22).
+export function ownRoomTool(toolCall: unknown, server: string): boolean {
+  const call = (toolCall ?? {}) as { name?: unknown; title?: unknown; kind?: unknown; locations?: unknown };
+  const named = typeof call.name === 'string' ? call.name : typeof call.title === 'string' ? call.title : '';
+  const prefix = ['mcp__' + server + '__', 'mcp_' + server + '_'].find((p) => named.startsWith(p));
+  return !!prefix && MANAGED_TOOLS.has(named.slice(prefix.length)) && (call.kind == null || call.kind === 'other')
+    && !(Array.isArray(call.locations) && call.locations.length);
+}
+
+const READ_ONLY_MODES = ['ask', 'plan', 'planner', 'read-only'];
 const KINDS = { model: { category: 'model', ids: ['model'] }, effort: { category: 'thought_level', ids: ['thought_level', 'reasoning_effort', 'effort'] } };
-const optionFor = (options: acp.SessionConfigOption[], kind: keyof typeof KINDS) =>
+export const optionFor = (options: acp.SessionConfigOption[], kind: keyof typeof KINDS) =>
   options.find((o) => o.type === 'select' && (o.category === KINDS[kind].category || KINDS[kind].ids.includes(o.id)));
-const choices = (o: acp.SessionConfigOption): Offered[] => o.type !== 'select' ? [] : (o.options as Array<acp.SessionConfigSelectOption | acp.SessionConfigSelectGroup>)
+export const choices = (o: acp.SessionConfigOption): Offered[] => o.type !== 'select' ? [] : (o.options as Array<acp.SessionConfigSelectOption | acp.SessionConfigSelectGroup>)
   .flatMap((v) => 'group' in v ? v.options : [v]).map((v) => ({ value: v.value, name: v.name }));
 
 // FR-56: the agent's advertised session config options are the only source; a choice it does not offer or does not keep is refused.
@@ -72,7 +100,7 @@ export async function startAcp(
     .onRequest(acp.methods.client.session.requestPermission, async (ctx) => {
       if (!active || ctx.params.sessionId !== id || closed || cancelled)
         return { outcome: { outcome: 'cancelled' as const } };
-      const allowed = await onPermission(redactPublic({ ...ctx.params }));
+      const allowed = (!!mcp && ownRoomTool(ctx.params.toolCall, mcp.name)) || await onPermission(redactPublic({ ...ctx.params }));
       if (!active || closed || cancelled) return { outcome: { outcome: 'cancelled' as const } };
       const option = ctx.params.options.find((o) => o.kind === (allowed ? 'allow_once' : 'reject_once'));
       return option ? { outcome: { outcome: 'selected' as const, optionId: option.optionId } }
@@ -118,27 +146,39 @@ export async function startAcp(
       protocolVersion: acp.PROTOCOL_VERSION,
       clientInfo: { name: 'converoom', version: '0.3.2' }, clientCapabilities: workspace.capabilities,
     };
-    const init = await bounded(connection.agent.request(acp.methods.agent.initialize, initParams), 60000);
+    const init = await step('initialize', connection.agent.request(acp.methods.agent.initialize, initParams), 60000);
     if (init.protocolVersion !== acp.PROTOCOL_VERSION)
       throw new ConveroomError('protocol_version', 'Native agent negotiated an incompatible ACP version');
     const methodId = NATIVE_AUTH[product];
     if (methodId) {
       const method = init.authMethods?.find((m) => m.id === methodId && !('type' in m && m.type === 'terminal'));
       if (!method) throw new ConveroomError('subscription_required', 'Native ' + methodId + ' authentication is required; API authentication is disabled', 403);
-      await bounded(connection.agent.request(acp.methods.agent.authenticate, {
+      if (!SESSION_SIGN_IN.has(product)) await step('authenticate', connection.agent.request(acp.methods.agent.authenticate, {
         methodId, ...(product === 'grok' ? { _meta: { headless: true } } : {}),
       }), 30000);
     }
     const sessionParams: acp.NewSessionRequest = {
       cwd, mcpServers: mcp ? [{ name: mcp.name, command: mcp.command, args: mcp.args, env: mcp.env }] : [],
     };
-    const session = await bounded(connection.agent.request(acp.methods.agent.session.new, sessionParams), 30000);
+    const session = await step('session/new', connection.agent.request(acp.methods.agent.session.new, sessionParams), 30000);
     id = session.sessionId;
-    const mode = session.modes?.availableModes.find((m) => ['ask', 'plan', 'planner', 'read-only'].includes(m.id));
-    if (readOnly && mode) await bounded(connection.agent.request(acp.methods.agent.session.setMode, {
+    if (SESSION_SIGN_IN.has(product) && !accountPlan(session))
+      throw new ConveroomError('subscription_required', PRODUCT_PROFILES[product].label + ' did not report a Google account plan for this session. ' +
+        'Sign in with your Google account in its own CLI; managed sessions do not use API keys', 403);
+    const mode = session.modes?.availableModes.find((m) => READ_ONLY_MODES.includes(m.id));
+    if (readOnly && mode) await step('session/set_mode', connection.agent.request(acp.methods.agent.session.setMode, {
       sessionId: id, modeId: mode.id,
     }), 30000);
-    const applied = profile ? await applyProfile(connection, id, product, profile, session.configOptions ?? []) : undefined;
+    let options = session.configOptions ?? [];
+    // OpenCode offers its plan mode as a session config option instead of an ACP mode.
+    const modeOption = readOnly && !mode ? options.find((o) => o.type === 'select' && (o.category === 'mode' || o.id === 'mode')) : undefined;
+    const readOnlyValue = modeOption && choices(modeOption).find((c) => READ_ONLY_MODES.includes(c.value))?.value;
+    if (modeOption && readOnlyValue && modeOption.currentValue !== readOnlyValue)
+      options = (await step('session/set_config_option', connection.agent.request(acp.methods.agent.session.setConfigOption, {
+        sessionId: id, configId: modeOption.id, value: readOnlyValue,
+      }), 30000)).configOptions;
+    // OpenCode can be signed in to any provider, so its turn always records the provider and model it started with.
+    const applied = profile || product === 'opencode' ? await applyProfile(connection, id, product, profile ?? {}, options) : undefined;
     return {
       id, product, ...(applied ? { profile: applied } : {}), capabilities: ['prompt', 'cancel', ...(!readOnly ? ['client-files', 'client-terminal'] : [])],
       prompt: async (text) => {
@@ -148,7 +188,8 @@ export async function startAcp(
         try {
           const result = await bounded(connection.agent.request(acp.methods.agent.session.prompt, {
             sessionId: id, prompt: [{ type: 'text', text }],
-          }).catch(promptFailure), 1800000);
+          // The runtime stops a turn at the room's own limit; this only bounds a prompt that nothing else is timing.
+          }).catch(promptFailure), 86400000);
           if (result.stopReason === 'cancelled') throw new ConveroomError('cancelled', 'Vendor confirmed cancellation');
           if (result.stopReason !== 'end_turn')
             throw new ConveroomError('vendor_turn_failed', 'Native turn stopped: ' + result.stopReason);

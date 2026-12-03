@@ -49,7 +49,8 @@ export function hostBrief(store: Store, r: Room) {
       .filter((a) => ['ready', 'running', 'checkpointing', 'completed', 'quarantined', 'uncertain'].includes(String(a.status))).slice(0, BRIEF_ITEMS)
       .map((a) => ({ id: a.id, taskId: a.taskId, seatId: a.seatId, status: a.status })),
     budget: { messages: store.eventCount(r.id, 'message'), turns: store.count('turn', { roomId: r.id }),
-      limit: Number(r.policy.maxMessages), maxDurationMs: Number(r.policy.maxDurationMs) },
+      ...(typeof r.policy.maxMessages === 'number' ? { limit: r.policy.maxMessages } : {}),
+      ...(typeof r.policy.maxDurationMs === 'number' ? { maxDurationMs: r.policy.maxDurationMs } : {}) },
   };
 }
 export function mountTakeover(c: Core) {

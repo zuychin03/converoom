@@ -11,6 +11,8 @@ import { run } from '../packages/adapters/src/process.js';
 import { attemptTree, checkpointStore } from '../packages/workspace/src/checkpoints.js';
 import type { Snapshot } from '../packages/workspace/src/content.js';
 import type { Attempt } from '../packages/workspace/src/index.js';
+// The browser flows click through each approval, so their rooms ask for every turn and tool.
+process.env.CONVEROOM_APPROVALS = 'ask';
 const dir = await mkdtemp(join(tmpdir(), 'converoom-browser-'));
 const runtime = await createRuntime(dir, { noScheduler: true });
 let terminalCode = '';

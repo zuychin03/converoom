@@ -40,7 +40,7 @@ export function roomPanel(store: Store, r: Room | undefined, s: Seat | undefined
       .filter((p) => p.ownerId === ownerId && p.status === 'pending' && p.expiresAt > now)
       .map((p) => ({ id: p.id, action: p.action, summary: p.summary, expiresAt: p.expiresAt })),
     budgets: {
-      messages: { used: store.eventCount(r.id, 'message'), limit: Number(r.policy.maxMessages) },
+      messages: { used: store.eventCount(r.id, 'message'), ...(typeof r.policy.maxMessages === 'number' ? { limit: r.policy.maxMessages } : {}) },
       turns: { used: store.count('turn', { roomId: r.id }) },
     },
     rooms: list,

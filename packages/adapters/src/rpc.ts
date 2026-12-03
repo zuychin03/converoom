@@ -2,11 +2,14 @@ import { EventEmitter } from 'node:events';
 import type { ChildProcessWithoutNullStreams } from 'node:child_process';
 import { ConveroomError } from '../../shared/src/contracts.js';
 import type { ToolArgs } from '../../shared/src/contracts.js';
+import { redactPublic } from '../../store/src/index.js';
+// Node throws when an event named error has no listener, and Codex has a notification with that name.
+export const VENDOR_ERROR = 'vendor/error';
 export class RpcPeer {
   private next = 1;
   private pending = new Map<
     number,
-    { resolve: (x: ToolArgs) => void; reject: (e: Error) => void; timer: NodeJS.Timeout }
+    { resolve: (x: ToolArgs) => void; reject: (e: Error) => void; timer: NodeJS.Timeout; method: string }
   >();
   private buffer = '';
   readonly events = new EventEmitter();
@@ -41,8 +44,15 @@ export class RpcPeer {
     this.events.emit('disconnected', e);
   }
   private receive(line: string) {
+    // A vendor or something it starts can print plain text on stdout; only a line shaped like a message has to parse.
+    if (!line.trimStart().startsWith('{')) return;
+    let x: ToolArgs;
+    try { x = JSON.parse(line) as ToolArgs; }
+    catch {
+      this.fail(new ConveroomError('protocol_error', 'Malformed vendor JSON-RPC response: ' + redactPublic(line.trim()).slice(0, 160)));
+      return;
+    }
     try {
-      const x = JSON.parse(line) as ToolArgs;
       if (typeof x.method === 'string') {
         if (x.id !== undefined) {
           void (
@@ -57,7 +67,7 @@ export class RpcPeer {
                 error: { code: -32601, message: 'Request denied or unsupported' },
               }),
           );
-        } else this.events.emit(x.method, x.params ?? {});
+        } else this.events.emit(x.method === 'error' ? VENDOR_ERROR : x.method, x.params ?? {});
       } else if (typeof x.id === 'number') {
         const p = this.pending.get(x.id);
         if (p) {
@@ -67,14 +77,14 @@ export class RpcPeer {
             p.reject(
               new ConveroomError(
                 'vendor_error',
-                'Vendor request failed: ' + String((x.error as ToolArgs).message),
+                'Vendor request ' + p.method + ' failed: ' + String((x.error as ToolArgs).message),
               ),
             );
           else p.resolve(x.result as ToolArgs);
         }
       }
-    } catch {
-      this.fail(new ConveroomError('protocol_error', 'Malformed vendor JSON-RPC response'));
+    } catch (error) {
+      this.fail(new ConveroomError('protocol_error', 'A vendor message could not be handled: ' + redactPublic(error instanceof Error ? error.message : 'unknown error').slice(0, 160)));
     }
   }
   write(value: unknown) {
@@ -85,9 +95,9 @@ export class RpcPeer {
     return new Promise((resolve, reject) => {
       const timer = setTimeout(() => {
         this.pending.delete(id);
-        reject(new ConveroomError('vendor_timeout', 'Vendor request timed out'));
+        reject(new ConveroomError('vendor_timeout', 'Vendor request ' + method + ' timed out'));
       }, timeout);
-      this.pending.set(id, { resolve, reject, timer });
+      this.pending.set(id, { resolve, reject, timer, method });
       this.write({ id, method, params });
     });
   }

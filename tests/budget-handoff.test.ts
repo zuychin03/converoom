@@ -70,6 +70,7 @@ it('freezes dispatch when the message budget is used up and records one handoff'
 
 it('ends an adversarial mention loop within its hop and message counters', async () => {
   const r = await room(10);
+  await call('policy_update', { roomId: r.id, policy: { maxMentionHops: 4 } });
   let speaker = await seat(r.id, 'polling', 'A'), other = await seat(r.id, 'polling', 'B');
   let replyTo: unknown, refusal: unknown, attempts = 0;
   while (!refusal && attempts++ < 100) {
@@ -140,6 +141,7 @@ it('records the time budget once when it runs out, withdrawing work that waits f
   try {
     const busy = await run<Room>('room_create', { title: 'Busy', objective: 'Waits for approval' });
     const idle = await run<Room>('room_create', { title: 'Idle', objective: 'Nothing queued' });
+    for (const r of [busy, idle]) await run('policy_update', { roomId: r.id, policy: { maxDurationMs: 5400000 } });
     const worker = await run<Seat>('seat_add', { roomId: busy.id, product: 'codex', mode: 'managed', name: 'Worker' });
     await run('seat_consent', { roomId: busy.id, seatId: worker.id, consent: true });
     const waiting = await run<Turn>('turn_request', { roomId: busy.id, seatId: worker.id, prompt: 'Needs approval' });

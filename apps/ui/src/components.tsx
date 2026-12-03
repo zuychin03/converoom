@@ -98,7 +98,15 @@ export function When({ at }: { at: unknown }) {
   ) : null;
 }
 
-export function Gauge({ label, value, max }: { label: string; value: number; max: number }) {
+export function Gauge({ label, value, max }: { label: string; value: number; max?: number }) {
+  // A room with no limit of this kind shows the count alone.
+  if (max === undefined)
+    return (
+      <div className="gauge plain">
+        <span className="gauge-label">{label}</span>
+        <span className="gauge-value num">{Math.round(value)}</span>
+      </div>
+    );
   const pct = max > 0 ? Math.min(100, (value / max) * 100) : 0;
   return (
     <div className="gauge">

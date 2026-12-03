@@ -34,20 +34,27 @@ import { DIRECTIVE_TOOLS, mountDirectives, withDirectives } from './directives.j
 import { hostBrief, mountTakeover, reassignedNotes, takeoverNotes } from './takeover.js';
 import { applyGrantedAttach, mountAttachments, noteInboxRead } from './attachments.js';
 import { roomPanel } from './panel.js';
+import { autoApproves, connectedTool, standingGrant, toolRuleId } from './auto.js';
 // Reads rerun on retry, so their results are never stored under a client key.
 export const READ_COMMANDS: ReadonlySet<string> = new Set([...SHARED_READS, 'runtime_capabilities', 'task_get', 'artefact_get', 'repo_list',
   'resource_profile_list', 'adapter_status', 'adapter_discover', 'room_export', 'interrupted_command_list', 'workspace_cleanup_preview', 'template_list',
   'checkpoint_list', 'checkpoint_diff', 'artefact_diff', 'session_context_list', 'session_context_get', 'session_context_request_get', 'session_context_codex_threads', 'thread_list', 'room_panel']);
 const limits = {
   maxActiveTurns: 2,
-  maxRounds: 6,
-  maxMessages: 60,
-  maxDurationMs: 5400000,
-  maxMentionHops: 4,
+  maxRounds: 20,
+  maxMentionHops: 20,
   maxPending: 100,
   cooldownMs: 5000,
-  maxTurnMs: 600000,
+  maxTurnMs: 3600000,
 };
+// Off unless the owner sets them. maxMessages is also the turn budget, and a shared room's local copy takes it from the participant's consent.
+const OPTIONAL_LIMITS = ['maxMessages', 'maxDurationMs'];
+// The highest value the owner may set. A limit missing here can only be lowered from its default.
+const CEILINGS: Record<string, number> = { maxActiveTurns: 5, maxRounds: 1000, maxMentionHops: 1000, maxTurnMs: 86400000,
+  maxMessages: 1000000, maxDurationMs: 30 * 86400000 };
+const clampLimit = (k: string, v: number) => Math.min(v, CEILINGS[k] ?? (limits as Record<string, number>)[k] ?? v);
+// A cautious install can make new rooms ask for every turn and tool, as every room did before the standing rules.
+const askEveryDefault = () => process.env.CONVEROOM_APPROVALS === 'ask';
 export const POLLING_CANCEL_ACK_MS = 60000;
 // Retries arrive within minutes; a week also covers an agent session resumed after a weekend.
 export const RESULT_RETENTION_MS = 7 * 86400000;
@@ -57,7 +64,7 @@ export const RESULT_EXPIRY_BATCH = 1000;
 export const roomStart = (r: Room) => r.startedAt ?? r.createdAt;
 // A remote connection's local room is bounded by its turn budget and per-turn time, not discussion duration.
 export function roomTimeExhausted(r: Room, now = Date.now()): boolean {
-  return r.lifecycle !== 'draft' && !r.remoteConnectionId && now - roomStart(r) > Number(r.policy.maxDurationMs);
+  return r.lifecycle !== 'draft' && !r.remoteConnectionId && typeof r.policy.maxDurationMs === 'number' && now - roomStart(r) > r.policy.maxDurationMs;
 }
 const STARTED_TURNS = ['dispatching', 'running', 'cancelling'];
 // FR-15: a pause stays pausing until the room's started turns end, then the runtime records it paused.
@@ -90,7 +97,7 @@ function cancelQueued(store: Store, a: Principal, roomId: string, error: string,
 const DISPATCH_BUDGETS: readonly RoomBudget[] = ['message', 'time'];
 const OPEN_ATTEMPTS = ['provisioning', 'ready', 'running', 'checkpointing', 'rolling_back', 'completed', 'quarantined', 'uncertain'];
 export function usedBudgets(store: Store, r: Room, now = Date.now()): RoomBudget[] {
-  const max = Number(r.policy.maxMessages);
+  const max = typeof r.policy.maxMessages === 'number' ? r.policy.maxMessages : Infinity;
   return (['message', 'turn', 'time'] as const).filter((b) => b === 'message' ? store.eventCount(r.id, 'message') >= max
     : b === 'turn' ? store.count('turn', { roomId: r.id }) >= max : roomTimeExhausted(r, now));
 }
@@ -149,6 +156,9 @@ export interface Permission {
   summary: string;
   status: string;
   expiresAt: number;
+  autoMode?: boolean;
+  // The standing rule the runtime granted it under, when the owner was not asked.
+  rule?: string;
 }
 export interface Grant {
   id: string;
@@ -224,9 +234,14 @@ function requestPermission(store: Store, a: Actor, r: Room, action: string, scop
     status: 'pending',
     expiresAt: Date.now() + (action === 'vendor_tool' ? 120000 : 3600000),
   };
+  // Round-robin plans, pins and host transfers change more than the request, so their callers apply Auto mode themselves.
+  const standing = action === 'turn_execute' || action === 'vendor_tool' ? standingGrant(store, r, a, p) : undefined;
+  // A turn the runtime approves has nobody deciding within the hour, and may wait its place behind turns that run that long.
+  if (standing && action === 'turn_execute') p.expiresAt = Date.now() + 86400000;
   store.put('permission', p.id, p);
   authority(store, a, r, 'permission.requested', p);
-  return p;
+  if (standing) grantPermission(store, RUNTIME, p, standing);
+  return store.get<Permission>('permission', p.id)!;
 }
 function grantPermission(store: Store, a: Pick<Actor, 'principalId'>, p: Permission, extra: ToolArgs = {}): Grant {
   const g: Grant = {
@@ -239,7 +254,8 @@ function grantPermission(store: Store, a: Pick<Actor, 'principalId'>, p: Permiss
     expiresAt: p.expiresAt,
   };
   store.put('grant', g.id, g);
-  store.put('permission', p.id, { ...p, status: 'granted' });
+  store.put('permission', p.id, { ...p, status: 'granted', ...(extra.autoMode === true ? { autoMode: true } : {}),
+    ...(typeof extra.rule === 'string' ? { rule: extra.rule } : {}) });
   authority(store, a, store.get<Room>('room', p.roomId)!, 'permission.granted', {
     requestId: p.id,
     action: p.action,
@@ -355,7 +371,7 @@ function queuePlanTurn(store: Store, r: Room, plan: RoundRobinPlan) {
     { roundRobinId: plan.id, roundRobinIndex: k });
   store.put('round_robin', plan.id, { ...plan, turnIds: [...plan.turnIds, t.id] });
   const p = t.permissionRequestId ? store.get<Permission>('permission', t.permissionRequestId) : undefined;
-  if (p?.ownerId === r.ownerId) grantPermission(store, RUNTIME, p, { roundRobinId: plan.id });
+  if (p?.ownerId === r.ownerId && p.status === 'pending' && !plan.autoMode) grantPermission(store, RUNTIME, p, { roundRobinId: plan.id });
 }
 // Spec: an approved round robin runs one turn at a time and carries on without its host. In a bounded-peer room an agent's
 // question queues a turn for a managed seat, one open turn per seat, which the seat's owner still grants.
@@ -523,7 +539,8 @@ export function createCore(store: Store): Core {
       product,
       mode,
       status: 'idle',
-      consent: false,
+      // The owner's own seats take turn requests from the start, unless the room asks for every turn and Auto mode is off.
+      consent: (r.policy.autoMode === true || r.policy.askEvery !== true) && !r.remoteConnectionId && a.ownerId === r.ownerId && role !== 'observer',
       ...(profile ? { profile } : {}),
       ...(a.ownerId !== r.ownerId ? { membershipGeneration: membership!.generation } : {}),
       capabilities: {
@@ -585,13 +602,23 @@ export function createCore(store: Store): Core {
         'remote_turn_decline',
         'remote_connection_disconnect',
         'remote_connection_enable',
+        'adapter_autoconnect',
+        'adapter_update',
+        'adapter_sign_in',
+        'room_project_set',
       ];
       const roomId = typeof x.roomId === 'string' ? x.roomId : undefined;
       // Every session of one connection shares its principal, and an attach request belongs to the session that asked.
       const keyed = n === 'seat_attach' && a.sessionId ? a.principalId + ':' + a.sessionId : a.principalId;
       try {
         const result = typeof x.clientKey === 'string' && !external.includes(n) && !READ_COMMANDS.has(n)
-          ? store.idempotent(keyed, n, x.clientKey, x, () => h(a, x)) : await h(a, x);
+          ? store.idempotent(keyed, n, x.clientKey, x, () => {
+            const out = h(a, x);
+            // The transaction refuses a handler that returns a promise, and that handler is then running with nobody waiting for it.
+            // Its own failure must not go unhandled, which would stop the daemon (seen live); a command like that belongs in the list above.
+            if (out && typeof (out as { then?: unknown }).then === 'function') void (out as unknown as Promise<unknown>).catch(() => {});
+            return out;
+          }) : await h(a, x);
         if (roomId && !READ_COMMANDS.has(n)) {
           exhaustBudgets(store, roomId);
           settlePause(store, roomId);
@@ -626,7 +653,7 @@ export function createCore(store: Store): Core {
       phase: 'deliberation',
       workflow: x.workflow === 'coding' || x.workflow === 'discussion' ? x.workflow : template?.workflow ?? 'discussion',
       createdAt: Date.now(),
-      policy: template ? templatePolicy(template, limits) : { ...limits, peerWake: true },
+      policy: { ...(template ? templatePolicy(template, limits, clampLimit) : { ...limits, peerWake: true }), ...(askEveryDefault() ? { askEvery: true } : {}) },
       policyVersion: 1,
       seq: 0,
       ...(template ? { template: { id: template.id, name: template.name, ...(template.roundRobin ? { rounds: template.roundRobin.rounds } : {}) } } : {}),
@@ -741,14 +768,21 @@ export function createCore(store: Store): Core {
     if (!x.policy || typeof x.policy !== 'object') throw new E('policy', 'Policy object required');
     const p = { ...r.policy };
     for (const [k, v] of Object.entries(x.policy)) {
-      if (k === 'peerWake' && typeof v === 'boolean') {
+      if ((k === 'peerWake' || k === 'autoMode' || k === 'askEvery') && typeof v === 'boolean') {
         p[k] = v;
         continue;
       }
-      if (!(k in limits) || typeof v !== 'number' || v < 1 || !Number.isFinite(v))
+      // An optional limit is switched off with null.
+      if (OPTIONAL_LIMITS.includes(k) && v === null) {
+        delete p[k];
+        continue;
+      }
+      if (!(k in limits || OPTIONAL_LIMITS.includes(k)) || typeof v !== 'number' || v < 1 || !Number.isFinite(v))
         throw new E('policy', 'Invalid policy');
-      p[k] = Math.min(v, k === 'maxActiveTurns' ? 5 : limits[k as keyof typeof limits]);
+      p[k] = clampLimit(k, v);
     }
+    const autoOn = p.autoMode === true && r.policy.autoMode !== true, askOff = r.policy.askEvery === true && p.askEvery !== true;
+    if (autoOn && r.remoteConnectionId) throw new E('policy', 'Auto mode is for rooms on this computer, not the local copy of a shared room', 409);
     const next: Room = { ...r, policy: p, policyVersion: r.policyVersion + 1 };
     const still = r.exhaustedBudgets?.filter((b) => usedBudgets(store, next).includes(b));
     if (still?.length) next.exhaustedBudgets = still;
@@ -759,7 +793,16 @@ export function createCore(store: Store): Core {
       version: next.policyVersion,
       policy: p,
     });
-    authority(store, a, next, 'policy.changed', { version: next.policyVersion, previousVersion: r.policyVersion, policy: p });
+    authority(store, a, next, 'policy.changed', { version: next.policyVersion, previousVersion: r.policyVersion, policy: p,
+      ...((p.autoMode === true) !== (r.policy.autoMode === true) ? { autoMode: p.autoMode === true } : {}),
+      ...((p.askEvery === true) !== (r.policy.askEvery === true) ? { askEvery: p.askEvery === true } : {}) });
+    // Auto mode is for running without the owner, and a room that stops asking for every turn starts them itself,
+    // so both let the owner's own seats take turn requests.
+    if (autoOn || (askOff && !r.remoteConnectionId)) for (const s of store.list<Seat>('seat', { roomId: r.id }))
+      if (s.ownerId === r.ownerId && s.status !== 'left' && s.role !== 'observer' && !s.consent) {
+        store.put('seat', s.id, { ...s, consent: true });
+        authority(store, a, next, 'seat.consent', { seatId: s.id, consent: true, ...(autoOn ? { autoMode: true } : {}) });
+      }
     return room(r.id);
   });
   const post = (a: Actor, x: ToolArgs) => {
@@ -947,13 +990,19 @@ export function createCore(store: Store): Core {
       s = store.get<Seat>('seat', str(x, 'seatId'));
     if (!s || s.roomId !== r.id || s.role === 'observer' || s.status === 'left')
       throw new E('seat', 'Invalid host');
-    return permission(a, r.id, 'host_transfer', { seatId: s.id }, 'Transfer orchestration');
+    const p = permission(a, r.id, 'host_transfer', { seatId: s.id }, 'Transfer orchestration');
+    if (!autoApproves(r, a, p)) return p;
+    transferHost(RUNTIME, p, { autoMode: true });
+    return store.get<Permission>('permission', p.id)!;
   });
   c.register('host_transfer_confirm', (a, x) => {
     const p = store.get<Permission>('permission', str(x, 'requestId'));
     if (!p || p.action !== 'host_transfer' || p.status !== 'pending' || p.expiresAt < Date.now())
       throw new E('permission', 'Unavailable transfer');
     owner(a, p.roomId);
+    return transferHost(a, p);
+  });
+  const transferHost = (a: Pick<Actor, 'principalId'>, p: Permission, extra: ToolArgs = {}) => {
     const r = room(p.roomId),
       s = store.get<Seat>('seat', String(p.scope.seatId));
     if (!s || s.status === 'left') throw new E('seat', 'Target left');
@@ -965,10 +1014,10 @@ export function createCore(store: Store): Core {
     }
     store.put('seat', s.id, { ...s, role: 'host' });
     store.put('room', r.id, { ...r, hostSeatId: s.id, hostBrief: { seatId: s.id, at: Date.now(), ...brief } });
-    store.put('permission', p.id, { ...p, status: 'granted' });
-    authority(store, a, room(r.id), 'host.transferred', { requestId: p.id, seatId: s.id, previousSeatId: r.hostSeatId ?? null, scopeDigest: p.scopeDigest, brief });
+    store.put('permission', p.id, { ...p, status: 'granted', ...(extra.autoMode === true ? { autoMode: true } : {}) });
+    authority(store, a, room(r.id), 'host.transferred', { requestId: p.id, seatId: s.id, previousSeatId: r.hostSeatId ?? null, scopeDigest: p.scopeDigest, brief, ...extra });
     return room(r.id);
-  });
+  };
   const cancelStarted = (r: Room) => {
     const started = store.list<Turn>('turn', { roomId: r.id, status: STARTED_TURNS });
     for (const t of started)
@@ -1158,12 +1207,30 @@ export function createCore(store: Store): Core {
       applyGrantedAttach(store, a, p);
       return grantPermission(store, a, p);
     });
+    // The owner's allowance for one connected tool in this room: the runtime grants later requests for it.
+    const allowed = x.remember === true && p.action === 'vendor_tool' ? connectedTool(p.scope) : undefined;
+    if (x.remember === true && (!allowed || room(p.roomId).ownerId !== a.ownerId || room(p.roomId).remoteConnectionId))
+      throw new E('remember', 'Only a connected tool that names itself can be allowed for the room, by the owner of a room on this computer', 409);
     const g = grantPermission(store, a, p);
+    if (allowed) {
+      const id = toolRuleId(p.roomId, allowed);
+      store.put('tool_rule', id, { id, roomId: p.roomId, ownerId: a.ownerId, ...allowed, requestId: p.id, createdAt: Date.now() });
+      authority(store, a, room(p.roomId), 'tool.allowed', { ...allowed, requestId: p.id });
+    }
     if (plan) {
       approvePlan(a, plan, p.id);
       advanceTurnPolicies(store, p.roomId);
     }
     return g;
+  });
+  c.register('tool_forget', (a, x) => {
+    const r = room(str(x, 'roomId'));
+    owner(a, r.id);
+    if (a.kind !== 'human') throw new E('human_required', 'Only the owner takes back a tool allowance', 403);
+    const tool = { product: str(x, 'product', 64), tool: str(x, 'tool', 200) }, id = toolRuleId(r.id, tool);
+    if (!store.get('tool_rule', id)) throw new E('tool_rule', 'That tool is not allowed for this room', 404);
+    store.remove('tool_rule', id);
+    return authority(store, a, r, 'tool.forgotten', tool);
   });
   c.register('permission_deny', (a, x) => {
     const p = store.get<Permission>('permission', str(x, 'requestId'));
@@ -1179,11 +1246,12 @@ export function createCore(store: Store): Core {
     if (p.action === 'turn_execute') advanceTurnPolicies(store, p.roomId);
     return denied;
   });
-  const approvePlan = (a: Actor, plan: RoundRobinPlan, requestId?: string) => {
-    const next: RoundRobinPlan = { ...plan, status: 'running', approvedBy: a.principalId, approvedAt: Date.now() };
+  // approvedBy becomes the requester of the plan's turns. Under Auto mode that is the agent that proposed the plan, and the runtime is the approver on record.
+  const approvePlan = (a: Actor, plan: RoundRobinPlan, requestId?: string, auto = false) => {
+    const next: RoundRobinPlan = { ...plan, status: 'running', approvedBy: a.principalId, approvedAt: Date.now(), ...(auto ? { autoMode: true } : {}) };
     store.put('round_robin', plan.id, next);
-    authority(store, a, room(plan.roomId), 'round_robin.approved', { planId: plan.id, seatIds: plan.seatIds, rounds: plan.rounds,
-      prompt: plan.prompt, digest: plan.digest, ...(requestId ? { requestId } : {}) });
+    authority(store, auto ? RUNTIME : a, room(plan.roomId), 'round_robin.approved', { planId: plan.id, seatIds: plan.seatIds, rounds: plan.rounds,
+      prompt: plan.prompt, digest: plan.digest, ...(requestId ? { requestId } : {}), ...(auto ? { autoMode: true } : {}) });
     return next;
   };
   c.register('round_robin_propose', (a, x) => store.transaction(() => {
@@ -1205,10 +1273,16 @@ export function createCore(store: Store): Core {
     const scope = { planId: id, roomId: r.id, seatIds: speakers, rounds, prompt };
     const plan: RoundRobinPlan = { id, roomId: r.id, seatIds: speakers, rounds, prompt, digest: scopeDigest(scope), status: 'proposed',
       proposedBy: a.principalId, createdAt: Date.now(), turnIds: [] };
-    if (a.kind === 'agent') plan.requestId = permission(a, r.id, 'round_robin', scope, `Run ${speakers.length * rounds} turns in turn order. ` +
-      'Approving the plan approves each managed turn in it; budgets still apply and the plan stops at the first turn that does not complete.').id;
+    const request = a.kind === 'agent' ? permission(a, r.id, 'round_robin', scope, `Run ${speakers.length * rounds} turns in turn order. ` +
+      'Approving the plan approves each managed turn in it; budgets still apply and the plan stops at the first turn that does not complete.') : undefined;
+    if (request) plan.requestId = request.id;
     store.put('round_robin', id, plan);
-    return a.kind === 'human' ? approvePlan(a, plan) : plan;
+    if (a.kind === 'human') return approvePlan(a, plan);
+    if (!request || !autoApproves(r, a, request)) return plan;
+    grantPermission(store, RUNTIME, request, { autoMode: true });
+    const running = approvePlan(a, plan, request.id, true);
+    advanceTurnPolicies(store, r.id);
+    return running;
   }));
   c.register('round_robin_stop', (a, x) => store.transaction(() => {
     const r = host(a, str(x, 'roomId'));
@@ -1258,7 +1332,13 @@ export function createCore(store: Store): Core {
   mountMembership(c);
   mountSharedArtefacts(c);
   mountContexts(c);
-  mountThreads(c, (a, r, scope, summary) => requestPermission(store, a, r, 'context_pin', scope, summary));
+  mountThreads(c, (a, r, scope, summary) => {
+    const p = requestPermission(store, a, r, 'context_pin', scope, summary);
+    if (!autoApproves(r, a, p)) return p;
+    grantPermission(store, RUNTIME, p, { autoMode: true });
+    applyGrantedPin(store, a, p);
+    return store.get<Permission>('permission', p.id)!;
+  });
   mountTakeover(c);
   mountDirectives(c, { queue: (a, r, s, x) => queueTurn(store, a, r, s, x), grant: (a, p) => { grantPermission(store, a, p); } });
   mountAttachments(c, (a, r, scope, summary) => requestPermission(store, a, r, 'seat_attach', scope, summary));

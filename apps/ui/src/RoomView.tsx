@@ -8,6 +8,10 @@ import {
   closeRoomAction,
   inspectTurnAction,
   peerWakeAction,
+  autoModeAction,
+  forgetToolAction,
+  projectFolderAction,
+  limitsAction,
   phaseAction,
   requestTurnAction,
   PRODUCTS,
@@ -323,6 +327,8 @@ export function RoomView({
     (event) =>
       !FOLDED.has(string(event, 'type')) &&
       !(event.type === 'permission.requested' && data(event).action === 'turn_execute') &&
+      // A tool request a standing rule allowed needs nothing from the owner; the activity log and the export keep it.
+      !(event.type === 'permission.requested' && typeof state.permissions.find((p) => p.id === data(event).id)?.rule === 'string') &&
       (!viewing || data(event).threadId === viewing.id),
   );
   const blocks: Block[] = [];
@@ -409,6 +415,8 @@ export function RoomView({
             <span>Host · {host ? string(host, 'name') : shared ? 'Room owner' : 'You'}</span>
             <span>Policy v{num(room, 'policyVersion') ?? 1}</span>
             <span>{policy.peerWake === true ? 'Agents can wake each other' : 'Host-led turns'}</span>
+            {policy.autoMode === true && <span>Auto mode</span>}
+            {typeof room.projectDir === 'string' && <span>Project · {room.projectDir.split(/[\\/]/).filter(Boolean).at(-1)}</span>}
           </div>
           <ol className="stages room-phase" aria-label={`Phase ${phaseAt + 1} of ${PHASES.length}: ${phaseLabel(phase)}`}>
             {PHASES.map((p, i) => (
@@ -418,15 +426,15 @@ export function RoomView({
             ))}
           </ol>
           <div className="room-gauges">
-            <Gauge label="Messages" value={messages} max={num(policy, 'maxMessages') ?? 60} />
+            <Gauge label="Messages" value={messages} max={num(policy, 'maxMessages')} />
             {typeof room.remoteConnectionId !== 'string' && (
               <Gauge
                 label="Minutes"
-                value={lifecycleState === 'draft' ? 0 : Math.min((now - startedAt) / 60000, (num(policy, 'maxDurationMs') ?? 5400000) / 60000)}
-                max={Math.round((num(policy, 'maxDurationMs') ?? 5400000) / 60000)}
+                value={lifecycleState === 'draft' ? 0 : Math.min((now - startedAt) / 60000, (num(policy, 'maxDurationMs') ?? Infinity) / 60000)}
+                max={num(policy, 'maxDurationMs') === undefined ? undefined : Math.round(num(policy, 'maxDurationMs')! / 60000)}
               />
             )}
-            <Gauge label="Turns" value={turns.length} max={num(policy, 'maxMessages') ?? 60} />
+            <Gauge label="Turns" value={turns.length} max={num(policy, 'maxMessages')} />
           </div>
           {!shared && <div className="room-actions">
             {lifecycleState === 'draft' && (
@@ -1124,7 +1132,9 @@ function RoomControls({
   const ended = roomEnded(room);
   const policy = isRecord(room.policy) ? room.policy : {};
   const peerWake = policy.peerWake === true;
+  const autoMode = policy.autoMode === true;
   const obligations = state.interactions.filter((i) => i.roomId === id && i.status !== 'resolved');
+  const allowedTools = state.toolRules.filter((rule) => rule.roomId === id);
   return (
     <details className="panel controls">
       <summary>Room controls</summary>
@@ -1166,23 +1176,7 @@ function RoomControls({
         <button
           type="button"
           className="button small"
-          onClick={() =>
-            openAction({
-              title: 'Change limits',
-              command: 'policy_update',
-              args: { roomId: id },
-              description: 'Limits can only be lowered, except active turns (up to 5). Each change creates a new policy version.',
-              fields: [
-                {
-                  key: 'policy',
-                  label: 'Policy limits',
-                  type: 'json',
-                  value: JSON.stringify(room.policy, null, 2),
-                  required: true,
-                },
-              ],
-            })
-          }
+          onClick={() => openAction(limitsAction(id, policy, typeof room.remoteConnectionId === 'string'))}
         >
           Change limits
         </button>
@@ -1215,17 +1209,44 @@ function RoomControls({
           type="button"
           className="button small"
           disabled={ended || planOpen || !seats.some((s) => s.role !== 'observer')}
-          onClick={() => openAction(roundRobinAction(id, seats, num(policy, 'maxRounds') ?? 6, room.template))}
+          onClick={() => openAction(roundRobinAction(id, seats, num(policy, 'maxRounds') ?? 20, room.template))}
         >
           Round robin
         </button>
         <button type="button" className="button small" disabled={ended} onClick={() => openAction(peerWakeAction(id, peerWake))}>
           {peerWake ? 'Stop agent wakes' : 'Allow agent wakes'}
         </button>
+        {typeof room.remoteConnectionId !== 'string' && (
+          <button type="button" className="button small" disabled={ended} onClick={() => openAction(autoModeAction(id, autoMode))}>
+            {autoMode ? 'Turn off Auto mode' : 'Auto mode'}
+          </button>
+        )}
+        {typeof room.remoteConnectionId !== 'string' && (
+          <button type="button" className="button small" disabled={ended} onClick={() => openAction(projectFolderAction(id, string(room, 'projectDir')))}>
+            Project folder
+          </button>
+        )}
         <button type="button" className="button small" onClick={() => openAction(saveTemplateAction(id))}>
           Save as template
         </button>
       </div>
+      {allowedTools.length > 0 && (
+        <>
+          <h3 className="section-label">Tools allowed for this room</h3>
+          <ul className="obligations">
+            {allowedTools.map((rule) => (
+              <li key={string(rule, 'id')}>
+                <span>
+                  {string(rule, 'tool')} · {string(rule, 'product')}
+                </span>
+                <button type="button" className="button small" onClick={() => openAction(forgetToolAction(id, rule))}>
+                  Stop allowing
+                </button>
+              </li>
+            ))}
+          </ul>
+        </>
+      )}
       <h3 className="section-label">Open obligations</h3>
       {obligations.length === 0 && <p className="rail-note">No unresolved questions.</p>}
       <ul className="obligations">
@@ -1729,7 +1750,7 @@ function describe(event: RecordData, ctx: EntryContext): EntryView {
     const outcome: [Kind, string] = pendingNow
       ? ['needs', 'Waiting for you']
       : permission.status === 'granted'
-        ? ['ok', 'Granted']
+        ? ['ok', permission.autoMode === true ? 'Granted by Auto mode' : typeof permission.rule === 'string' ? 'Allowed by room rules' : 'Granted']
         : permission.status === 'denied'
           ? ['closed', 'Denied']
           : ['closed', 'Expired'];
@@ -1803,9 +1824,16 @@ function systemLine(type: string, d: RecordData, ctx: EntryContext): ReactNode {
     case 'room.closed':
       return 'Room closed';
     case 'policy.changed':
-      return `Limits changed · policy v${String(d.version ?? '')}`;
+      return `${d.autoMode === true ? 'Auto mode turned on' : d.autoMode === false ? 'Auto mode turned off'
+        : d.askEvery === true ? 'Asking for every turn and tool' : d.askEvery === false ? 'Standing rules turned on' : 'Limits changed'} · policy v${String(d.version ?? '')}`;
+    case 'room.project':
+      return typeof d.path === 'string' ? `Project folder set · ${d.path}` : 'Project folder removed';
+    case 'tool.allowed':
+      return `Tool allowed for this room · ${string(d, 'tool')}`;
+    case 'tool.forgotten':
+      return `Tool no longer allowed for this room · ${string(d, 'tool')}`;
     case 'host.transferred':
-      return `Host transferred to ${seat(d.seatId)}`;
+      return `Host transferred to ${seat(d.seatId)}${d.autoMode === true ? ' · Auto mode' : ''}`;
     case 'interaction.resolved':
       return 'An open question was resolved';
     case 'interaction.wake_refused': {
@@ -1813,7 +1841,7 @@ function systemLine(type: string, d: RecordData, ctx: EntryContext): ReactNode {
       return `No turn queued for ${asked ? seat(asked.recipientId) : 'an agent'} · ${string(d, 'reason')}`;
     }
     case 'round_robin.approved':
-      return `Round robin approved · ${list(d, 'seatIds').map(seat).join(' → ')} · ${String(d.rounds)} ${d.rounds === 1 ? 'round' : 'rounds'}`;
+      return `Round robin approved${d.autoMode === true ? ' by Auto mode' : ''} · ${list(d, 'seatIds').map(seat).join(' → ')} · ${String(d.rounds)} ${d.rounds === 1 ? 'round' : 'rounds'}`;
     case 'round_robin.ended': {
       const turns = `${String(d.turns)} ${d.turns === 1 ? 'turn' : 'turns'}`;
       const how = d.status === 'completed' ? `completed · ${turns}` : d.status === 'declined' ? 'declined' : `stopped after ${turns}`;
@@ -1926,7 +1954,7 @@ export function NoRoom({ hasRooms, createRoom }: { hasRooms: boolean; createRoom
       >
         {hasRooms
           ? 'Pick a room from the index, or press Ctrl K to jump to one by name.'
-          : 'A room gives your agents one objective. They discuss in public, you grant every execution, and each event is numbered here.'}
+          : 'A room gives your agents one objective. They discuss in public, you approve anything outside a turn’s folder, and each event is numbered here.'}
       </Empty>
     </section>
   );

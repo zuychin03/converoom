@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 import { createClient, ApiError, parseSnapshot } from '../apps/ui/src/api.js';
-import { createRoomAction, grantAction, roundRobinAction, seatProfileAction, templateRoomAction } from '../apps/ui/src/actions.js';
+import { autoModeAction, createRoomAction, forgetToolAction, grantAction, limitsAction, projectFolderAction, roundRobinAction, seatProfileAction, templateRoomAction } from '../apps/ui/src/actions.js';
 import { attachmentState, capabilityLine, profileLabel, slotChoices, slotSeat, commandLabel, failureLabel, fmtBytes, interruptedFor, liveRoomId, readiness, requestDetails, roomEvents, rosterOptions, seatState, turnEvidence, turnKind, turnTarget, visibleTurn, withEarlier, workerSeat } from '../apps/ui/src/model.js';
 import { coalesce } from '../apps/ui/src/refresh.js';
 import { roomStatus } from '../apps/ui/src/RoomView.js';
@@ -10,12 +10,15 @@ describe('browser command boundary', () => {
     const managed = { mode: 'managed', product: 'codex', role: 'member', status: 'idle' };
     expect([turnTarget(managed), workerSeat(managed)]).toEqual([true, true]);
     expect([turnTarget({ ...managed, mode: 'polling' }), workerSeat({ ...managed, mode: 'polling' })]).toEqual([true, false]);
-    for (const refused of [{ ...managed, role: 'observer' }, { ...managed, status: 'left' }, { ...managed, product: 'claude' }])
+    for (const refused of [{ ...managed, role: 'observer' }, { ...managed, status: 'left' }, { ...managed, product: 'unlisted' }])
       expect([turnTarget(refused), workerSeat(refused)]).toEqual([false, false]);
-    expect(turnTarget({ ...managed, product: 'claude', mode: 'polling' })).toBe(true);
+    for (const product of ['claude', 'opencode']) {
+      expect([turnTarget({ ...managed, product }), workerSeat({ ...managed, product })]).toEqual([true, true]);
+      expect(turnTarget({ ...managed, product, mode: 'polling' })).toBe(true);
+    }
     const label = (seat: Record<string, unknown>) => seatState({ id: 'seat', ...seat }, parseSnapshot({}), 0).label;
-    expect([label(managed), label({ ...managed, role: 'observer' }), label({ ...managed, product: 'claude' })])
-      .toEqual(['Requests off', 'Observing', 'Turns unavailable']);
+    expect([label(managed), label({ ...managed, role: 'observer' }), label({ ...managed, product: 'claude' }), label({ ...managed, product: 'unlisted' })])
+      .toEqual(['Requests off', 'Observing', 'Requests off', 'Turns unavailable']);
   });
   it('stops flagging an uncertain turn once the owner records an inspection', () => {
     const seat = { id: 'seat', mode: 'managed', product: 'codex', role: 'member', consent: true };
@@ -330,7 +333,7 @@ describe('templates and seat profiles in the browser', () => {
   });
 });
 it('ends a saved template description with a full stop before the template note', () => {
-  const note = 'The template sets the starter agenda, agent wakes and any lowered budgets.';
+  const note = 'The template sets the starter agenda, agent wakes and any limits you changed.';
   expect(templateRoomAction({ id: 't', name: 'T', description: 'Our cache review', slots: [] }, () => {}).description).toBe('Our cache review. ' + note);
   expect(templateRoomAction({ id: 't', name: 'T', description: '', slots: [] }, () => {}).description).toBe(note);
 });
@@ -365,4 +368,42 @@ it('labels an attached seat by whether push wakes are reaching its session, and 
     .toEqual({ kind: 'live', label: 'Attached · wake delivered', detail: cursor });
   expect(grantAction({ id: 'p3', action: 'seat_attach', scopeDigest: 'd3', expiresAt: 1, scope: { bridge: 'cursor' } }).confirm)
     .toMatch(/this Cursor chat.*only as a turn ends.*message from you that names only the room/);
+});
+
+it('asks before turning Auto mode on, saying that commands are not judged, and turns it off through the same policy command', () => {
+  const on = autoModeAction('room', false), off = autoModeAction('room', true);
+  expect(on).toMatchObject({ command: 'policy_update', args: { roomId: 'room', policy: { autoMode: true } }, label: 'Turn on Auto mode', danger: true });
+  expect(on.confirm).toMatch(/any command an agent starts in that workspace.*adds the round-robin plans, pins and host changes.*does not judge what a command does.*still asks before anything outside the workspace/);
+  expect(off).toMatchObject({ args: { roomId: 'room', policy: { autoMode: false } }, label: 'Turn off Auto mode', danger: false });
+  expect(off.confirm).toMatch(/wait for your approval again/);
+  const limits = limitsAction('room', { maxTurnMs: 7200000, maxMentionHops: 30 });
+  expect(limits.fields?.map((f) => [f.key, f.value])).toEqual([['roomMinutes', ''], ['turnMinutes', '120'], ['maxMentionHops', '30'], ['maxRounds', '20'], ['maxActiveTurns', '2']]);
+  expect(limits.prepare?.({ roomId: 'room', roomMinutes: 0, turnMinutes: 90, maxMentionHops: 30, maxRounds: 20, maxActiveTurns: 3 }))
+    .toEqual({ roomId: 'room', policy: { maxMessages: null, maxDurationMs: null, maxTurnMs: 5400000, maxMentionHops: 30, maxRounds: 20, maxActiveTurns: 3 } });
+  // A room from an earlier version carries a message budget, which saving clears and the form says so; a shared room's copy keeps its own.
+  expect(limitsAction('room', { maxMessages: 60 }).description).toMatch(/removes this room’s budget of 60 messages and turns/);
+  const copy = limitsAction('room', { maxMessages: 12 }, true);
+  expect(copy.description).not.toMatch(/removes/);
+  expect(copy.prepare?.({ roomMinutes: 0, turnMinutes: 60, maxMentionHops: 20, maxRounds: 20, maxActiveTurns: 2 })).toEqual({ roomId: 'room', policy: { maxDurationMs: null, maxTurnMs: 3600000, maxMentionHops: 20, maxRounds: 20, maxActiveTurns: 2 } });
+  expect(limits.prepare?.({ roomMinutes: 45, turnMinutes: 60, maxMentionHops: 20, maxRounds: 20, maxActiveTurns: 2 })).toMatchObject({ policy: { maxDurationMs: 2700000 } });
+  const send = { id: 'request', action: 'vendor_tool', scopeDigest: 'digest', expiresAt: 0, scope: { product: 'antigravity', request: { toolCall: { kind: 'other', name: 'mcp_mail_send' } } } };
+  expect(grantAction(send).fields).toEqual([expect.objectContaining({ key: 'remember', type: 'checkbox', label: 'Allow mcp_mail_send for the rest of this room' })]);
+  expect(grantAction({ ...send, scope: { product: 'antigravity', request: { toolCall: { kind: 'execute', name: 'Bash' } } } }).fields).toBeUndefined();
+  expect(forgetToolAction('room', { product: 'antigravity', tool: 'mcp_mail_send' })).toMatchObject({ command: 'tool_forget', args: { roomId: 'room', product: 'antigravity', tool: 'mcp_mail_send' } });
+  expect(projectFolderAction('room', 'C:\\work\\app')).toMatchObject({ command: 'room_project_set', args: { roomId: 'room' },
+    fields: [expect.objectContaining({ key: 'path', value: 'C:\\work\\app' })], description: expect.stringMatching(/read and search.*still asks you first/) });
+});
+
+it('offers the models an agent reported at discovery as a list, with a field for a name that is not on it', () => {
+  const seat = { id: 'seat', roomId: 'room', product: 'claude', profile: { model: 'opus' } };
+  const listed = seatProfileAction(seat, { harnesses: [{ product: 'claude', models: ['fable', 'opus', 'sonnet'] }] });
+  expect(listed.fields?.map((f) => [f.key, f.type ?? 'text'])).toEqual([['model', 'select'], ['other', 'text'], ['effort', 'select']]);
+  expect(listed.fields?.[0]).toMatchObject({ value: 'opus', options: ['fable', 'opus', 'sonnet'].map((m) => ({ value: m, label: m })) });
+  expect(listed.prepare?.({ roomId: 'room', seatId: 'seat', model: 'fable', other: '', effort: 'high' }))
+    .toEqual({ roomId: 'room', seatId: 'seat', profile: { model: 'fable', effort: 'high' } });
+  expect(listed.prepare?.({ roomId: 'room', seatId: 'seat', model: 'fable', other: ' claude-opus-5-5 ', effort: '' }))
+    .toEqual({ roomId: 'room', seatId: 'seat', profile: { model: 'claude-opus-5-5' } });
+  const typed = seatProfileAction(seat, null);
+  expect(typed.fields?.map((f) => [f.key, f.type ?? 'text'])).toEqual([['model', 'text'], ['effort', 'select']]);
+  expect(typed.fields?.[0]?.hint).toMatch(/Run Discover agents on the Work page/);
 });

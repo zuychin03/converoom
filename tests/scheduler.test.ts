@@ -46,6 +46,7 @@ it('dispatches approved managed work once abandoned polling claims expire', asyn
   const call = (name: string, args: ToolArgs, actor = owner) => runtime.core.dispatch(actor, name, args) as Promise<ToolArgs>;
   try {
     const room = await call('room_create', { title: 'Capacity', objective: 'Abandoned polling claims' });
+    await call('policy_update', { roomId: room.id, policy: { maxTurnMs: 600000 } });
     for (const name of ['First', 'Second']) {
       const seat = await call('seat_add', { roomId: room.id, product: 'claude', mode: 'polling', name });
       const turn = await call('turn_request', { roomId: room.id, seatId: seat.id, prompt: 'Manual work' });

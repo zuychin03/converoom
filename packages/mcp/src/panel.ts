@@ -126,7 +126,7 @@ function panelMain(): void {
       return li;
     }));
     const budgets = panel.budgets as { messages?: Json; turns?: Json } | undefined;
-    $('budget').textContent = budgets ? 'Messages ' + String(budgets.messages?.used ?? 0) + '/' + String(budgets.messages?.limit ?? '?') +
+    $('budget').textContent = budgets ? 'Messages ' + String(budgets.messages?.used ?? 0) + (budgets.messages?.limit === undefined ? '' : '/' + String(budgets.messages.limit)) +
       ' · Turns ' + String(budgets.turns?.used ?? 0) : '';
     $('updated').textContent = 'Updated ' + new Date().toLocaleTimeString();
   };

@@ -1,6 +1,7 @@
-import { mkdir, cp, writeFile } from 'node:fs/promises';
-import { PRODUCT_IDS, type Product } from '../../../packages/shared/src/products.js';
-import { join, dirname, resolve } from 'node:path';
+import { mkdir, cp, writeFile, realpath, stat } from 'node:fs/promises';
+import { PRODUCT_IDS, PRODUCT_PROFILES, isProduct, type Product } from '../../../packages/shared/src/products.js';
+import { openSignIn, updateProduct, type UpdateResult } from '../../../packages/adapters/src/update.js';
+import { join, dirname, resolve, isAbsolute } from 'node:path';
 import { existsSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { randomUUID } from 'node:crypto';
@@ -117,12 +118,15 @@ export async function createRuntime(
       scopeDigest(turnExecutionScope(current, store)) === p.scopeDigest
     );
   };
-  const permission = async (t: Turn, s: Seat, scope: ToolArgs) => {
+  // The longest a turn may run under the policy version it was queued with.
+  const turnMs = (t: Turn) => Number(store.get<{ policy: ToolArgs }>('policy', t.roomId + ':' + t.policyVersion)?.policy.maxTurnMs ?? 3600000);
+  const permission = async (t: Turn, s: Seat, cwd: string, scope: ToolArgs) => {
     const actor: Actor = { kind: 'agent', principalId: s.principalId, ownerId: s.ownerId };
     const request = (await core.dispatch(actor, 'permission_request', {
       roomId: t.roomId,
       action: 'vendor_tool',
-      scope: { turnId: t.id, product: s.product, request: redactPublic(scope) },
+      // A discussion turn has no coding attempt to name its folder, so the request names it.
+      scope: { turnId: t.id, product: s.product, ...(t.attemptId ? {} : { workspace: cwd }), request: redactPublic(scope) },
       summary: 'Native ' + s.product + ' tool needs approval',
       clientKey: randomUUID(),
     })) as Permission;
@@ -205,11 +209,12 @@ export async function createRuntime(
       const session = await (options.startSession ?? startManaged)(
         s.product,
         cwd,
-        (scope) => permission(t, s, scope),
+        (scope) => permission(t, s, cwd, scope),
         attempt ? attemptEnvironment(attempt.id) : {},
         !attempt,
         bridge.server,
         t.profile,
+        typeof store.get<Room>('room', t.roomId)?.projectDir === 'string' ? [store.get<Room>('room', t.roomId)!.projectDir!] : [],
       );
       entry.session = session;
       const admittedAttempt = attempt ? store.get<Attempt>('attempt', attempt.id) : undefined;
@@ -245,7 +250,7 @@ export async function createRuntime(
       });
       if (attempt) {
         attempt = { ...admittedAttempt!, status: 'running', sessionId: session.id,
-          wallDeadline: Date.now() + 1800000, leaseExpiresAt: Date.now() + 60000 };
+          wallDeadline: Date.now() + turnMs(t), leaseExpiresAt: Date.now() + 60000 };
         store.put('attempt', attempt.id, attempt);
       }
       emit(t, 'turn.started', {
@@ -269,7 +274,7 @@ export async function createRuntime(
       )!.policy;
       const remoteDeadline = t.remoteProposalId ? participant.deadline(t.remoteProposalId) : undefined;
       const max = attempt
-        ? Math.min(1800000, attempt.wallDeadline - Date.now())
+        ? attempt.wallDeadline - Date.now()
         : Math.min(Number(frozen.maxTurnMs), t.maxTurnMs ?? Number(frozen.maxTurnMs),
           remoteDeadline === undefined ? Infinity : Math.max(0, remoteDeadline - Date.now()));
       let timer: NodeJS.Timeout | undefined;
@@ -540,6 +545,65 @@ export async function createRuntime(
   core.register('adapter_discover', async (a, x) => {
     if (x.refresh === true) humanOwner(a, 'run discovery');
     return { discovery: x.refresh === true ? await runDiscovery(dataDir) : latestDiscovery(dataDir) };
+  });
+  // Each vendor's own updater, started only by the owner's click, one agent after another. An agent with a turn in progress is left alone:
+  // replacing its program under a running session could break the turn.
+  // The folder a room's agents may read, such as the project under discussion. Only the owner names it, for a room on this computer.
+  core.register('room_project_set', async (a, x) => {
+    if (a.kind !== 'human') throw new ConveroomError('human_required', 'Only the owner can set a room\'s project folder', 403);
+    const room = core.requireRoom(a, requiredString(x, 'roomId'));
+    core.requireOwner(a, room.id);
+    if (room.remoteConnectionId) throw new ConveroomError('project_folder', 'A project folder is for a room on this computer, not the local copy of a shared room', 409);
+    let projectDir: string | undefined;
+    if (x.path !== undefined && x.path !== null && x.path !== '') {
+      const path = requiredString(x, 'path', 1024);
+      if (!isAbsolute(path)) throw new ConveroomError('project_folder', 'Give the full path of the folder');
+      projectDir = await realpath(path).catch(() => undefined);
+      if (!projectDir || !(await stat(projectDir)).isDirectory()) throw new ConveroomError('project_folder', 'That folder does not exist on this computer', 404);
+    }
+    const next = { ...store.get<Room>('room', room.id)! };
+    if (projectDir) next.projectDir = projectDir;
+    else delete next.projectDir;
+    store.put('room', room.id, next);
+    authority(store, a, next, 'room.project', projectDir ? { path: projectDir } : { cleared: true });
+    return next;
+  });
+  let updating = false;
+  core.register('adapter_update', async (a, x) => {
+    humanOwner(a, 'update agents');
+    if (x.product !== undefined && (typeof x.product !== 'string' || !isProduct(x.product))) throw new ConveroomError('product', 'Unsupported product');
+    if (updating) throw new ConveroomError('update_running', 'An update is already running. Wait for it to finish', 409);
+    updating = true;
+    try {
+      const known = latestDiscovery(dataDir) ?? await runDiscovery(dataDir);
+      const products = x.product !== undefined ? [x.product as Product]
+        : PRODUCT_IDS.filter((p) => PRODUCT_PROFILES[p].update && known.harnesses.some((h) => h.product === p && h.installed));
+      const results: UpdateResult[] = [];
+      for (const product of products) {
+        const busy = store.list<Turn>('turn', { status: ['dispatching', 'running', 'cancelling'] })
+          .some((t) => { const s = store.get<Seat>('seat', t.seatId); return s?.mode === 'managed' && s.product === product; });
+        const result = busy ? { product, ok: false, output: 'A turn for this agent is running. Update it when the turn has ended.' }
+          : await updateProduct(product, dataDir).catch((e: unknown) => ({ product, ok: false, output: redactPublic(e instanceof Error ? e.message : 'The update failed') }));
+        results.push(result);
+        installationAuthority(store, a, 'adapter.updated', { product, ok: result.ok, ...(result.before ? { before: result.before } : {}), ...(result.after ? { after: result.after } : {}) });
+      }
+      // The versions and model lists the owner sees come from discovery, so it runs again.
+      const discovery = await runDiscovery(dataDir);
+      // An update can sign an agent out. Its own sign-in then opens for the owner, who finishes it with the vendor.
+      for (const result of results) {
+        if (discovery.harnesses.find((h) => h.product === result.product)?.status !== 'needs_login') continue;
+        result.signIn = await openSignIn(result.product, dataDir).then(() => 'opened' as const, () => 'needed' as const);
+        if (result.signIn === 'opened') installationAuthority(store, a, 'adapter.sign_in_opened', { product: result.product });
+      }
+      return { results, discovery };
+    } finally { updating = false; }
+  });
+  core.register('adapter_sign_in', async (a, x) => {
+    humanOwner(a, 'open an agent\'s sign-in');
+    if (typeof x.product !== 'string' || !isProduct(x.product)) throw new ConveroomError('product', 'Unsupported product');
+    const command = await openSignIn(x.product, dataDir);
+    installationAuthority(store, a, 'adapter.sign_in_opened', { product: x.product });
+    return { product: x.product, opened: true, command };
   });
   core.register('adapter_autoconnect', async (a) => {
     humanOwner(a, 'connect agents');
