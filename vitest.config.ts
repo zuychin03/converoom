@@ -2,7 +2,8 @@ import { defineConfig } from 'vitest/config';
 export default defineConfig({
   test: {
     include: ['tests/**/*.test.ts'],
-    testTimeout: 20000,
+    // Git-heavy tests take up to 13 seconds alone on a developer machine and have taken 21 on a slow CI runner.
+    testTimeout: 60000,
     hookTimeout: 20000,
     // Polls wait on runtime ticks, which a loaded CI runner can delay past the 1 second default.
     expect: { poll: { timeout: 10000 } },

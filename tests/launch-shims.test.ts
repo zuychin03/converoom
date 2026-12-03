@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
-import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, realpath, rm, writeFile } from 'node:fs/promises';
 import { delimiter, join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { consoleScript, executable } from '../packages/adapters/src/process.js';
@@ -31,7 +31,8 @@ exit $LASTEXITCODE
 `;
 
 let dir: string;
-beforeEach(async () => { dir = await mkdtemp(join(tmpdir(), 'converoom-shims-')); vi.stubEnv('PATH', dir + delimiter + (process.env.PATH ?? '')); });
+// executable() answers with real paths, and a temp folder can be spelled with 8.3 short names, as on a CI runner (RUNNER~1).
+beforeEach(async () => { dir = await realpath(await mkdtemp(join(tmpdir(), 'converoom-shims-'))); vi.stubEnv('PATH', dir + delimiter + (process.env.PATH ?? '')); });
 afterEach(async () => { vi.unstubAllEnvs(); await rm(dir, { recursive: true, force: true }); });
 const file = async (path: string, text = '') => { await mkdir(join(path, '..'), { recursive: true }); await writeFile(path, text); return path; };
 
