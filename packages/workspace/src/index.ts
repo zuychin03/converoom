@@ -173,6 +173,9 @@ export interface CleanupEntry {
 const RELEASE_RETENTION_MS = 7 * 86400000;
 const ACTIVE_ATTEMPT = ['provisioning', 'ready', 'running', 'checkpointing', 'rolling_back', 'submitting', 'completed', 'draining'];
 const ACTIVE_CANDIDATE = ['prepared', 'verified', 'accepted', 'applying'];
+// The owner's own folder is measured without what Git ignores in it. Notes, caches and build output are not source, a real folder
+// holds far more of them than a snapshot may carry, and none of them makes the folder differ from its committed foundation.
+const ownFolder = async (path: string, generated: string[]) => [...generated, ...(await ignoredPaths(path))];
 const RESUMED = 'An earlier removal did not finish';
 const DEFAULT_EXPORT_AUTHOR = { name: 'Converoom', email: 'converoom@localhost' };
 // Names teams commonly protect are refused even before they exist; existing branches are refused separately.
@@ -581,7 +584,7 @@ export function mountWorkspace(
         head: headResult.output.trim(),
         foundation: '',
         foundationPath: '',
-        originalDigest: (await snapshot(path, ['node_modules', 'dist', '.next', 'build'])).digest,
+        originalDigest: (await snapshot(path, await ownFolder(path, ['node_modules', 'dist', '.next', 'build']))).digest,
       };
       const foundationRoot = await clone(r, 'foundation-' + r.id),
         content = await snapshot(foundationRoot);
@@ -1144,7 +1147,7 @@ export function mountWorkspace(
         path,
         status: 'prepared',
         createdAt: Date.now(),
-        targetDigest: (await snapshot(repo.path, p.generatedPaths)).digest,
+        targetDigest: (await snapshot(repo.path, await ownFolder(repo.path, p.generatedPaths))).digest,
         checkoutSettings: await checkoutSettings(repo.path),
       };
       s.put('candidate', id, c);
@@ -1191,7 +1194,16 @@ export function mountWorkspace(
         v.contentDigest !== content.digest
       )
         throw new E('evidence', 'Candidate content/evidence changed');
-      const original = await snapshot(repo.path, p.generatedPaths);
+      // What the folder keeps out of Git is listed once, before anything is written, and every later measurement of the folder uses that list.
+      const kept = await ownFolder(repo.path, p.generatedPaths), ignored = kept.slice(p.generatedPaths.length);
+      const fold = (path: string) => process.platform === 'win32' ? path.toLowerCase() : path;
+      const hidden = content.files.map((f) => f.path)
+        .filter((path) => ignored.some((g) => fold(path) === fold(g) || fold(path).startsWith(fold(g) + '/')));
+      // Leaving ignored files out must not let a candidate replace one of them unseen.
+      if (hidden.length)
+        throw new E('ignored_target', 'The candidate would write over files this folder keeps out of Git: ' + hidden.slice(0, 5).join(', ') +
+          '. Move or remove them, then apply again', 409);
+      const original = await snapshot(repo.path, kept);
       const foundation = await load(repo.foundationPath);
       const generated = (path: string) => p.generatedPaths.some((g) => path === g || path.startsWith(g + '/'));
       const clean = await run('git', ['--no-optional-locks', 'diff', '--quiet', '--no-ext-diff', 'HEAD', '--', '.',
@@ -1220,7 +1232,7 @@ export function mountWorkspace(
       }))
         throw new E('target_changed', 'Target is dirty or changed; original checkout preserved', 409);
       const checkout = await materializeCheckout(repo, c.id, content, c.checkoutSettings);
-      if ((await snapshot(repo.path, p.generatedPaths)).digest !== original.digest ||
+      if ((await snapshot(repo.path, kept)).digest !== original.digest ||
         (await run('git', ['rev-parse', 'HEAD'], repo.path)).output.trim() !== repo.head ||
         scopeDigest(await checkoutSettings(repo.path)) !== scopeDigest(c.checkoutSettings))
         throw new E('target_changed', 'Target changed during checkout preparation', 409);
@@ -1230,12 +1242,12 @@ export function mountWorkspace(
         rollbackPath: await save('rollback-' + c.id, original),
       });
       try {
-        await writeSnapshot(repo.path, checkout, p.generatedPaths);
-        if ((await snapshot(repo.path, p.generatedPaths)).digest !== checkout.digest)
+        await writeSnapshot(repo.path, checkout, kept);
+        if ((await snapshot(repo.path, kept)).digest !== checkout.digest)
           throw new E('apply_mismatch', 'Applied content mismatch');
       } catch (e) {
         try {
-          await writeSnapshot(repo.path, original, p.generatedPaths);
+          await writeSnapshot(repo.path, original, kept);
           s.put('candidate', c.id, {
             ...c,
             status: 'accepted',

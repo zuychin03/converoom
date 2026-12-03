@@ -1,5 +1,5 @@
 import { beforeEach, afterEach, it, expect, vi } from 'vitest';
-import { mkdtemp, mkdir, writeFile, readFile, rm, realpath } from 'node:fs/promises';
+import { mkdtemp, mkdir, writeFile, readFile, rm, realpath, stat, truncate } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join, dirname } from 'node:path';
 import { createRuntime } from '../apps/daemon/src/runtime.js';
@@ -170,6 +170,39 @@ it('includes approved source additions even when Git ignores their filename', as
   await call('candidate_apply', { roomId: room.id, candidateId: candidate.id });
   expect(await readFile(join(donor, 'README-extra.md'), 'utf8')).toBe('Approved ignored addition\n');
 });
+
+// A working folder holds notes, caches and build output that Git ignores, often far more than a snapshot may carry.
+async function ignoredContent() {
+  await writeFile(join(donor, '.gitignore'), 'cache/\nNOTES.md\nREADME-extra.md\n');
+  await run('git', ['add', '--', '.gitignore'], donor);
+  await run('git', ['-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.invalid', 'commit', '-m', 'Ignore fixture'], donor);
+  await mkdir(join(donor, 'cache'));
+  // One MiB over the 50 MiB a snapshot may carry. Only its size would ever be read.
+  await writeFile(join(donor, 'cache', 'bundle.bin'), '');
+  await truncate(join(donor, 'cache', 'bundle.bin'), 51 * 1024 * 1024);
+  await writeFile(join(donor, 'NOTES.md'), 'Owner notes\n');
+}
+
+it('registers and applies to a folder that holds large Git-ignored content, and leaves that content as it was', async () => {
+  await ignoredContent();
+  const candidate = await prepare();
+  await call('candidate_apply', { roomId: room.id, candidateId: candidate.id });
+  expect(await readFile(join(donor, 'README.md'), 'utf8')).toBe('Changed\n');
+  expect(await readFile(join(donor, 'NOTES.md'), 'utf8')).toBe('Owner notes\n');
+  expect((await stat(join(donor, 'cache', 'bundle.bin'))).size).toBe(51 * 1024 * 1024);
+  expect(runtime.core.store.get<ToolArgs>('candidate', String(candidate.id))?.status).toBe('applied');
+}, 60000);
+
+it('refuses a candidate that would write over a file the folder keeps out of Git', async () => {
+  await ignoredContent();
+  await writeFile(join(donor, 'README-extra.md'), 'Owner draft\n');
+  const candidate = await prepare('README-extra.md');
+  await expect(call('candidate_apply', { roomId: room.id, candidateId: candidate.id }))
+    .rejects.toMatchObject({ code: 'ignored_target', message: expect.stringMatching(/README-extra\.md/) });
+  expect(await readFile(join(donor, 'README-extra.md'), 'utf8')).toBe('Owner draft\n');
+  expect(await readFile(join(donor, 'README.md'), 'utf8')).toBe('Foundation\n');
+  expect(runtime.core.store.get<ToolArgs>('candidate', String(candidate.id))?.status).toBe('accepted');
+}, 60000);
 
 it('refuses unsupported attributes from a linked donor without touching owner files', async () => {
   const linked = join(root, 'linked');

@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+A working folder with large ignored content can now be registered and applied to. Before, Register repository counted every file in the folder except four build folder names, so a folder with a few hundred megabytes of caches or artefacts was refused with "Source exceeds 50 MiB", and Apply treated any ignored note as a changed folder. Converoom now leaves out what Git ignores in your folder when it measures it, at registration, when a candidate is prepared and when it is applied. Apply leaves those files as they are, and refuses a candidate that would write over one of them. A candidate prepared before this change in a folder with ignored files has to be prepared again.
+
 A room can now have a project folder. A discussion turn runs in its seat's own empty folder, so agents could not look at your code without asking for each file. Set a folder under Room controls and the room's agents may read and search its files without asking, and each discussion turn is told where it is. Changing anything in that folder still asks you first.
 
 A Codex seat's room message no longer starts with its working notes, such as "I'll read the file first". Converoom now posts only what Codex marks as its answer.

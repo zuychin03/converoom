@@ -3,11 +3,11 @@
   "assets": [
     {
       "path": "dist/cli.js",
-      "sha256": "d0083a9c1b43622453f41e29a868a9b030cebfd3c195423eaef29479aa337b7b"
+      "sha256": "ccb1565e435a1ebf22a9a182e7c9d7317bb87c1642f7a90c6db26d772d930a76"
     },
     {
       "path": "dist/cli.js.map",
-      "sha256": "96f8b75d810fb2dfb8e0838b5df4e5b1852b6ae2f92b9ac48580fb5932d2f0aa"
+      "sha256": "fc4753550b52ff5e3b438a2f7896d9dfeb27c817c2413299e764a5dcf3e10f88"
     },
     {
       "path": "dist/cursor-hook.js",
@@ -91,7 +91,7 @@
     },
     {
       "path": "README.md",
-      "sha256": "72e6510e2e001348b2d478e83078e0afdc5f4871220db329bcce1dbed0407ab5"
+      "sha256": "e4adf3b9ba14517fc8de28ba2e151e2cc9d11e369cff37e4e9222517127c896d"
     },
     {
       "path": "docs/WINDOWS_SHARED_PILOT.md",
