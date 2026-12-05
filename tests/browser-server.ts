@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import { mkdtemp, mkdir, writeFile, rm, readFile } from 'node:fs/promises';
+import { mkdtemp, mkdir, writeFile, rm, readFile, realpath } from 'node:fs/promises';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { createServer as createHttpServer, request as proxyRequest } from 'node:http';
@@ -10,7 +10,8 @@ import { createSharedServer } from '../apps/daemon/src/shared-server.js';
 import { ENDED_ROOMS, type Actor, type Conductor, type Room, type Seat, type ToolArgs, type Turn } from '../packages/shared/src/contracts.js';
 import { run } from '../packages/adapters/src/process.js';
 import type { Attempt } from '../packages/workspace/src/index.js';
-const dir = await mkdtemp(join(tmpdir(), 'converoom-browser-'));
+// The real path: a CI runner spells its temp folder with an 8.3 short name, and Converoom stores a project folder by its real path.
+const dir = await realpath(await mkdtemp(join(tmpdir(), 'converoom-browser-')));
 // A UI built elsewhere can be served, so the flows can run without replacing the build a running Converoom serves.
 const uiDir = process.env.CONVEROOM_E2E_UI_DIR ?? join(process.cwd(), 'dist', 'ui');
 // A Git project and a plain folder for the new-room form. The folder chooser and the file manager are stood in for, so a
