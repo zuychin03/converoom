@@ -412,7 +412,8 @@ it('fences an acknowledged remote claim if the local connection ends while await
   disconnectDuringClaim = true;
   const turn = participant.core.store.get<Turn>('turn', String(accepted.localTurnId))!;
   await call(participant, 'permission_grant', { requestId: turn.permissionRequestId }, localB);
-  await expect.poll(() => participant.core.store.get<Turn>('turn', turn.id)?.status).not.toBe('queued');
+  // The turn has ended before the outcome is read: on a slow disk it leaves the queue well before its admission begins.
+  await expect.poll(() => ['queued', 'dispatching', 'running', 'cancelling'].includes(participant.core.store.get<Turn>('turn', turn.id)?.status ?? 'queued')).toBe(false);
   await expect.poll(() => participant.core.store.get<{ status: string }>('seat', connection.localSeatId!)?.status).toBe('idle');
   expect(started).toBe(0);
   expect(participant.core.store.get<RemoteProposal>('remote_proposal', pending.id)?.status).toBe('uncertain');

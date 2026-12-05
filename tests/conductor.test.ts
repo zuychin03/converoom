@@ -8,7 +8,7 @@ import { ConveroomError, type Actor, type Conductor, type Event, type Plan, type
 const owner: Actor = { kind: 'human', principalId: 'owner', ownerId: 'owner' };
 let dir: string, runtime: Runtime, room: Room, lead: Seat, second: Seat, third: Seat;
 // What each stand-in agent was asked, how many ran at once, and what the lead does when asked for a plan.
-let prompts: { product: string; text: string }[], running: number, most: number;
+let prompts: { product: string; text: string }[], running: number, most: number, together: number;
 let failing: Set<string>, plan: ((seats: { lead: Seat; second: Seat; third: Seat }) => ToolArgs) | undefined, submitted: unknown[];
 const call = <T = ToolArgs>(name: string, args: ToolArgs = {}, actor = owner) =>
   runtime.core.dispatch(actor, name, { ...args, clientKey: crypto.randomUUID() }) as Promise<T>;
@@ -32,6 +32,9 @@ async function start() {
         prompts.push({ product, text });
         most = Math.max(most, ++running);
         try {
+          // A test that counts the turns at work together holds each one until the others have started, so the count does not
+          // depend on how fast the machine starts them. It gives up after 10 seconds, which a real limit on turns would reach.
+          for (const until = Date.now() + 10000; most < together && Date.now() < until;) await new Promise((resolve) => setTimeout(resolve, 5));
           await new Promise((resolve) => setTimeout(resolve, 40));
           if (failing.has(product)) throw new ConveroomError('vendor_turn_failed', 'Usage limit reached');
           if (taskOf(text).includes('plan_submit') && plan) {
@@ -53,7 +56,7 @@ async function open(args: ToolArgs = {}) {
   lead = seats.find((s) => s.product === 'codex')!; second = seats.find((s) => s.product === 'cursor')!; third = seats.find((s) => s.product === 'claude')!;
 }
 beforeEach(async () => {
-  prompts = []; running = 0; most = 0; failing = new Set(); plan = answerPlan; submitted = [];
+  prompts = []; running = 0; most = 0; together = 0; failing = new Set(); plan = answerPlan; submitted = [];
   dir = await mkdtemp(join(tmpdir(), 'converoom-conductor-'));
   await start();
 });
@@ -64,6 +67,7 @@ afterEach(async () => {
 const waiting = () => expect.poll(() => conductor().stage, { timeout: 15000 }).toBe('approval');
 
 it('opens a room from a goal, runs two discussion rounds at once and stops at the lead\'s plan for the owner', async () => {
+  together = 3;
   await open();
   expect(room).toMatchObject({ flow: 2, title: 'Decide which cache to use', lifecycle: 'active', hostSeatId: lead.id,
     policy: { maxActiveTurns: 3, maxReworks: 2 } });

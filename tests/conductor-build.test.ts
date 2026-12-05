@@ -94,9 +94,10 @@ const finished = () => expect.poll(() => {
 const result = () => store().list<RoomResult>('result', { roomId: room.id }).sort((a, b) => a.createdAt - b.createdAt).at(-1)!;
 
 it('builds an approved plan\'s parts at once, checks and reviews each, and delivers one new branch with no further step from the owner', async () => {
-  // Each builder takes long enough for the other part's clone to be made, as a real agent does.
+  // Each builder stays at work until the other has started, as two real agents overlap, however long a clone takes on this machine.
+  // It gives up after 30 seconds, which parts built one after the other would reach.
   work = async (cwd, task) => {
-    await new Promise((resolve) => setTimeout(resolve, 4000));
+    for (const until = Date.now() + 30000; most < 2 && Date.now() < until;) await new Promise((resolve) => setTimeout(resolve, 20));
     await writeFile(join(cwd, task.includes('"Alpha"') ? 'a.txt' : 'b.txt'), 'changed\n');
   };
   await open();

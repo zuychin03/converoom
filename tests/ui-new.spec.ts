@@ -13,21 +13,28 @@ const watch = (page: Page) => {
   page.on('console', (m) => { if (m.type() === 'error' && m.text().includes('Content Security Policy')) errors.push(m.text()); });
   return errors;
 };
-// The server takes ten pairings a minute, so these flows pair once per worker and open each page with that session.
-const flow = test.extend<object, { pairedState: Awaited<ReturnType<BrowserContext['storageState']>> }>({
-  pairedState: [async ({ browser }, use) => {
-    const context = await browser.newContext({ baseURL: 'http://127.0.0.1:43317' });
-    const page = await context.newPage();
-    const code = ((await (await fetch(CONTROL + '/pair', { method: 'POST' })).json()) as { code: string }).code;
-    await page.goto('/');
-    await page.getByLabel('Pairing code').fill(code);
-    await page.getByRole('button', { name: 'Connect to Converoom' }).click();
-    await page.getByRole('complementary', { name: 'Rooms' }).waitFor({ state: 'attached' });
-    const state = await context.storageState();
-    await context.close();
-    await use(state);
+// The server takes ten pairings a minute, so these flows pair per worker, not per test. It also allows one browser session 240
+// requests of a path a minute, and a worker's flows through one session reach that for /api/state on a fast CI runner (measured:
+// 138 in the busiest minute of a 9 minute run, so about 260 in a 4 minute one). Each worker pairs three sessions and the flows take turns.
+const SESSIONS = 3;
+let turn = 0;
+const flow = test.extend<object, { pairedStates: Array<Awaited<ReturnType<BrowserContext['storageState']>>> }>({
+  pairedStates: [async ({ browser }, use) => {
+    const states: Array<Awaited<ReturnType<BrowserContext['storageState']>>> = [];
+    for (let i = 0; i < SESSIONS; i++) {
+      const context = await browser.newContext({ baseURL: 'http://127.0.0.1:43317' });
+      const page = await context.newPage();
+      const code = ((await (await fetch(CONTROL + '/pair', { method: 'POST' })).json()) as { code: string }).code;
+      await page.goto('/');
+      await page.getByLabel('Pairing code').fill(code);
+      await page.getByRole('button', { name: 'Connect to Converoom' }).click();
+      await page.getByRole('complementary', { name: 'Rooms' }).waitFor({ state: 'attached' });
+      states.push(await context.storageState());
+      await context.close();
+    }
+    await use(states);
   }, { scope: 'worker' }],
-  storageState: async ({ pairedState }, use) => { await use(pairedState); },
+  storageState: async ({ pairedStates }, use) => { await use(pairedStates[turn++ % SESSIONS]); },
 });
 flow.beforeEach(async ({ request }) => {
   expect((await request.post(CONTROL + '/fresh')).ok()).toBe(true);
