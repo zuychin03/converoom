@@ -1,0 +1,358 @@
+import { randomUUID } from 'node:crypto';
+import {
+  ConveroomError,
+  ENDED_ROOMS,
+  requiredString,
+  type Actor,
+  type Conductor,
+  type Core,
+  type PartState,
+  type Plan,
+  type PlanPart,
+  type Review,
+  type Room,
+  type Seat,
+  type ToolArgs,
+  type Turn,
+} from '../../../packages/shared/src/contracts.js';
+import { authority } from '../../../packages/core/src/audit.js';
+import { planOrder as order, planTaskId as taskId } from '../../../packages/core/src/conductor.js';
+import { ignoredPaths } from '../../../packages/workspace/src/checkpoints.js';
+import { RESERVING_ATTEMPTS, type Attempt } from '../../../packages/workspace/src/index.js';
+
+// V2: the build half of the conductor. Once the owner has approved a build plan, this turns its parts into tasks and drives each
+// through the existing coding commands: claim, coding turn, submit, checks, review, rework, then one candidate and one branch.
+// It sends those commands as the room owner, whose approval of the plan covers them, and never shows them to the owner.
+const ENDED = ['completed', 'failed', 'cancelled', 'uncertain'];
+const SETTLED = ['accepted', 'unresolved', 'waiting'];
+const RUNTIME = { principalId: 'runtime' };
+// A profile needs one command; this one stands in when the plan has no checks, and the result then says "not tested".
+const NO_CHECK = { executable: process.execPath, args: ['-e', 'process.exit(0)'], timeoutMs: 5000 };
+// A clone starts without these, and an agent that installs or builds in it creates them; they are never part of a submission.
+const GENERATED = ['node_modules', 'dist', 'build', 'out', '.next', 'coverage', 'target', '.venv', '__pycache__'];
+const tail = (text: unknown, n = 1500) => String(text ?? '').trim().slice(-n);
+// How often a paused or finished room's clones are looked at, how close to its end a lease is renewed, and for how long.
+const HOLD_EVERY_MS = 5000, HOLD_BELOW_MS = 600000, HOLD_FOR_MS = 1800000;
+
+export function mountBuild(core: Core, workspace: { stopped(attemptId: string): boolean }) {
+  const { store } = core, kit = core.conductor;
+  // Rooms with a step under way, closed rooms with no clone left to release, releases that were refused, and when each paused or finished room was last looked at.
+  const working = new Set<string>(), swept = new Set<string>(), refused = new Set<string>(), held = new Map<string, number>();
+  const get = <T>(kind: string, id?: string) => (id ? store.get<T>(kind, id) : undefined);
+  const save = (roomId: string, change: (con: Conductor) => Conductor) => store.transaction(() => {
+    const con = store.get<Conductor>('conductor', roomId)!;
+    store.put('conductor', roomId, change(con));
+  });
+  const setPart = (r: Room, part: PlanPart, next: Partial<PartState>) => {
+    save(r.id, (con) => ({ ...con, parts: { ...con.parts, [part.id]: { ...con.parts[part.id]!, ...next } } }));
+    if (next.status) authority(store, RUNTIME, store.get<Room>('room', r.id)!, 'part.status', { partId: part.id, title: part.title, status: next.status,
+      ...(next.note ? { note: next.note } : {}) });
+  };
+
+  async function step(roomId: string): Promise<void> {
+    const r = store.get<Room>('room', roomId), con = get<Conductor>('conductor', roomId), plan = get<Plan>('plan', con?.planId);
+    if (!r || r.flow !== 2 || r.lifecycle !== 'active' || !con || con.blocked || con.stage !== 'work' || !plan || plan.kind !== 'build' || !r.repoId) return;
+    const owner: Actor = { kind: 'human', principalId: con.by, ownerId: r.ownerId };
+    // The owner can pause or close the room while a clone or a check run is under way. No command starts in a room that is not running,
+    // and nothing is recorded after one in a room closed meanwhile. A command that ended while the room was paused is recorded, so the
+    // step is whole up to there; drive() takes the refusal for a cut step, and the next step picks the part up where its record stands.
+    const running = (starting: boolean) => {
+      const lifecycle = store.get<Room>('room', r.id)!.lifecycle;
+      if (ENDED_ROOMS.includes(lifecycle) || (starting && lifecycle !== 'active')) throw new ConveroomError('inactive', 'The room is not running', 409);
+    };
+    const call = async <T = ToolArgs>(name: string, args: ToolArgs) => {
+      running(true);
+      const out = await core.dispatch(owner, name, { roomId: r.id, ...args, clientKey: 'conductor:' + randomUUID() }) as T;
+      running(false);
+      return out;
+    };
+    const seatOf = (part: PlanPart, state: PartState) => get<Seat>('seat', state.seatId ?? part.ownerSeatId);
+    const others = plan.parts.length > 1 ? ' The other parts of the plan are built by other agents at the same time; leave their files alone.' : '';
+    const code = (part: PlanPart, state: PartState, attemptId: string, lead: string) => kit.ask(store.get<Conductor>('conductor', r.id)!, r, seatOf(part, state),
+      `${lead} Part "${part.title}" of the approved plan: ${part.detail}\nYou work in your own copy of the project, in this folder. ` +
+      `Change only these paths: ${part.paths.join(', ')}.${others} When the part is done, answer with a short account of what you changed and how you checked it.`,
+      {}, { attemptId });
+    // P5: a reviewer of another owner is never sent the change. It judges the builder's account against the plan, and when it is left
+    // out, one of the room owner's own agents that neither built the part nor reviews it stands in, once.
+    const visiting = (s?: Seat) => !!s && s.ownerId !== r.ownerId;
+    const reviewerOf = (part: PlanPart, state: PartState) => get<Seat>('seat', state.reviewSeatId ?? part.reviewerSeatId);
+    const reviewing = (part: PlanPart) => `the review of part "${part.title}"`;
+    const standIn = (part: PlanPart, state: PartState) => (state.reviewSeatId || !visiting(get<Seat>('seat', part.reviewerSeatId)) ? undefined
+      : store.list<Seat>('seat', { roomId: r.id }).find((s) => s.ownerId === r.ownerId && s.mode === 'managed' && s.status !== 'left' && s.role !== 'observer' && s.consent &&
+        ![part.ownerSeatId, part.reviewerSeatId, state.seatId].includes(s.id)));
+    const review = (part: PlanPart, state: PartState) => {
+      const reviewer = reviewerOf(part, state);
+      return kit.ask(store.get<Conductor>('conductor', r.id)!, r, reviewer,
+        `Review part "${part.title}" of the approved plan, built by ${seatOf(part, state)?.name ?? 'another agent'}. What it had to do: ${part.detail}\n` +
+        (visiting(reviewer) ? 'The files stay on the room owner\'s computer, so you cannot read the change itself. Judge the builder\'s account of it in the recent messages ' +
+          `against the plan. Its checks passed. The submission is manifestId ${state.manifestId}. `
+          : `Read the change with the artefact_diff tool (roomId, manifestId ${state.manifestId}). Its checks passed. `) +
+        'Then give your verdict with the review_verdict tool: roomId, that manifestId, verdict "accept" or "reject", and reason. ' +
+        'Reject only for something that must change, and say exactly what. Answer with one line saying what you decided.', {}, {}, reviewing(part));
+    };
+    const verdictOn = (manifestId?: string) => store.list<Review>('review', { roomId: r.id }).filter((v) => v.manifestId === manifestId)
+      .sort((a, b) => b.createdAt - a.createdAt)[0];
+
+    if (!con.profileId) {
+      const repo = store.get<{ path: string }>('repo', r.repoId)!;
+      const ignored = await ignoredPaths(repo.path).catch(() => [] as string[]);
+      const profile = await call<{ id: string }>('profile_register', { name: ('Plan ' + plan.version + ' · ' + r.title).slice(0, 120),
+        scopePaths: [...new Set(plan.parts.flatMap((p) => p.paths))], generatedPaths: [...new Set([...GENERATED, ...ignored])].slice(0, 200),
+        commands: plan.checks.length ? plan.checks : [NO_CHECK] });
+      const carried = con.carried ?? [];
+      await call('task_plan', { repoId: r.repoId, tasks: plan.parts.map((p) => ({ id: taskId(plan, p.id), title: p.title, acceptance: p.detail, scopePaths: p.paths,
+        dependsOn: [...carried, ...p.dependsOn.map((d) => taskId(plan, d))], profileId: profile.id })) });
+      return save(r.id, (c) => ({ ...c, profileId: profile.id }));
+    }
+
+    for (const part of order(plan)) {
+      const state = con.parts[part.id]!, id = taskId(plan, part.id), reworks = Number(r.policy.maxReworks ?? 2);
+      // A copy that stayed locked because its agent's stop was not confirmed is settled once that stop is, by the engine's proof
+      // or the owner's word. It gets what a stop confirmed in time gives: the work of a part that waits is kept, so the part can
+      // be carried on, and where that cannot be done, or the part was left out, the copy is released. Neither keeps its paths.
+      if (state.status === 'waiting' || state.status === 'unresolved') {
+        const copy = get<Attempt>('attempt', state.attemptId), late = get<Turn>('turn', state.turnId)?.stopConfirmed;
+        if (!copy || !late || refused.has(copy.id) || !['quarantined', 'uncertain'].includes(copy.status) || !workspace.stopped(copy.id)) continue;
+        const kept = state.status === 'waiting' && await call('attempt_keep', { attemptId: copy.id, confirm: true,
+          reason: 'Its agent is confirmed stopped, so the work it had done is kept' }).then(() => true, (e: unknown) => {
+          if (e instanceof ConveroomError && e.code === 'inactive') throw e;
+          return false;
+        });
+        const released = !kept && await call('attempt_release', { attemptId: copy.id, confirm: true,
+          reason: state.status === 'waiting' ? 'Its agent is confirmed stopped, and its copy could not be opened again' : 'Its part was left out of the result' })
+          .then(() => true, (e: unknown) => {
+            if (e instanceof ConveroomError && e.code === 'inactive') throw e;
+            refused.add(copy.id);
+            return false;
+          });
+        if (state.status === 'waiting' && (kept || released)) setPart(r, part, { note: kept ? 'Its agent is confirmed stopped, and the work it had done is kept in its copy.'
+          : 'Its agent is confirmed stopped. Its copy could not be opened again, so it was released.' });
+        return;
+      }
+      const rework = async (reason: string) => {
+        if (state.reworks >= reworks)
+          return setPart(r, part, { status: 'unresolved', note: `Still not accepted after ${reworks} rework rounds. ${reason}`.slice(0, 600) });
+        const attempt = await call<Attempt>('task_claim', { taskId: id, seatId: seatOf(part, state)?.id });
+        const turnId = code(part, state, attempt.id, 'Rework your part; the review notes are below.');
+        setPart(r, part, turnId ? { status: 'working', attemptId: attempt.id, turnId, reworks: state.reworks + 1, unchanged: 0 }
+          : { status: 'waiting', note: 'Its builder could not take the rework turn.' });
+      };
+
+      if (state.status === 'pending') {
+        const deps = part.dependsOn.map((d) => con.parts[d]!.status);
+        if (deps.some((s) => s === 'unresolved' || s === 'waiting')) {
+          if (deps.some((s) => s === 'unresolved')) return setPart(r, part, { status: 'unresolved', note: 'A part it depends on was not finished.' });
+          continue;
+        }
+        if (!deps.every((s) => s === 'accepted')) continue;
+        // plan_submit refuses such a plan; nothing of the project is ever cloned for another owner's seat.
+        if (visiting(seatOf(part, state))) return setPart(r, part, { status: 'unresolved', note: 'Its builder belongs to another person, and building stays on this computer.' });
+        const attempt = await call<Attempt>('task_claim', { taskId: id, seatId: seatOf(part, state)?.id });
+        const turnId = code(part, state, attempt.id, 'Build your part.');
+        return setPart(r, part, turnId ? { status: 'working', attemptId: attempt.id, turnId }
+          : { status: 'waiting', attemptId: attempt.id, note: 'Its builder could not take the turn.' });
+      }
+
+      if (state.status === 'working') {
+        const turn = get<Turn & { failure?: string }>('turn', state.turnId), attempt = get<Attempt>('attempt', state.attemptId);
+        if (!turn || !attempt || !ENDED.includes(turn.status) || ['running', 'checkpointing'].includes(attempt.status)) continue;
+        if (turn.status === 'completed') {
+          if (attempt.status !== 'completed') return setPart(r, part, { status: 'waiting', note: 'Its clone could not be read after the turn.' });
+          // A clone that still matches its base has nothing to submit. One seeded from a handover's checkpoint does not match it.
+          if ((attempt.treeDigest ?? attempt.effectiveBase) === attempt.effectiveBase) {
+            if ((state.unchanged ?? 0) >= 1) return setPart(r, part, { status: 'waiting', note: 'Its builder changed no files in two turns.' });
+            const turnId = code(part, state, attempt.id, 'Your last turn changed no files.');
+            return setPart(r, part, turnId ? { turnId, unchanged: 1 } : { status: 'waiting', note: 'Its builder could not take another turn.' });
+          }
+          try {
+            const manifest = await call<{ id: string }>('task_submit', { attemptId: attempt.id });
+            return setPart(r, part, { status: 'submitted', manifestId: manifest.id });
+          } catch (e) {
+            if (!(e instanceof ConveroomError) || e.code !== 'scope_violation') throw e;
+            // The builder touched files outside its part: it puts that right in the same clone, as one rework round.
+            if (state.reworks >= reworks) return setPart(r, part, { status: 'unresolved', note: 'Its builder kept changing files outside the part\'s paths.' });
+            const turnId = code(part, state, attempt.id, 'Your changes reach outside this part\'s paths, so they cannot be submitted. Undo every change outside them.');
+            return setPart(r, part, turnId ? { turnId, reworks: state.reworks + 1, unchanged: 0 }
+              : { status: 'waiting', note: 'Its builder could not take another turn.' });
+          }
+        }
+        if (turn.status === 'cancelled' && turn.paused) {
+          // The room's pause stopped the builder. It carries on in the same clone, which holds what it had done. A clone that was locked
+          // because the pause came as its agent was starting holds nothing yet, so it is released and the part starts in a fresh one.
+          const start = state.reworks ? 'Rework your part; the review notes are below.' : 'Build your part.';
+          if (['ready', 'completed'].includes(attempt.status) && attempt.leaseExpiresAt > Date.now()) {
+            const turnId = code(part, state, attempt.id, attempt.status === 'ready' ? start
+              : 'The room was paused while you worked on this part. What you had done is still in this folder; carry on from it.');
+            return setPart(r, part, turnId ? { turnId } : { status: 'waiting', note: 'Its builder could not take another turn.' });
+          }
+          try {
+            if (!['released', 'superseded'].includes(attempt.status))
+              await call('attempt_release', { attemptId: attempt.id, confirm: true, reason: 'Its clone was locked when the room was paused, so the part starts in a fresh one' });
+          } catch (e) {
+            if (!(e instanceof ConveroomError) || e.code !== 'release_refused') throw e;
+            return setPart(r, part, { status: 'waiting', note: 'Its clone was locked when the room was paused, and its agent is not confirmed stopped.' });
+          }
+          const next = await call<Attempt>('task_claim', { taskId: id, seatId: seatOf(part, state)?.id });
+          const turnId = code(part, state, next.id, start);
+          return setPart(r, part, turnId ? { attemptId: next.id, turnId, unchanged: 0 }
+            : { status: 'waiting', attemptId: next.id, note: 'Its builder could not take the turn.' });
+        }
+        if (turn.status === 'cancelled') return setPart(r, part, { status: 'waiting', note: 'Its turn was cancelled.' });
+        const open = attempt.status === 'completed' && attempt.leaseExpiresAt > Date.now();
+        if (turn.failure === 'turn_timeout' && open && !state.continued) {
+          const turnId = code(part, state, attempt.id, 'Your last turn was stopped at the turn limit. The work you had done is still in this folder; carry on from it.');
+          if (turnId) return setPart(r, part, { turnId, continued: true });
+        }
+        const spare = store.list<Seat>('seat', { roomId: r.id }).find((s) => s.mode === 'managed' && s.status !== 'left' && s.role !== 'observer' && s.consent &&
+          s.id !== part.reviewerSeatId && s.id !== part.ownerSeatId && s.id !== state.seatId);
+        if (['quota_exhausted', 'authentication'].includes(String(turn.failure)) && !state.handedOver && spare && ['completed', 'quarantined'].includes(attempt.status)) {
+          const next = await call<Attempt>('attempt_takeover', { attemptId: attempt.id, toSeatId: spare.id, checkpoint: attempt.checkpointSeq ?? 0,
+            reason: 'The builder could not go on: ' + tail(turn.error, 200) });
+          const turnId = code(part, { ...state, seatId: spare.id }, next.id, 'You are taking this part over from another agent.');
+          return setPart(r, part, turnId ? { turnId, attemptId: next.id, seatId: spare.id, handedOver: true, unchanged: 0 }
+            : { status: 'waiting', attemptId: next.id, seatId: spare.id, handedOver: true, note: 'The agent taking over could not start.' });
+        }
+        return setPart(r, part, { status: 'waiting', note: tail(turn.error, 300) || 'Its turn did not finish.' });
+      }
+
+      if (state.status === 'submitted') {
+        // A step cut after its checks ran or its verdict was recorded goes on from them, and runs neither again.
+        const given = verdictOn(state.manifestId);
+        if (given) return given.verdict === 'accept' ? setPart(r, part, { status: 'accepted', unreviewed: true }) : rework(given.reason);
+        type Checks = { manifestId?: string; status: string; checks?: { output?: string }[] };
+        const checks = store.list<Checks>('verification', { roomId: r.id }).filter((v) => v.manifestId === state.manifestId && ['passing', 'failed'].includes(v.status)).at(-1)
+          ?? await call<Checks>('verification_request', { manifestId: state.manifestId });
+        if (checks.status !== 'passing') {
+          const reason = 'The checks did not pass:\n' + tail(checks.checks?.at(-1)?.output);
+          await call('review_submit', { manifestId: state.manifestId, verdict: 'reject', reason });
+          return rework(reason);
+        }
+        const turnId = review(part, state);
+        if (turnId) return setPart(r, part, { status: 'reviewing', reviewTurnId: turnId });
+        const other = standIn(part, state), stood = other ? review(part, { ...state, reviewSeatId: other.id }) : undefined;
+        if (stood) return setPart(r, part, { status: 'reviewing', reviewTurnId: stood, reviewSeatId: other!.id });
+        await call('review_submit', { manifestId: state.manifestId, verdict: 'accept', reason: 'Accepted without a review: the reviewer could not take the turn. The checks passed.' });
+        return setPart(r, part, { status: 'accepted', unreviewed: true });
+      }
+
+      if (state.status === 'reviewing') {
+        const given = verdictOn(state.manifestId);
+        if (given) {
+          if (given.verdict === 'accept') return setPart(r, part, { status: 'accepted' });
+          return rework(given.reason);
+        }
+        // A turn that a reviewer of another owner did not start in time is withdrawn here.
+        kit.visit(r.id, state.reviewTurnId, reviewing(part));
+        const turn = get<Turn>('turn', state.reviewTurnId);
+        if (turn && !ENDED.includes(turn.status)) continue;
+        // A reviewer the room's pause stopped is asked again, and that is not counted against it.
+        if (turn?.status === 'cancelled' && turn.paused) {
+          const turnId = review(part, state);
+          if (turnId) return setPart(r, part, { reviewTurnId: turnId });
+        }
+        const reviewer = reviewerOf(part, state);
+        if (visiting(reviewer)) {
+          // It is not asked twice: each turn counts against what its owner allows.
+          if (turn?.status === 'completed') kit.skip(r.id, reviewer!.id, 'no_verdict', reviewing(part));
+          const other = standIn(part, state), turnId = other ? review(part, { ...state, reviewSeatId: other.id }) : undefined;
+          if (turnId) return setPart(r, part, { reviewTurnId: turnId, reviewSeatId: other!.id, reviewTries: 0 });
+        } else if ((state.reviewTries ?? 0) < 1) {
+          const turnId = kit.ask(store.get<Conductor>('conductor', r.id)!, r, reviewer,
+            `Your last turn ended without a verdict on part "${part.title}". Read the change with artefact_diff (manifestId ${state.manifestId}) and give your verdict ` +
+            'with review_verdict: roomId, that manifestId, verdict "accept" or "reject", and reason.');
+          if (turnId) return setPart(r, part, { reviewTurnId: turnId, reviewTries: 1 });
+        }
+        await call('review_submit', { manifestId: state.manifestId, verdict: 'accept', reason: 'Accepted without a review: the reviewer ' +
+          (visiting(reviewer) ? 'gave no verdict, and no other agent could review in its place' : 'gave no verdict in two turns') + '. The checks passed.' });
+        return setPart(r, part, { status: 'accepted', unreviewed: true });
+      }
+    }
+
+    const now = store.get<Conductor>('conductor', r.id)!;
+    if (!plan.parts.every((p) => SETTLED.includes(now.parts[p.id]!.status)) || plan.parts.some((p) => now.parts[p.id]!.status === 'waiting')) return;
+    const accepted = order(plan).filter((p) => now.parts[p.id]!.status === 'accepted').map((p) => taskId(plan, p.id));
+    const manifests = [...(now.carried ?? []), ...accepted].map((id) => store.get<{ manifestId?: string }>('task', r.id + ':' + id)?.manifestId).filter((m): m is string => !!m);
+    if (!accepted.length) return kit.summary(now, store.get<Room>('room', r.id)!);
+    if (!now.candidateId) {
+      const candidate = await call<{ id: string }>('integration_prepare', { repoId: r.repoId, manifestIds: manifests, profileId: now.profileId });
+      return save(r.id, (c) => ({ ...c, candidateId: candidate.id }));
+    }
+    const candidate = store.get<{ id: string; status: string; verificationId?: string }>('candidate', now.candidateId)!;
+    if (candidate.status === 'failed') {
+      const output = store.get<{ checks?: { output?: string }[] }>('verification', String(candidate.verificationId))?.checks?.at(-1)?.output;
+      return kit.block(now, r, 'The parts passed their checks alone but not together, so no branch was made. ' + tail(output, 400));
+    }
+    if (candidate.status === 'verified') return void await call('candidate_review', { candidateId: candidate.id, reason: 'Every part was accepted and the combined checks passed.' });
+    if (candidate.status === 'accepted' && !now.branch) {
+      const slug = r.title.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 32) || 'result';
+      const branch = 'converoom/' + r.id.slice(0, 4) + '-' + slug + (plan.version > 1 ? '-v' + plan.version : '');
+      const exported = await call<{ branch: string; commit: string }>('candidate_export_branch', { candidateId: candidate.id, branch, message: r.title });
+      save(r.id, (c) => ({ ...c, branch: exported.branch ?? branch, commit: exported.commit }));
+      return kit.summary(store.get<Conductor>('conductor', r.id)!, store.get<Room>('room', r.id)!);
+    }
+  }
+
+  // A paused room's clones stay open: the time it stands still does not count against a lease that was current when it was paused.
+  // Without this a room resumed after half an hour could neither continue nor submit the work its builders had done.
+  const keepOpen = (r: Room) => {
+    const now = Date.now();
+    if (now - (held.get(r.id) ?? 0) < HOLD_EVERY_MS) return;
+    held.set(r.id, now);
+    const pausedAt = store.lastEvent(r.id, 'room.lifecycle')?.at ?? now;
+    for (const at of store.list<Attempt>('attempt', { roomId: r.id, status: ['ready', 'completed'] }))
+      if (at.leaseExpiresAt > pausedAt && at.leaseExpiresAt < now + HOLD_BELOW_MS)
+        store.put('attempt', at.id, { ...at, leaseExpiresAt: now + HOLD_FOR_MS,
+          ...(at.status === 'ready' ? { approvalDeadline: now + HOLD_FOR_MS } : { submissionDeadline: now + HOLD_FOR_MS }) });
+  };
+
+  // A closed room's clones, and a finished room's, must not keep their paths from the next room on the same folder. Each one that still
+  // reserves them is released as the room's owner once its agent has stopped; the clone and what it holds stay on disk. A clone whose
+  // builder stopped cleanly reserves nothing and keeps its work, and a submitted one is part of the room's record, so both are left as they are.
+  // Only a closed room is done with for good: a finished one can be asked for changes and build again.
+  async function release(r: Room, closed: boolean): Promise<void> {
+    const con = get<Conductor>('conductor', r.id), reserving = store.list<Attempt>('attempt', { roomId: r.id, status: RESERVING_ATTEMPTS });
+    if (!con || !reserving.length) return void (closed && swept.add(r.id));
+    for (const at of reserving) {
+      // A clone still being made or handed in settles first. One whose agent is not confirmed stopped is the owner's to inspect.
+      if (!['ready', 'quarantined', 'uncertain'].includes(at.status) || refused.has(at.id) || !workspace.stopped(at.id)) continue;
+      await core.dispatch({ kind: 'human', principalId: con.by, ownerId: r.ownerId }, 'attempt_release', { roomId: r.id, attemptId: at.id, confirm: true,
+        reason: 'The room was closed', clientKey: 'conductor:' + randomUUID() }).catch(() => { refused.add(at.id); });
+    }
+  }
+
+  // One step at a time for each room, off the scheduler's tick: a clone or a check run can take minutes.
+  const drive = (roomId: string) => {
+    if (working.has(roomId) || swept.has(roomId)) return;
+    const r = store.get<Room>('room', roomId);
+    if (r?.flow !== 2 || r.remoteConnectionId) return;
+    if (r.lifecycle === 'pausing' || r.lifecycle === 'paused') return keepOpen(r);
+    const closed = ENDED_ROOMS.includes(r.lifecycle), finished = !closed && store.get<Conductor>('conductor', roomId)?.stage === 'done';
+    if (finished) {
+      if (Date.now() - (held.get(roomId) ?? 0) < HOLD_EVERY_MS) return;
+      held.set(roomId, Date.now());
+    }
+    working.add(roomId);
+    void (closed || finished ? release(r, closed) : step(roomId)).catch((e: unknown) => {
+      const con = store.get<Conductor>('conductor', roomId), now = store.get<Room>('room', roomId);
+      // A step cut short because the room was paused or closed is not a stop for the owner to clear: the next step repeats it.
+      const cut = !now || ENDED_ROOMS.includes(now.lifecycle) || (now.lifecycle !== 'active' && e instanceof ConveroomError && e.code === 'inactive');
+      if (!finished && con && now && !con.blocked && !cut) kit.block(con, now, e instanceof Error ? e.message : 'A build step failed.');
+    }).finally(() => working.delete(roomId));
+  };
+
+  // The reviewer the plan names gives its verdict here; any other seat is refused.
+  core.register('review_verdict', async (a, x) => {
+    const r = core.requireRoom(a, requiredString(x, 'roomId'));
+    if (a.kind !== 'agent') throw new ConveroomError('agent_required', 'The reviewing agent gives the verdict', 403);
+    const seat = core.requireSeat(a, r.id), con = get<Conductor>('conductor', r.id), plan = get<Plan>('plan', con?.planId);
+    const part = plan?.parts.find((p) => con!.parts[p.id]?.manifestId === x.manifestId && con!.parts[p.id]?.status === 'reviewing');
+    if (!con || !part || (con.parts[part.id]!.reviewSeatId ?? part.reviewerSeatId) !== seat.id)
+      throw new ConveroomError('reviewer', 'Only the reviewer the plan names can give a verdict on this submission', 403);
+    // A line comment is tied to a line of the change, which a reviewer of another owner is never sent.
+    if (seat.ownerId !== r.ownerId && x.annotations !== undefined)
+      throw new ConveroomError('annotation', 'Line comments need the change itself, which stays on the room owner\'s computer. Give the verdict with its reason only', 403);
+    return core.dispatch(a, 'review_submit', { roomId: r.id, manifestId: x.manifestId, verdict: x.verdict, reason: x.reason,
+      ...(x.annotations === undefined ? {} : { annotations: x.annotations }), clientKey: requiredString(x, 'clientKey', 256) });
+  });
+  return { drive };
+}

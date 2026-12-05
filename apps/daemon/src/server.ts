@@ -9,15 +9,15 @@ import {
   type Actor,
   type Product,
   type Room,
-  type RoomTemplate,
   type Runtime,
   type Seat,
   type Turn,
   type ToolArgs,
   ENDED_ROOMS,
 } from '../../../packages/shared/src/contracts.js';
-import { TOOL_DEFINITIONS, validateToolArgs } from '../../../packages/mcp/src/tools.js';
+import { TOOL_DEFINITIONS, removedTool, validateToolArgs } from '../../../packages/mcp/src/tools.js';
 import { redactTransport } from '../../../packages/store/src/index.js';
+import { earlierStore } from '../../../packages/store/src/open.js';
 import { MANAGED_TOOLS, type ManagedScope } from '../../../packages/mcp/src/managed.js';
 import { SHARED_READS, SHARED_WRITES } from '../../../packages/core/src/membership.js';
 import { READ_COMMANDS } from '../../../packages/core/src/index.js';
@@ -26,22 +26,21 @@ import { installationAuthority } from '../../../packages/core/src/audit.js';
 import type { SharedArtefact } from '../../../packages/shared/src/contracts.js';
 import { hash, humanIdentity, issueBridgeCredential, revokeBridgeCredential, secret } from './bridges.js';
 import { latestDiscovery } from '../../cli/src/discovery.js';
-import { BUILT_IN_TEMPLATES } from '../../../packages/core/src/templates.js';
+import { preferencesFor, teamsFor } from '../../../packages/core/src/preferences.js';
 import { createWakeHub, SESSION_ID } from './wakes.js';
 import { createOpenCodeServer } from './opencode.js';
 import { createCursorHolds, cursorConversation } from './cursor.js';
 import { OPENCODE_SESSION } from '../../../packages/core/src/attachments.js';
 export { humanIdentity, issueBridgeCredential, ownerIdentity, revokeBridgeCredential } from './bridges.js';
 
-export const VERSION = '0.3.2';
+export const VERSION = '0.5.0';
 const equal = (a: string, b: string) =>
   a.length === b.length && timingSafeEqual(Buffer.from(a), Buffer.from(b));
 // Each of these is refused before the command writes anything.
 const UNCOMMITTED = ['invalid_argument', 'unknown_command', 'unauthorised', 'invalid_csrf', 'human_session_required', 'budget_exhausted',
   'wake_stream_unavailable'];
 const outcome = (name: string, args: ToolArgs) => ({ committed: !READ_COMMANDS.has(name), retrySafe: READ_COMMANDS.has(name) ||
-  (typeof args.clientKey === 'string' && TOOL_DEFINITIONS.some((t) => t.name === name) &&
-    !['task_claim', 'task_submit', 'verification_request', 'integration_prepare'].includes(name)) });
+  (typeof args.clientKey === 'string' && TOOL_DEFINITIONS.some((t) => t.name === name) && name !== 'room_open') });
 export function redact(value: unknown): unknown {
   return redactTransport(value);
 }
@@ -77,13 +76,18 @@ const roomScoped = {
   threadSummaries: 'thread_summary',
   directives: 'directive',
   attachments: 'attachment',
+  plans: 'plan',
+  conductors: 'conductor',
+  results: 'result',
+  // P5: the seats of other owners that the conductor leaves out at present, each with the sentence the room was told.
+  seatSkips: 'seat_skip',
 };
 const ACTIVE_TURNS = ['dispatching', 'running', 'cancelling'];
 // The store reads at most 1,000 events per call.
 export const ROOM_EVENT_PAGE = 1000;
 // Turn, permission and interaction records are never pruned, so only the selected room's are sent; other rooms add the
 // approvals waiting and the turns in flight that the shell shows across rooms.
-export function snapshot(runtime: Runtime, roomId?: string): Record<string, unknown> {
+export function snapshot(runtime: Runtime, roomId?: string, ownerId?: string): Record<string, unknown> {
   const store = runtime.core.store, room = roomId ? store.get<Room>('room', roomId) : undefined;
   const now = Date.now(), elsewhere = (row: { roomId: string }) => row.roomId !== room?.id;
   const state: Record<string, unknown> = {};
@@ -93,6 +97,9 @@ export function snapshot(runtime: Runtime, roomId?: string): Record<string, unkn
   scoped.permissions!.push(...store.list<{ roomId: string; expiresAt: number }>('permission', { status: ['pending'] })
     .filter((p) => elsewhere(p) && p.expiresAt > now));
   scoped.turns!.push(...store.list<Turn>('turn', { status: ACTIVE_TURNS }).filter(elsewhere));
+  // The rooms list names the state of every conducted room, so each open room's conductor is sent, not only the selected one's.
+  const open = new Set(store.list<Room>('room').filter((r) => !ENDED_ROOMS.includes(r.lifecycle)).map((r) => r.id));
+  scoped.conductors!.push(...store.list<{ roomId: string }>('conductor').filter((c) => elsewhere(c) && open.has(c.roomId)));
   for (const [key, rows] of Object.entries(scoped)) state[key] = redact(rows);
   const lastEventAt = (r: Room) => store.events(r.id, r.seq - 1, 1)[0]?.at;
   state.rooms = redact(store.list<Room>('room').map((r) => r.id === room?.id
@@ -100,7 +107,14 @@ export function snapshot(runtime: Runtime, roomId?: string): Record<string, unkn
     : ENDED_ROOMS.includes(r.lifecycle) ? r : { ...r, lastEventAt: lastEventAt(r) }));
   state.events = room ? redact(store.events(room.id, Math.max(0, room.seq - ROOM_EVENT_PAGE), ROOM_EVENT_PAGE)) : [];
   state.discovery = latestDiscovery(runtime.dataDir);
-  state.templates = redact([...BUILT_IN_TEMPLATES, ...store.list<RoomTemplate>('template').sort((a, b) => (a.createdAt ?? 0) - (b.createdAt ?? 0))]);
+  // `shared` is where an invitation sends the other person: the shared listener's configured origin, or null while it is off.
+  // `earlier` is there while the store of a version before 0.5.0 sits in the data folder: its file name and the rooms left in it.
+  const earlier = earlierStore(store, runtime.dataDir);
+  state.about = { version: VERSION, dataDir: resolve(runtime.dataDir), shared: runtime.core.shared ? { origin: runtime.core.shared.origin } : null,
+    ...(earlier ? { earlier } : {}) };
+  // The caller's own defaults for new rooms and saved teams.
+  state.preferences = ownerId ? redact(preferencesFor(store, ownerId)) : [];
+  state.teams = ownerId ? redact(teamsFor(store, ownerId)) : [];
   state.sharedArtefacts = room ? store.list<SharedArtefact>('shared_artefact', { roomId: room.id }).map(artefactMetadata) : [];
   state.invitations = room ? store.list<Record<string, unknown>>('invitation', { roomId: room.id }).map((row) => {
     const { codeHash: _hash, ...metadata } = row; return metadata;
@@ -257,7 +271,7 @@ export async function createServer(
   app.get<{ Querystring: { room?: unknown } }>('/api/state', async (request) => {
     humanSession(request);
     const room = typeof request.query.room === 'string' ? request.query.room : undefined;
-    return { ...snapshot(runtime, room), interruptedCommands: redact(await runtime.core.dispatch(human, 'interrupted_command_list', {})) };
+    return { ...snapshot(runtime, room, human.ownerId), interruptedCommands: redact(await runtime.core.dispatch(human, 'interrupted_command_list', {})) };
   });
   app.get<{ Params: { id: string }; Querystring: { before?: unknown } }>('/api/rooms/:id/events', async (request) => {
     humanSession(request);
@@ -268,60 +282,19 @@ export async function createServer(
     const end = Math.min(before - 1, room.seq), start = Math.max(0, end - ROOM_EVENT_PAGE);
     return { events: end > start ? redact(runtime.core.store.events(room.id, start, end - start)) : [] };
   });
+  // What a person may send beside the tools. Everything else the engine dispatches itself.
   const humanCommands = new Set([
-    'adapter_discover',
-    'adapter_update',
-    'adapter_sign_in',
-    'room_project_set',
-    'adapter_autoconnect',
-    'seat_add',
-    'seat_consent',
-    'seat_profile_set',
-    'template_save',
-    'template_delete',
-    'policy_update',
-    'permission_grant',
-    'permission_deny',
-    'tool_forget',
-    'host_transfer_confirm',
-    'room_archive',
-    'repo_register',
-    'repo_get',
-    'repo_list',
-    'profile_register',
-    'resource_profile_register',
-    'resource_profile_list',
-    'candidate_review',
-    'candidate_apply',
-    'candidate_export_branch',
-    'export_author_update',
-    'session_context_request_get',
-    'context_unpin',
-    'room_barge_in',
-    'turn_amend',
-    'directive_clear',
-    'push_bridge_enable',
-    'push_bridge_disable',
-    'attempt_takeover',
-    'attempt_keep',
-    'session_context_decide',
-    'session_context_codex_threads',
-    'session_context_import_codex',
-    'remote_context_decide',
-    'remote_context_share',
-    'workspace_cleanup',
-    'workspace_cleanup_preview',
-    'attempt_release',
-    'interrupted_command_list',
-    'interrupted_command_clear',
-    'turn_inspect',
-    'managed_stop',
-    'adapter_status',
-    'room_export',
-    'backup_request',
-    'remote_connection_prepare', 'remote_connection_finish', 'remote_connection_disconnect', 'remote_connection_enable',
-    'remote_refresh', 'remote_turn_accept', 'remote_turn_decline',
-    'membership_invite', 'membership_confirm', 'membership_revoke', 'invitation_revoke', 'owner_consent_update', 'shared_artefact_publish',
+    'adapter_discover', 'adapter_update', 'adapter_sign_in', 'adapter_autoconnect',
+    'room_open', 'room_pause', 'room_resume', 'room_close', 'room_barge_in', 'room_folder_open', 'room_export',
+    'plan_approve', 'plan_return', 'plan_wait', 'plan_hold', 'conductor_retry', 'result_request_changes',
+    'project_check', 'folder_pick', 'preferences_set', 'team_save', 'team_delete', 'policy_update', 'export_author_update',
+    'permission_grant', 'permission_deny', 'tool_forget', 'managed_stop', 'stop_confirm', 'attempt_release',
+    'session_context_request_get', 'session_context_decide', 'remote_context_decide',
+    'push_bridge_enable', 'push_bridge_disable', 'backup_request',
+    'workspace_cleanup', 'workspace_cleanup_preview', 'interrupted_command_list', 'interrupted_command_clear',
+    'remote_connection_prepare', 'remote_connection_disconnect', 'remote_connection_enable',
+    'remote_refresh', 'remote_turn_accept', 'remote_turn_decline', 'remote_consent_update',
+    'membership_invite', 'membership_confirm', 'membership_revoke', 'invitation_revoke', 'shared_artefact_publish',
   ]);
   const dispatch = async (request: FastifyRequest, actor: Actor) => {
     const body = request.body as { name?: unknown; args?: unknown };
@@ -340,31 +313,19 @@ export async function createServer(
     const tool = TOOL_DEFINITIONS.find((t) => t.name === body.name);
     if (tool) validateToolArgs(body.name, args, actor.kind === 'human');
     else if (actor.kind !== 'human' || !humanCommands.has(body.name))
-      throw new ConveroomError('unknown_command', 'Unsupported command');
+      throw new ConveroomError('unknown_command', removedTool(body.name) ?? 'Unsupported command');
     const result = await runtime.core.dispatch(actor, body.name, args);
     if (actor.kind === 'human' && body.name === 'remote_connection_prepare') {
       const prepared = result as ToolArgs;
       return { result: { ...redact(prepared) as ToolArgs, authorizationUrl: prepared.authorizationUrl }, committed: true, retrySafe: false };
-    }
-    if (body.name === 'room_create' && result && typeof result === 'object') {
-      const room = result as { id: string };
-      return {
-        ...outcome(body.name, args),
-        result: redact({
-          ...result,
-          appUrl: url + '/?room=' + encodeURIComponent(room.id),
-          roster: runtime.core.store
-            .list<{ roomId: string }>('seat')
-            .filter((s) => s.roomId === room.id),
-        }),
-      };
     }
     if ((body.name === 'room_join' || body.name === 'room_panel') && result && typeof result === 'object') {
       const value = result as ToolArgs, room = body.name === 'room_panel' ? value.room as ToolArgs | null : value;
       const id = room && (room.roomId ?? room.id);
       if (typeof id === 'string') {
         const appUrl = url + '/?room=' + encodeURIComponent(id);
-        return { result: redact({ ...value, appUrl, ...(body.name === 'room_panel' ? { approvalsUrl: appUrl + '&view=approvals' } : {}) }),
+        // The room's own page shows what waits for the owner, so the panel's approvals link is the room link.
+        return { result: redact({ ...value, appUrl, ...(body.name === 'room_panel' ? { approvalsUrl: appUrl } : {}) }),
           ...outcome(body.name, args) };
       }
     }
@@ -609,6 +570,8 @@ export async function createServer(
     sessions.clear();
   });
   url = await app.listen({ host: '127.0.0.1', port: options.port ?? 43123 });
+  // The runtime gives this address to a chat that opened a room, in its answer and in each notice.
+  runtime.url = url;
   installationAuthority(runtime.core.store, human, 'pairing.code_issued', { reason: 'startup', expiresAt: pairingExpiresAt });
   return {
     app,

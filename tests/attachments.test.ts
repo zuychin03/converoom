@@ -93,13 +93,11 @@ it('wakes for owner messages, and for peer requests under the room\'s peer-wake 
   expect(plan(start + 15000)).toMatchObject([{ kind: 'room', attempt: 1 }]);
   await call('room_inbox', { roomId: room.id }, agent);
 
+  // Another agent's mention wakes nothing: Converoom asks each agent for its turns itself.
   const codex = await call<Seat>('seat_add', { roomId: room.id, product: 'codex', mode: 'polling', name: 'Codex' });
   const peer: Actor = { kind: 'agent', principalId: codex.principalId, ownerId: codex.ownerId };
-  await call('policy_update', { roomId: room.id, policy: { peerWake: false } });
   await mention(room, seat, peer);
   expect(plan(start + 30000)).toEqual([]);
-  await call('policy_update', { roomId: room.id, policy: { peerWake: true } });
-  expect(plan(start + 31000)).toMatchObject([{ kind: 'room' }]);
 });
 
 it('re-sends an unanswered wake with backoff, falls back to polling with the reason, and resumes on the same session\'s next inbox read', async () => {

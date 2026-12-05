@@ -7,7 +7,7 @@ import { OAuthClientInformationFullSchema, type OAuthClientInformationFull, type
   type OAuthTokenRevocationRequest } from '@modelcontextprotocol/sdk/shared/auth.js';
 import { InvalidClientError, InvalidGrantError, InvalidRequestError, InvalidTokenError } from '@modelcontextprotocol/sdk/server/auth/errors.js';
 import { ConveroomError as E, ENDED_ROOMS, type Actor, type Core, type Room, type Seat } from '../../shared/src/contracts.js';
-import { activeMembership, currentSeat } from '../../core/src/membership.js';
+import { activeMembership, currentSeat, shareable } from '../../core/src/membership.js';
 import { authority } from '../../core/src/audit.js';
 
 const secret = () => randomBytes(32).toString('base64url');
@@ -75,7 +75,7 @@ export class SharedOAuth implements OAuthServerProvider {
   private check(binding: Binding) {
     const m = activeMembership(this.core.store, binding.roomId, binding.actor.ownerId, binding.memberPrincipalId ?? binding.actor.principalId);
     const r = this.core.store.get<Room>('room', binding.roomId);
-    if (!m || m.generation !== binding.generation || r?.workflow !== 'discussion' || ENDED_ROOMS.includes(r.lifecycle) ||
+    if (!m || m.generation !== binding.generation || !r || !shareable(r) || ENDED_ROOMS.includes(r.lifecycle) ||
       binding.audience !== this.resource || binding.expiresAt <= Date.now() || this.core.store.get('shared_oauth_revoked', binding.familyId))
       throw new InvalidTokenError('Credential expired, removed or outside this room');
     if (binding.actor.kind === 'agent') {

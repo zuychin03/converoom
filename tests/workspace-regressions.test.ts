@@ -2,14 +2,17 @@ import { beforeEach, afterEach, it, expect, vi } from 'vitest';
 import { mkdtemp, mkdir, writeFile, readFile, rm, realpath, stat, truncate } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join, dirname } from 'node:path';
+import { execFile as execFileCallback } from 'node:child_process';
+import { promisify } from 'node:util';
 import { createRuntime } from '../apps/daemon/src/runtime.js';
 import { run } from '../packages/adapters/src/process.js';
-import { scopeDigest } from '../packages/store/src/index.js';
 import type { Actor, Runtime, ToolArgs, Turn } from '../packages/shared/src/contracts.js';
 import * as content from '../packages/workspace/src/content.js';
 import { attemptEnvironment } from '../packages/workspace/src/index.js';
+import { asLocalCopy } from './local-copy.js';
 
 const owner: Actor = { kind: 'human', principalId: 'owner', ownerId: 'owner' };
+const execFile = promisify(execFileCallback);
 let root: string, donor: string, runtime: Runtime, room: ToolArgs, seat: ToolArgs;
 let promptSession: () => Promise<string>, closeSession: () => Promise<boolean>;
 let startupFailure: Error | undefined;
@@ -85,7 +88,6 @@ it('admits managed coding on a repository with mixed-case filenames', async () =
   const turn = await call('turn_request', {
     roomId: room.id, seatId: seat.id, attemptId: attempt.id, prompt: 'Inspect the assigned task',
   });
-  await call('permission_grant', { requestId: turn.permissionRequestId });
   await expect.poll(() => runtime.core.store.get<Turn>('turn', String(turn.id))?.status)
     .toBe('completed');
   await expect.poll(() => runtime.core.store.get<ToolArgs>('attempt', String(attempt.id))?.status).toBe('completed');
@@ -105,44 +107,11 @@ async function prepare(extraPath?: string) {
     reason: 'Reviewed combined checks' });
   return candidate;
 }
-
-async function crlfCheckout() {
-  await run('git', ['config', 'core.autocrlf', 'true'], donor);
-  await rm(join(donor, 'README.md'));
-  await rm(join(donor, 'package.json'));
-  await run('git', ['checkout', '--', 'README.md', 'package.json'], donor);
-  expect(await readFile(join(donor, 'README.md'), 'utf8')).toBe('Foundation\r\n');
-}
-
-it('applies a verified candidate to a clean CRLF checkout using its Git line-ending policy', async () => {
-  await crlfCheckout();
-  const candidate = await prepare();
-  await call('candidate_apply', { roomId: room.id, candidateId: candidate.id });
-  expect(await readFile(join(donor, 'README.md'), 'utf8')).toBe('Changed\r\n');
-  expect(await readFile(join(donor, 'package.json'), 'utf8')).toBe('{}\r\n');
-  expect(runtime.core.store.get<ToolArgs>('candidate', String(candidate.id))?.status).toBe('applied');
-});
-
-it('preserves dirty CRLF source instead of applying a candidate', async () => {
-  await crlfCheckout();
-  await writeFile(join(donor, 'README.md'), 'Owner edit\r\n');
-  const candidate = await prepare();
-  await expect(call('candidate_apply', { roomId: room.id, candidateId: candidate.id }))
-    .rejects.toThrow(/dirty|changed/i);
-  expect(await readFile(join(donor, 'README.md'), 'utf8')).toBe('Owner edit\r\n');
-});
-
-it.each(['--assume-unchanged', '--skip-worktree'])('preserves owner edits hidden by Git %s', async (flag) => {
-  await crlfCheckout();
-  await run('git', ['update-index', flag, '--', 'README.md'], donor);
-  await writeFile(join(donor, 'README.md'), 'Hidden owner edit\r\n');
-  const index = await readFile(join(donor, '.git', 'index'));
-  const candidate = await prepare();
-  await expect(call('candidate_apply', { roomId: room.id, candidateId: candidate.id }))
-    .rejects.toThrow(/dirty|changed/i);
-  expect(await readFile(join(donor, 'README.md'), 'utf8')).toBe('Hidden owner edit\r\n');
-  expect(await readFile(join(donor, '.git', 'index'))).toEqual(index);
-});
+// A result reaches the owner as a new branch. Nothing is written into his folder.
+const exported = (candidate: ToolArgs, branch: string) =>
+  call('candidate_export_branch', { roomId: room.id, candidateId: candidate.id, branch }) as Promise<{ commit: string }>;
+const blob = async (commit: string, path: string) =>
+  (await execFile('git', ['cat-file', 'blob', commit + ':' + path], { cwd: donor, encoding: 'buffer' })).stdout;
 
 it('honours committed text attributes and preserves binary bytes', async () => {
   const binary = Buffer.from([0, 10, 13, 10, 255]);
@@ -155,10 +124,14 @@ it('honours committed text attributes and preserves binary bytes', async () => {
   await run('git', ['checkout', '--', 'package.json'], donor);
   const candidate = await prepare();
   const index = await readFile(join(donor, '.git', 'index'));
-  await call('candidate_apply', { roomId: room.id, candidateId: candidate.id });
-  expect(await readFile(join(donor, 'README.md'), 'utf8')).toBe('Changed\n');
+  const { commit } = await exported(candidate, 'converoom/attributes');
+  // The branch holds what Git stores for each file, so a checkout of it gives back the bytes that were verified.
+  expect(await blob(commit, 'README.md')).toEqual(Buffer.from('Changed\n'));
+  expect(await blob(commit, 'package.json')).toEqual(Buffer.from('{}\n'));
+  expect(await blob(commit, 'binary.bin')).toEqual(binary);
+  // The owner's folder and index are as they were.
+  expect(await readFile(join(donor, 'README.md'), 'utf8')).toBe('Foundation\n');
   expect(await readFile(join(donor, 'package.json'), 'utf8')).toBe('{}\r\n');
-  expect(await readFile(join(donor, 'binary.bin'))).toEqual(binary);
   expect(await readFile(join(donor, '.git', 'index'))).toEqual(index);
 });
 
@@ -167,8 +140,8 @@ it('includes approved source additions even when Git ignores their filename', as
   await run('git', ['add', '--', '.gitignore'], donor);
   await run('git', ['-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.invalid', 'commit', '-m', 'Ignore fixture'], donor);
   const candidate = await prepare('README-extra.md');
-  await call('candidate_apply', { roomId: room.id, candidateId: candidate.id });
-  expect(await readFile(join(donor, 'README-extra.md'), 'utf8')).toBe('Approved ignored addition\n');
+  const { commit } = await exported(candidate, 'converoom/ignored-name');
+  expect(await blob(commit, 'README-extra.md')).toEqual(Buffer.from('Approved ignored addition\n'));
 });
 
 // A working folder holds notes, caches and build output that Git ignores, often far more than a snapshot may carry.
@@ -183,45 +156,27 @@ async function ignoredContent() {
   await writeFile(join(donor, 'NOTES.md'), 'Owner notes\n');
 }
 
-it('registers and applies to a folder that holds large Git-ignored content, and leaves that content as it was', async () => {
-  await ignoredContent();
-  const candidate = await prepare();
-  await call('candidate_apply', { roomId: room.id, candidateId: candidate.id });
-  expect(await readFile(join(donor, 'README.md'), 'utf8')).toBe('Changed\n');
-  expect(await readFile(join(donor, 'NOTES.md'), 'utf8')).toBe('Owner notes\n');
-  expect((await stat(join(donor, 'cache', 'bundle.bin'))).size).toBe(51 * 1024 * 1024);
-  expect(runtime.core.store.get<ToolArgs>('candidate', String(candidate.id))?.status).toBe('applied');
-}, 60000);
-
-it('refuses a candidate that would write over a file the folder keeps out of Git', async () => {
+it('registers a folder that holds large Git-ignored content, exports a result from it, and leaves that content as it was', async () => {
   await ignoredContent();
   await writeFile(join(donor, 'README-extra.md'), 'Owner draft\n');
   const candidate = await prepare('README-extra.md');
-  await expect(call('candidate_apply', { roomId: room.id, candidateId: candidate.id }))
-    .rejects.toMatchObject({ code: 'ignored_target', message: expect.stringMatching(/README-extra\.md/) });
-  expect(await readFile(join(donor, 'README-extra.md'), 'utf8')).toBe('Owner draft\n');
+  const { commit } = await exported(candidate, 'converoom/large-folder');
+  expect(await blob(commit, 'README.md')).toEqual(Buffer.from('Changed\n'));
+  expect(await blob(commit, 'README-extra.md')).toEqual(Buffer.from('Approved ignored addition\n'));
+  // Nothing in the folder is written, not even a file it keeps out of Git that the result also names.
   expect(await readFile(join(donor, 'README.md'), 'utf8')).toBe('Foundation\n');
-  expect(runtime.core.store.get<ToolArgs>('candidate', String(candidate.id))?.status).toBe('accepted');
+  expect(await readFile(join(donor, 'README-extra.md'), 'utf8')).toBe('Owner draft\n');
+  expect(await readFile(join(donor, 'NOTES.md'), 'utf8')).toBe('Owner notes\n');
+  expect((await stat(join(donor, 'cache', 'bundle.bin'))).size).toBe(51 * 1024 * 1024);
 }, 60000);
 
-it('refuses unsupported attributes from a linked donor without touching owner files', async () => {
-  const linked = join(root, 'linked');
-  await run('git', ['worktree', 'add', '--detach', linked, 'HEAD'], donor);
-  await writeFile(join(donor, '.git', 'info', 'attributes'), 'README.md text eol=lf\n');
-  donor = linked;
-  await expect(prepare()).rejects.toThrow(/Local Git attributes.*unsupported/);
-  expect(await readFile(join(donor, 'README.md'), 'utf8')).toBe('Foundation\n');
-});
-
-it('refuses unsupported donor-local filters', async () => {
-  await run('git', ['config', 'filter.fixture.clean', 'cat'], donor);
-  await expect(prepare()).rejects.toThrow(/Custom Git filters/);
-  expect(await readFile(join(donor, 'README.md'), 'utf8')).toBe('Foundation\n');
-});
 
 it('lets a polling host orchestrate a managed worker while preserving human execution approval', async () => {
   const host: Actor = { kind: 'agent', principalId: 'polling-host', ownerId: owner.ownerId };
-  room = await runtime.core.dispatch(host, 'room_create', { title: 'Host coding', objective: 'Assign work', workflow: 'coding' }) as ToolArgs;
+  room = await call('room_create', { title: 'Host coding', objective: 'Assign work', workflow: 'coding' });
+  // The owner seats the agent as host: no agent makes a room.
+  runtime.core.store.put('bridge', 'fixture-polling-host', { ...host, product: 'claude', createdAt: Date.now() });
+  await runtime.core.dispatch(host, 'room_join', { roomId: room.id, role: 'host' });
   seat = await call('seat_add', { roomId: room.id, name: 'Managed', product: 'codex', mode: 'managed' });
   await call('seat_consent', { roomId: room.id, seatId: seat.id, consent: true });
   const { attempt } = await claim(host);
@@ -229,6 +184,8 @@ it('lets a polling host orchestrate a managed worker while preserving human exec
   const memberActor: Actor = { kind: 'agent', principalId: String(member.principalId), ownerId: owner.ownerId };
   await expect(runtime.core.dispatch(memberActor, 'task_claim', { roomId: room.id, taskId: 'change', seatId: seat.id }))
     .rejects.toThrow(/host/i);
+  // The local copy of a shared room, where the owner is still asked before a turn of his own agent starts.
+  asLocalCopy(runtime.core.store, room);
   const turn = await runtime.core.dispatch(host, 'turn_request', { roomId: room.id, seatId: seat.id,
     attemptId: attempt.id, prompt: 'Inspect the host-assigned task' }) as ToolArgs;
   await expect(runtime.core.dispatch(host, 'permission_grant', { requestId: turn.permissionRequestId })).rejects.toThrow(/Human/);
@@ -262,14 +219,17 @@ it.each(['.env', '.env.production', 'config/.env', 'credentials.json', 'id_rsa']
     await expect(call('repo_register', { path: donor })).rejects.toThrow(/sensitive/i);
   });
 
-it('retains a ready attempt while the human takes more than a minute to approve', async () => {
+it('retains a ready attempt whose turn waits more than a minute to start', async () => {
   const { attempt } = await claim();
   const turn = await call('turn_request', { roomId: room.id, seatId: seat.id,
     attemptId: attempt.id, prompt: 'Inspect the assigned task' });
+  // A paused room holds the turn back.
+  await call('room_pause', { roomId: room.id });
   const now = Date.now.bind(Date);
   vi.spyOn(Date, 'now').mockImplementation(() => now() + 120000);
   await new Promise((resolve) => setTimeout(resolve, 50));
-  await call('permission_grant', { requestId: turn.permissionRequestId });
+  expect(runtime.core.store.get<Turn>('turn', String(turn.id))?.status).toBe('queued');
+  await call('room_resume', { roomId: room.id });
   await expect.poll(() => runtime.core.store.get<Turn>('turn', String(turn.id))?.status)
     .toBe('completed');
 });
@@ -278,7 +238,6 @@ it('allows exact submission more than a minute after confirmed worker completion
   const { attempt } = await claim();
   const turn = await call('turn_request', { roomId: room.id, seatId: seat.id,
     attemptId: attempt.id, prompt: 'Inspect the assigned task' });
-  await call('permission_grant', { requestId: turn.permissionRequestId });
   await expect.poll(() => runtime.core.store.get<Turn>('turn', String(turn.id))?.status)
     .toBe('completed');
   await expect.poll(() => runtime.core.store.get<ToolArgs>('attempt', String(attempt.id))?.status).toBe('completed');
@@ -319,29 +278,23 @@ it('releases a known-unsent expired reservation without deleting its work', asyn
   expect(replacement.id).not.toBe(attempt.id);
 });
 
-it('withdraws the pending approval of a queued turn when its attempt is released, keeps a granted one, and records why each turn was cancelled', async () => {
+it('cancels the queued turns of an attempt when it is released, and records why each was cancelled', async () => {
   const { attempt } = await claim();
   const ask = (prompt: string) => call('turn_request', { roomId: room.id, seatId: seat.id, attemptId: attempt.id, prompt });
-  const pending = await ask('Not yet approved'), pendingRequest = String(pending.permissionRequestId);
-  const granted = await ask('Approved but not started'), grantedRequest = String(granted.permissionRequestId);
+  const first = await ask('Not started'), second = await ask('Behind the first');
+  // A paused room keeps both queued while the attempt is released.
+  await call('room_pause', { roomId: room.id });
   const store = runtime.core.store;
-  // Granted without a grant record, so the scheduler leaves the turn queued.
-  store.put('permission', grantedRequest, { ...store.get<ToolArgs>('permission', grantedRequest)!, status: 'granted' });
   await call('attempt_release', { roomId: room.id, attemptId: attempt.id, confirm: true, reason: 'Set aside before any turn ran' });
-  for (const t of [pending, granted])
+  for (const t of [first, second])
     expect(store.get<Turn>('turn', String(t.id))).toMatchObject({ status: 'cancelled', error: 'Attempt released before the turn started' });
-  expect(store.get<ToolArgs>('permission', pendingRequest)?.status).toBe('cancelled');
-  expect(store.get<ToolArgs>('permission', grantedRequest)?.status).toBe('granted');
   const events = store.events(String(room.id), 0, 1000);
   expect(events.filter((e) => e.type === 'turn.cancelled').map((e) => e.data)).toEqual([
-    { turnId: pending.id, reason: 'attempt_released' }, { turnId: granted.id, reason: 'attempt_released' }]);
-  const withdrawn = events.filter((e) => e.type === 'permission.cancelled');
-  expect(withdrawn.map((e) => e.actorId)).toEqual([owner.principalId]);
-  const { actionDigest, policyVersion, ...covered } = withdrawn[0].data as ToolArgs;
-  expect(covered).toEqual({ requestId: pendingRequest, action: 'turn_execute',
-    scopeDigest: store.get<ToolArgs>('permission', pendingRequest)?.scopeDigest });
-  expect(actionDigest).toBe(scopeDigest(covered));
-  expect(policyVersion).toEqual(expect.any(Number));
+    { turnId: first.id, reason: 'attempt_released' }, { turnId: second.id, reason: 'attempt_released' }]);
+  // The runtime had granted both starts itself, so no approval was waiting to be withdrawn.
+  expect(events.filter((e) => e.type === 'permission.cancelled')).toEqual([]);
+  for (const t of [first, second])
+    expect(store.get<ToolArgs>('permission', String(t.permissionRequestId))).toMatchObject({ status: 'granted', rule: 'own_turn' });
 });
 
 it('fences a submission already reading files when its reservation is released', async () => {
@@ -386,7 +339,6 @@ it('retains an uncertain worker reservation until its asynchronous close confirm
   try {
     const turn = await call('turn_request', { roomId: room.id, seatId: seat.id,
       attemptId: attempt.id, prompt: 'Fail during execution' });
-    await call('permission_grant', { requestId: turn.permissionRequestId });
     await expect.poll(() => runtime.core.store.get<Turn>('turn', String(turn.id))?.status).toBe('uncertain');
     // The attempt stays with its turn until the close confirms the stop, and is then kept open, not locked.
     await expect(call('attempt_release', { roomId: room.id, attemptId: attempt.id,
@@ -407,7 +359,6 @@ it('retains an uncertain native startup without inventing process-stop evidence'
   startupFailure = new Error('Native initialisation failed after launch');
   const turn = await call('turn_request', { roomId: room.id, seatId: seat.id,
     attemptId: attempt.id, prompt: 'Initialise the worker' });
-  await call('permission_grant', { requestId: turn.permissionRequestId });
   await expect.poll(() => runtime.core.store.get<Turn>('turn', String(turn.id))?.status).toBe('uncertain');
   expect(runtime.core.store.get<ToolArgs>('attempt', String(attempt.id))?.processStoppedAt).toBeUndefined();
   await expect(call('attempt_release', { roomId: room.id, attemptId: attempt.id,
@@ -423,7 +374,6 @@ it('does not resurrect an attempt fenced while native startup is pending', async
   try {
     const turn = await call('turn_request', { roomId: room.id, seatId: seat.id,
       attemptId: attempt.id, prompt: 'Pending startup' });
-    await call('permission_grant', { requestId: turn.permissionRequestId });
     await expect.poll(() => runtime.core.store.list('bridge').length).toBe(1);
     runtime.core.store.put('attempt', String(attempt.id), { ...attempt, status: 'quarantined', leaseExpiresAt: 0 });
     finishStartup();
@@ -446,7 +396,6 @@ it('preserves quarantine applied while managed admission reads the source snapsh
   try {
     const turn = await call('turn_request', { roomId: room.id, seatId: seat.id,
       attemptId: attempt.id, prompt: 'Read the source' });
-    await call('permission_grant', { requestId: turn.permissionRequestId });
     await expect.poll(() => reading).toBe(true);
     runtime.core.store.put('attempt', String(attempt.id), { ...attempt, status: 'quarantined' });
     finishRead();

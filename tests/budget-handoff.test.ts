@@ -29,11 +29,12 @@ async function frozenRoom() {
   const r = await room(3);
   const worker = await seat(r.id, 'managed', 'Worker'), reviewer = await seat(r.id, 'polling', 'Reviewer');
   await call('seat_consent', { roomId: r.id, seatId: worker.id, consent: true });
-  await call('room_set_agenda', { roomId: r.id, agenda: 'Pick a storage engine' });
+  // An agenda and, below, a decision, as a room of an earlier version recorded them. A handoff still names the latest of each.
+  store.append(r.id, 'agenda', owner.principalId, { agenda: 'Pick a storage engine', unresolved: [] });
   await call('room_post', { roomId: r.id, text: 'Which engine?', mentions: [{ seatId: reviewer.id, intent: 'question' }] });
   const managed = await call<Turn>('turn_request', { roomId: r.id, seatId: worker.id, prompt: 'Compare engines' });
   const polling = await call<Turn>('turn_request', { roomId: r.id, seatId: reviewer.id, prompt: 'Review the comparison' });
-  await call('room_propose_decision', { roomId: r.id, decision: 'Use SQLite', dissent: ['Reviewer prefers files'], evidence: [] });
+  store.append(r.id, 'decision', owner.principalId, { decision: 'Use SQLite', dissent: ['Reviewer prefers files'], evidence: [], unresolved: [] });
   await call('room_post', { roomId: r.id, text: 'Second' });
   expect(handoffs(r.id)).toHaveLength(0);
   await call('room_post', { roomId: r.id, text: 'Third, the last allowed' });
@@ -55,8 +56,6 @@ it('freezes dispatch when the message budget is used up and records one handoff'
   });
   for (const t of [managed, polling])
     expect(store.get<Turn>('turn', t.id)).toMatchObject({ status: 'cancelled', error: expect.stringMatching(/message budget/i) });
-  expect(store.get<ToolArgs>('permission', String(managed.permissionRequestId))).toMatchObject({ status: 'cancelled' });
-  expect(store.list('grant')).toHaveLength(0);
   const types = store.events(r.id, 0, 1000).map((e) => e.type);
   expect(types.filter((t) => t === 'turn.cancelled')).toHaveLength(2);
   expect(types.at(-1)).toBe('room.budget_exhausted');
@@ -133,23 +132,22 @@ async function runtimeFixture(startSession: RuntimeOptions['startSession']) {
   return { runtime, run, close };
 }
 
-it('records the time budget once when it runs out, withdrawing work that waits for approval', async () => {
+it('records the time budget once when it runs out, cancelling work that has not started', async () => {
   let offset = 0;
   const clock = Date.now.bind(Date);
   vi.spyOn(Date, 'now').mockImplementation(() => clock() + offset);
   const { runtime, run, close } = await runtimeFixture(async () => { throw new Error('No session may start'); });
   try {
-    const busy = await run<Room>('room_create', { title: 'Busy', objective: 'Waits for approval' });
+    const busy = await run<Room>('room_create', { title: 'Busy', objective: 'Waits for its agent' });
     const idle = await run<Room>('room_create', { title: 'Idle', objective: 'Nothing queued' });
     for (const r of [busy, idle]) await run('policy_update', { roomId: r.id, policy: { maxDurationMs: 5400000 } });
-    const worker = await run<Seat>('seat_add', { roomId: busy.id, product: 'codex', mode: 'managed', name: 'Worker' });
-    await run('seat_consent', { roomId: busy.id, seatId: worker.id, consent: true });
-    const waiting = await run<Turn>('turn_request', { roomId: busy.id, seatId: worker.id, prompt: 'Needs approval' });
+    // A turn asked of a seat in its own chat waits until that agent takes it.
+    const worker = await run<Seat>('seat_add', { roomId: busy.id, product: 'claude', mode: 'polling', name: 'Worker' });
+    const waiting = await run<Turn>('turn_request', { roomId: busy.id, seatId: worker.id, prompt: 'Not taken yet' });
     offset = 5400001;
     for (const r of [busy, idle])
       await expect.poll(() => runtime.core.store.get<Room>('room', r.id)?.exhaustedBudgets).toEqual(['time']);
     expect(runtime.core.store.get<Turn>('turn', waiting.id)).toMatchObject({ status: 'cancelled', error: expect.stringMatching(/time budget/i) });
-    expect(runtime.core.store.get<ToolArgs>('permission', String(waiting.permissionRequestId))).toMatchObject({ status: 'cancelled' });
     await new Promise((resolve) => setTimeout(resolve, 100));
     for (const r of [busy, idle])
       expect(runtime.core.store.events(r.id, 0, 1000).filter((e) => e.type === 'room.budget_exhausted')).toHaveLength(1);
@@ -167,7 +165,6 @@ it('lets a turn that was already running finish and keeps the answer it can no l
     const worker = await run<Seat>('seat_add', { roomId: r.id, product: 'codex', mode: 'managed', name: 'Worker' });
     await run('seat_consent', { roomId: r.id, seatId: worker.id, consent: true });
     const turn = await run<Turn>('turn_request', { roomId: r.id, seatId: worker.id, prompt: 'Long answer' });
-    await run('permission_grant', { requestId: turn.permissionRequestId });
     await prompting;
     await run('room_post', { roomId: r.id, text: 'One' });
     await run('room_post', { roomId: r.id, text: 'Two' });

@@ -1,7 +1,7 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { ConveroomError as E, requiredString as str, type Core, type Actor, type SharedArtefact } from '../../shared/src/contracts.js';
 import { redactPublic } from '../../store/src/index.js';
-import { requireHumanParticipant } from './membership.js';
+import { requireHumanParticipant, shareable } from './membership.js';
 
 export const textDigest = (content: string) => createHash('sha256').update(content).digest('hex');
 // Markdown renderers may pass raw HTML through and decode character references in link targets.
@@ -21,7 +21,7 @@ export const artefactMetadata = (a: SharedArtefact) => ({ id: a.id, roomId: a.ro
   mimeType: a.mimeType, digest: a.digest, bytes: a.bytes, visibility: a.visibility, sharedAt: a.sharedAt, provenance: a.provenance });
 export function readSharedArtefact(c: Core, actor: Actor, roomId: string, id: string) {
   const room = c.requireRoom(actor, roomId), a = c.store.get<SharedArtefact>('shared_artefact', id);
-  if (room.workflow !== 'discussion' || !a || a.roomId !== roomId || a.visibility !== 'room') throw new E('artefact_scope', 'Shared room artefact required', 403);
+  if (!shareable(room) || !a || a.roomId !== roomId || a.visibility !== 'room') throw new E('artefact_scope', 'Shared room artefact required', 403);
   if (typeof a.content !== 'string' || a.bytes > 1048576 || Buffer.byteLength(a.content) !== a.bytes || textDigest(a.content) !== a.digest)
     throw new E('artefact_integrity', 'Stored artefact digest or size changed', 409);
   return { ...artefactMetadata(a), content: a.content };
@@ -29,7 +29,7 @@ export function readSharedArtefact(c: Core, actor: Actor, roomId: string, id: st
 export function mountSharedArtefacts(c: Core) {
   c.register('shared_artefact_publish', (actor, x) => {
     const roomId = str(x, 'roomId', 256), room = requireHumanParticipant(c, actor, roomId);
-    if (room.workflow !== 'discussion' || room.lifecycle !== 'active') throw new E('artefact_scope', 'Active discussion room required', 403);
+    if (!shareable(room) || room.lifecycle !== 'active') throw new E('artefact_scope', 'Active discussion room required', 403);
     if (Object.keys(x).some((key) => !['roomId', 'name', 'mimeType', 'content', 'digest', 'clientKey'].includes(key)))
       throw new E('artefact_argument', 'New immutable artefact fields required');
     const name = str(x, 'name', 256), content = str(x, 'content', 1048576), mimeType = str(x, 'mimeType', 256), digest = str(x, 'digest', 64);

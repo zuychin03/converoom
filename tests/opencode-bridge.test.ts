@@ -102,8 +102,9 @@ it('wakes an attached OpenCode session through that server, binding only session
     expect(inside.c.getInstructions()).toContain('Converoom wake');
     expect(outside.c.getInstructions() ?? '').not.toContain('Converoom wake');
 
-    const room = (await inside.call('room_create', { title: 'OpenCode room', objective: 'Wake the host', clientKey: 'create' })).value.result as ToolArgs;
-    const seatId = String(room.hostSeatId);
+    // The owner's room, which the chat joins.
+    const room = await f.runtime.core.dispatch(f.human, 'room_create', { title: 'OpenCode room', objective: 'Wake the chat' }) as ToolArgs;
+    const seatId = String(((await inside.call('room_join', { roomId: room.id, clientKey: 'join' })).value.result as ToolArgs).id);
     expect(f.runtime.core.store.get<Seat>('seat', seatId)).toMatchObject({ product: 'opencode', mode: 'polling' });
     const refused = await outside.call('seat_attach', { roomId: room.id, clientKey: 'attach-outside' });
     expect(refused).toMatchObject({ ok: false, value: { error: { code: 'session_required', message: expect.stringContaining('converoom opencode') } } });

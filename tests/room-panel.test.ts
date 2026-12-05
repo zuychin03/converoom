@@ -26,7 +26,7 @@ it('shows a seat its room, roster, waiting work, open requests and its owner\'s 
   await call('room_post', { roomId: room.id, text: 'Can you check B?', mentions: [{ seatId: other.id, intent: 'review' }], clientKey: 'ask' }, claude);
   const turn = await call<Turn>('turn_request', { roomId: room.id, seatId: host.id, prompt: 'Summarise the options' });
   const now = Date.now(), permission = (id: string, ownerId: string, status: string, expiresAt = now + 3600000) => store.put('permission', id,
-    { id, roomId: room.id, ownerId, action: 'context_pin', scope: {}, scopeDigest: id, summary: 'Pin ' + id, status, expiresAt });
+    { id, roomId: room.id, ownerId, action: 'vendor_tool', scope: {}, scopeDigest: id, summary: 'Tool ' + id, status, expiresAt });
   permission('mine', 'owner', 'pending');
   permission('theirs', 'someone-else', 'pending');
   permission('granted', 'owner', 'granted');
@@ -58,15 +58,17 @@ it('shows a seat its room, roster, waiting work, open requests and its owner\'s 
   expect((panel.approvals as ToolArgs[]).map((p) => p.id)).not.toEqual(expect.arrayContaining(['theirs']));
   expect((panel.approvals as ToolArgs[]).map((p) => p.id)).not.toEqual(expect.arrayContaining(['granted']));
   expect((panel.approvals as ToolArgs[]).map((p) => p.id)).not.toEqual(expect.arrayContaining(['expired']));
-  expect((panel.approvals as ToolArgs[]).find((p) => p.id === 'mine')).toEqual({ id: 'mine', action: 'context_pin', summary: 'Pin mine', expiresAt: now + 3600000 });
+  expect((panel.approvals as ToolArgs[]).find((p) => p.id === 'mine')).toEqual({ id: 'mine', action: 'vendor_tool', summary: 'Tool mine', expiresAt: now + 3600000 });
   expect(panel.budgets).toEqual({ messages: { used: 2 }, turns: { used: expect.any(Number) } });
   expect(panel.rooms).toEqual([expect.objectContaining({ id: room.id, title: 'Panel room' })]);
 });
 
 it('opens the connection\'s newest room when no room is named, and refuses a room the agent has no seat in', async () => {
   const agent: Actor = { kind: 'agent', principalId: 'agent-a', ownerId: 'owner' };
-  const first = await call<Room>('room_create', { title: 'First', objective: 'One', clientKey: 'first' }, agent);
-  const second = await call<Room>('room_create', { title: 'Second', objective: 'Two', clientKey: 'second' }, agent);
+  store.put('bridge', 'hash-agent-a', { ...agent, product: 'codex', createdAt: Date.now() });
+  const first = await call<Room>('room_create', { title: 'First', objective: 'One', clientKey: 'first' });
+  const second = await call<Room>('room_create', { title: 'Second', objective: 'Two', clientKey: 'second' });
+  for (const r of [first, second]) await call('room_join', { roomId: r.id }, agent);
   const panel = await call<ToolArgs>('room_panel', {}, agent);
   expect((panel.room as ToolArgs).id).toBe(second.id);
   expect((panel.rooms as ToolArgs[]).map((r) => r.id)).toEqual([second.id, first.id]);
@@ -92,7 +94,7 @@ it('offers the room panel only to clients that declare MCP Apps, serves its page
     const apps = await connect(true), plain = await connect(false);
     const ui = (tools: { name: string; _meta?: Record<string, unknown> }[]) =>
       tools.filter((t) => (t._meta?.ui as { resourceUri?: string } | undefined)?.resourceUri === PANEL).map((t) => t.name).sort();
-    expect(ui((await apps.listTools()).tools)).toEqual(['room_create', 'room_join', 'room_panel']);
+    expect(ui((await apps.listTools()).tools)).toEqual(['room_join', 'room_open', 'room_panel']);
     expect(ui((await plain.listTools()).tools)).toEqual([]);
     expect((await plain.listTools()).tools.some((t) => t.name === 'room_panel')).toBe(true);
     expect((await apps.listResources()).resources).toContainEqual(expect.objectContaining({ uri: PANEL, mimeType: MIME }));
@@ -106,11 +108,12 @@ it('offers the room panel only to clients that declare MCP Apps, serves its page
       expect(r.isError).not.toBe(true);
       return (JSON.parse((r.content as { text: string }[])[0]!.text) as { result: ToolArgs }).result;
     };
-    const room = await result('room_create', { title: 'Panel', objective: 'Show the panel', clientKey: 'create' });
-    const appUrl = server.url + '/?room=' + encodeURIComponent(String(room.id));
+    // The chat opens a room. Nothing starts: this runtime has no scheduler.
+    const room = await result('room_open', { goal: 'Show the panel', team: [{ product: 'claude' }], clientKey: 'open' });
+    const appUrl = server.url + '/?room=' + encodeURIComponent(String(room.roomId));
     expect(room.appUrl).toBe(appUrl);
-    expect(await result('room_join', { roomId: room.id, clientKey: 'join' })).toMatchObject({ appUrl });
-    expect(await result('room_panel', { roomId: room.id })).toMatchObject({ appUrl, approvalsUrl: appUrl + '&view=approvals' });
+    expect(await result('room_join', { roomId: room.roomId, clientKey: 'join' })).toMatchObject({ id: room.seatId, role: 'observer', appUrl });
+    expect(await result('room_panel', { roomId: room.roomId })).toMatchObject({ appUrl, approvalsUrl: appUrl });
   } finally {
     for (const c of clients) await c.close();
     await server.close();

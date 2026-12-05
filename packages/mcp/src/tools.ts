@@ -17,9 +17,7 @@ export interface ToolDefinition {
 }
 const string = { type: 'string', minLength: 1, maxLength: 65536 },
   small = { ...string, maxLength: 256 },
-  strings = { type: 'array', items: small, maxItems: 100 },
   checkpoint = { type: 'integer', minimum: 0, maximum: 1000000 },
-  line = { type: 'integer', minimum: 1, maximum: 10000000 },
   refs = { type: 'array', items: { ...small, maxLength: 300 }, maxItems: 10 };
 const common: Record<string, unknown> = {
   roomId: small,
@@ -29,65 +27,27 @@ const common: Record<string, unknown> = {
   taskId: small,
   attemptId: small,
   manifestId: small,
-  candidateId: small,
-  repoId: small,
-  profileId: small,
-  requestId: small,
   interactionId: small,
   threadId: small,
 };
 const mutationNames = new Set([
-  'room_create',
   'room_join',
   'room_leave',
   'room_post',
-  'interaction_resolve',
   'turn_request',
   'turn_claim',
   'turn_complete',
-  'room_set_agenda',
-  'room_propose_decision',
-  'host_transfer_request',
-  'room_start',
-  'room_pause',
-  'room_resume',
   'turn_cancel',
-  'room_close',
-  'room_set_phase',
-  'round_robin_propose',
-  'round_robin_stop',
-  'task_plan',
-  'task_claim',
   'task_heartbeat',
-  'task_submit',
-  'attempt_rollback',
-  'verification_request',
-  'review_submit',
-  'integration_prepare',
   'permission_request',
   'session_context_import',
-  'thread_create',
-  'thread_archive',
-  'thread_summarize',
-  'context_pin',
-  'interaction_reassign',
   'seat_attach',
   'seat_detach',
+  'plan_submit',
+  'review_verdict',
+  'room_open',
 ]);
 const corpus: Record<string, { required: string[]; fields?: Record<string, unknown> }> = {
-  room_create: {
-    required: ['title', 'objective'],
-    fields: {
-      title: small,
-      objective: string,
-      workflow: { type: 'string', enum: ['discussion', 'coding'] },
-      product: { type: 'string', enum: [...PRODUCT_IDS] },
-      name: small,
-      draft: { type: 'boolean' },
-      templateId: small,
-    },
-  },
-  template_list: { required: [] },
   room_get: { required: ['roomId'] },
   room_list: { required: [] },
   room_join: { required: ['roomId'], fields: { name: small, product: small } },
@@ -134,10 +94,7 @@ const corpus: Record<string, { required: string[]; fields?: Record<string, unkno
   room_inbox: { required: ['roomId'] },
   room_panel: { required: [], fields: { roomId: small } },
   room_members: { required: ['roomId'] },
-  interaction_resolve: {
-    required: ['roomId', 'interactionId', 'reason'],
-    fields: { reason: string },
-  },
+  // No agent may ask for a turn: only a room's host seat could, and no agent hosts. It stays here because the participant's page sends it and that route checks its arguments against this table.
   turn_request: {
     required: ['roomId', 'seatId', 'prompt'],
     fields: { prompt: string, attemptId: small, interactionId: small, contextRefs: refs, threadId: small },
@@ -146,69 +103,11 @@ const corpus: Record<string, { required: string[]; fields?: Record<string, unkno
   turn_complete: { required: ['roomId', 'turnId'], fields: {
     text: string, reason: string, outcome: { type: 'string', enum: ['completed', 'failed', 'cancelled'] },
   } },
-  room_set_agenda: { required: ['roomId', 'agenda'], fields: { agenda: string } },
-  room_propose_decision: {
-    required: ['roomId', 'decision'],
-    fields: {
-      decision: string,
-      positions: { type: 'array', maxItems: 5 },
-      dissent: strings,
-      evidence: strings,
-      unresolved: strings,
-    },
-  },
-  host_transfer_request: { required: ['roomId', 'seatId'] },
-  room_start: { required: ['roomId'] },
-  room_pause: { required: ['roomId'] },
-  room_resume: { required: ['roomId'] },
   turn_cancel: { required: ['roomId', 'turnId'] },
-  room_close: { required: ['roomId'], fields: { outcome: { type: 'string', enum: ['completed', 'cancelled'] }, reason: string } },
-  room_set_phase: {
-    required: ['roomId', 'phase'],
-    fields: { phase: { type: 'string', enum: ['deliberation', 'owner_review', 'execution', 'verification', 'handoff'] }, reason: string },
-  },
-  round_robin_propose: {
-    required: ['roomId', 'seatIds', 'rounds', 'prompt'],
-    fields: {
-      seatIds: { type: 'array', items: small, minItems: 1, maxItems: 5 },
-      rounds: { type: 'integer', minimum: 1, maximum: 6 },
-      prompt: { ...string, maxLength: 60000 },
-    },
-  },
-  round_robin_stop: { required: ['roomId'], fields: { reason: string } },
-  task_plan: {
-    required: ['roomId', 'repoId', 'tasks'],
-    fields: {
-      tasks: {
-        type: 'array',
-        minItems: 1,
-        maxItems: 100,
-        items: {
-          type: 'object',
-          additionalProperties: false,
-          required: ['id', 'title', 'acceptance', 'scopePaths', 'dependsOn', 'profileId'],
-          properties: {
-            id: small,
-            title: small,
-            acceptance: string,
-            scopePaths: strings,
-            dependsOn: strings,
-            profileId: small,
-          },
-        },
-      },
-    },
-  },
   task_get: { required: ['roomId', 'taskId'] },
-  task_claim: { required: ['roomId', 'taskId'], fields: { seatId: small } },
   task_heartbeat: { required: ['roomId', 'attemptId'] },
-  task_submit: { required: ['roomId', 'attemptId'] },
   checkpoint_list: { required: ['roomId', 'attemptId'] },
   checkpoint_diff: { required: ['roomId', 'attemptId', 'checkpoint'], fields: { checkpoint: checkpoint, against: checkpoint } },
-  attempt_rollback: {
-    required: ['roomId', 'attemptId', 'checkpoint', 'reason', 'confirm'],
-    fields: { checkpoint: checkpoint, reason: string, confirm: { type: 'boolean' } },
-  },
   artefact_get: { required: ['roomId', 'manifestId'] },
   artefact_diff: { required: ['roomId', 'manifestId'] },
   session_context_import: {
@@ -217,38 +116,43 @@ const corpus: Record<string, { required: string[]; fields?: Record<string, unkno
       product: { ...small, maxLength: 64 }, sessionRef: small },
   },
   session_context_list: { required: ['roomId'] },
-  thread_create: {
-    required: ['roomId', 'title'],
-    fields: { title: { ...small, maxLength: 120 }, topic: { ...string, maxLength: 1000 }, seatIds: { type: 'array', items: small, maxItems: 5 },
-      taskId: small, contextRefs: refs },
-  },
-  thread_archive: { required: ['roomId', 'threadId'], fields: { summary: { ...string, maxLength: 4000 } } },
-  thread_summarize: {
-    required: ['roomId', 'summary', 'fromSeq', 'toSeq'],
-    fields: { threadId: small, summary: { ...string, maxLength: 4000 }, fromSeq: line, toSeq: line },
-  },
   thread_list: { required: ['roomId'], fields: { threadId: small } },
-  interaction_reassign: { required: ['roomId', 'interactionId', 'toSeatId', 'reason'], fields: { toSeatId: small, reason: { ...string, maxLength: 1000 } } },
-  context_pin: { required: ['roomId', 'text'], fields: { text: { ...string, maxLength: 1000 }, threadId: small, sourceSeq: line } },
   session_context_get: { required: ['roomId', 'slug'], fields: { slug: { ...small, maxLength: 128 } } },
   shared_artefact_get: { required: ['roomId', 'artefactId'] },
   shared_artefact_list: { required: ['roomId'] },
-  verification_request: { required: ['roomId', 'manifestId'] },
-  review_submit: {
+  review_verdict: {
     required: ['roomId', 'manifestId', 'verdict', 'reason'],
-    fields: { verdict: { type: 'string', enum: ['accept', 'reject'] }, reason: string, annotations: {
-      type: 'array', maxItems: 100, items: { type: 'object', additionalProperties: false,
-        required: ['path', 'side', 'startLine', 'endLine', 'comment', 'digest'],
-        properties: { path: { ...string, maxLength: 1024 }, side: { type: 'string', enum: ['result', 'base'] }, startLine: line, endLine: line,
-          comment: { ...string, maxLength: 1000 }, digest: small } } } },
-  },
-  integration_prepare: {
-    required: ['roomId', 'repoId', 'manifestIds', 'profileId'],
-    fields: { manifestIds: strings },
+    fields: { verdict: { type: 'string', enum: ['accept', 'reject'] }, reason: string },
   },
   permission_request: {
     required: ['roomId', 'action', 'scope', 'summary'],
     fields: { action: small, scope: { type: 'object' }, summary: string },
+  },
+  plan_submit: {
+    required: ['roomId', 'type', 'summary', 'parts'],
+    fields: {
+      type: { type: 'string', enum: ['build', 'answer'] },
+      summary: { ...string, maxLength: 2000 },
+      parts: { type: 'array', minItems: 1, maxItems: 8, items: { type: 'object', additionalProperties: false,
+        required: ['id', 'title', 'detail', 'ownerSeatId', 'reviewerSeatId'],
+        properties: { id: small, title: small, detail: { ...string, maxLength: 4000 }, ownerSeatId: small, reviewerSeatId: small,
+          paths: { type: 'array', items: { ...string, maxLength: 512 }, maxItems: 50 }, dependsOn: { type: 'array', items: small, maxItems: 8 } } } },
+      checks: { type: 'array', maxItems: 10, items: { type: 'object', additionalProperties: false, required: ['executable', 'args'],
+        properties: { executable: small, args: { type: 'array', items: { ...string, maxLength: 4096 }, maxItems: 100 },
+          timeoutMs: { type: 'integer', minimum: 1000, maximum: 1800000 } } } },
+    },
+  },
+  // P4: an agent in its own chat opens a conducted room. Converoom starts the team, and the chat takes an observer's seat.
+  room_open: {
+    required: ['goal'],
+    fields: {
+      goal: { ...string, maxLength: 8000, description: 'What the room should achieve, in the owner\'s words.' },
+      team: { type: 'array', minItems: 1, maxItems: 5, description: 'Optional: two to five agents. Leave it out for the owner\'s last team.',
+        items: { type: 'object', additionalProperties: false, required: ['product'],
+        properties: { product: { type: 'string', enum: [...PRODUCT_IDS] }, model: { ...small, maxLength: 128 }, effort: { type: 'string', enum: [...EFFORTS] },
+          lead: { type: 'boolean' } } } },
+      projectDir: { ...string, maxLength: 1024, description: 'Optional: the full path of the Git project the team builds in. Without it the room ends with a written answer.' },
+    },
   },
   runtime_capabilities: { required: [] },
   adapter_discover: { required: [] },
@@ -270,18 +174,53 @@ export const TOOL_DEFINITIONS: ToolDefinition[] = Object.entries(corpus).map(([n
     },
   };
 });
-const profile = { type: 'object', additionalProperties: false,
-  properties: { model: { ...small, maxLength: 128 }, effort: { type: 'string', enum: [...EFFORTS] } } };
 // Arguments only the paired owner may add to these tools; agent schemas never list them, and the core refuses them from agents too.
 const OWNER_FIELDS: Record<string, Record<string, unknown>> = {
   adapter_discover: { refresh: { type: 'boolean' } },
-  room_create: { seats: { type: 'array', maxItems: 5, items: { type: 'object', required: ['product', 'mode'], additionalProperties: false,
-    properties: { product: { type: 'string', enum: [...PRODUCT_IDS] }, mode: { type: 'string', enum: ['managed', 'polling'] }, name: small,
-      role: { type: 'string', enum: ['host', 'member', 'observer'] }, profile } } } },
+  // The owner's own form sends the same command. Its fields are bounded here and judged by the core, which names what is wrong.
+  room_open: { title: small, projectDir: { type: 'string', maxLength: 1024 }, planTimerMs: {},
+    team: { type: 'array', maxItems: 5, items: { type: 'object', additionalProperties: false, required: ['product'],
+      properties: { product: small, name: small, model: { type: 'string', maxLength: 128 }, effort: { type: 'string', maxLength: 16 }, lead: { type: 'boolean' } } } } },
 };
+// A field an agent is told why it cannot send, where "Unexpected" would leave it guessing.
+export const PLAN_TIMER_IS_THE_OWNERS = 'Only the owner sets a plan timer, in Converoom. Open the room without planTimerMs: its plan waits for the owner';
+const OWNER_ONLY: Record<string, Record<string, string>> = { room_open: { planTimerMs: PLAN_TIMER_IS_THE_OWNERS } };
+// Tools that 0.5.0 took away. An agent with an older skill or habit still calls them, so each refusal says what to do now.
+const ITSELF = 'Converoom runs the build from the approved plan itself';
+const PLAN = 'The lead writes the room\'s plan with plan_submit, and the owner approves it in Converoom';
+const OWNERS = 'Only the owner pauses, resumes or closes a room, in Converoom';
+const REMOVED_TOOLS: Record<string, string> = {
+  room_create: 'Open a room with room_open: give its goal, and Converoom starts the team',
+  template_list: 'Rooms no longer start from templates. Open a room with room_open',
+  room_start: 'A room is active as soon as it is opened',
+  room_set_phase: 'Converoom moves a room through its stages itself',
+  room_set_agenda: PLAN,
+  room_propose_decision: PLAN,
+  context_pin: PLAN,
+  host_transfer_request: 'A room\'s lead is fixed when the room opens',
+  interaction_resolve: 'A request is settled by its answer: reply with room_post and replyToId',
+  interaction_reassign: 'A request is settled by its answer: reply with room_post and replyToId',
+  round_robin_propose: 'Converoom asks each agent for its turn itself',
+  round_robin_stop: 'Converoom asks each agent for its turn itself',
+  thread_create: 'A room has one discussion',
+  thread_archive: 'A room has one discussion',
+  thread_summarize: 'A room has one discussion',
+  attempt_rollback: 'Converoom keeps or sets aside a builder\'s work itself, and the owner decides in Converoom',
+  task_plan: ITSELF,
+  task_claim: ITSELF,
+  task_submit: ITSELF,
+  verification_request: ITSELF,
+  integration_prepare: ITSELF,
+  review_submit: 'Give your verdict with review_verdict when Converoom asks you to review',
+  room_pause: OWNERS,
+  room_resume: OWNERS,
+  room_close: OWNERS,
+};
+export const removedTool = (name: string) => REMOVED_TOOLS[name] ? `${name} was removed in 0.5.0. ${REMOVED_TOOLS[name]}` : undefined;
 export function validateToolArgs(name: string, args: Record<string, unknown>, owner = false): void {
   const tool = TOOL_DEFINITIONS.find((t) => t.name === name)?.inputSchema;
-  if (!tool) throw new ConveroomError('unknown_command', 'Unknown room tool');
+  if (!tool) throw new ConveroomError('unknown_command', removedTool(name) ?? 'Unknown room tool');
+  if (!owner) for (const [field, why] of Object.entries(OWNER_ONLY[name] ?? {})) if (field in args) throw new ConveroomError('invalid_argument', why);
   const schema = owner && OWNER_FIELDS[name] ? { ...tool, properties: { ...tool.properties, ...OWNER_FIELDS[name] } } : tool;
   const validate = (s: Record<string, unknown>, value: unknown, path: string): void => {
     if (s.enum && !(s.enum as unknown[]).includes(value))

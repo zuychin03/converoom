@@ -139,33 +139,6 @@ it('prevents observer seats from reviewing work or executing native checks', asy
     }),
   ).rejects.toThrow(/observer/i);
 });
-it('preserves existing generated output when applying a verified candidate', async () => {
-  profile = await call('profile_register', {
-    name: 'Generated paths',
-    commands: [{ executable: process.execPath, args: ['-e', 'process.exit(0)'], timeoutMs: 5000 }],
-    scopePaths: ['a.txt'],
-    generatedPaths: ['node_modules'],
-  });
-  await plan([{ id: 'a', dependsOn: [] }]);
-  const { m } = await submit('a');
-  const candidate = await call('integration_prepare', {
-    roomId: room.id,
-    repoId: repo.id,
-    manifestIds: [m.id],
-    profileId: profile.id,
-  });
-  await call('candidate_review', {
-    roomId: room.id,
-    candidateId: candidate.id,
-    reason: 'Fixture inspected',
-  });
-  await mkdir(join(String(repo.path), 'node_modules'));
-  await writeFile(join(String(repo.path), 'node_modules', 'keep'), 'owner cache');
-  await call('candidate_apply', { roomId: room.id, candidateId: candidate.id });
-  expect(await readFile(join(String(repo.path), 'node_modules', 'keep'), 'utf8')).toBe(
-    'owner cache',
-  );
-});
 it('composes a diamond once and rejects reused evidence after prerequisite replacement', async () => {
   await plan([
     { id: 'a', dependsOn: [] },

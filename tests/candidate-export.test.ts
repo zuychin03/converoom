@@ -55,7 +55,6 @@ const exportBranch = (c: ToolArgs, branch: string, extra: ToolArgs = {}, actor =
 
 it('exports a reviewed candidate to a new local branch without touching the checkout and writes a redacted PR brief', async () => {
   const { repo, manifest, candidate: c } = await candidate();
-  await call('room_propose_decision', { roomId: room.id, decision: 'Ship the readme change', dissent: ['Keep the old wording'] });
   const head = await git('rev-parse', 'HEAD'), current = await git('symbolic-ref', 'HEAD');
   const result = await exportBranch(c, 'converoom/readme', { message: 'Change the readme' });
   expect(result).toMatchObject({ branch: 'converoom/readme', base: repo.head, candidateId: c.id,
@@ -72,8 +71,7 @@ it('exports a reviewed candidate to a new local branch without touching the chec
 
   const brief = String(result.brief);
   expect(brief).toContain(`Branch \`converoom/readme\` at commit \`${commit}\`, based on \`${repo.head}\`.`);
-  expect(brief).toContain('> Ship the readme change');
-  expect(brief).toContain('- Keep the old wording');
+  expect(brief.split('\n').filter((line) => line.startsWith('## '))).toEqual(['## Obligations', '## Tasks', '## Verification']);
   expect(brief).toContain(`| \`readme\` | Change the readme | \`${manifest.id}\` |`);
   expect(brief).toContain('Combined checks passing on content `' + c.resultDigest + '`');
   expect(brief).toContain('api_key=[REDACTED]');

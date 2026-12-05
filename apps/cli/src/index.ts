@@ -12,7 +12,7 @@ import { createRuntime } from '../../daemon/src/runtime.js';
 import { createServer } from '../../daemon/src/server.js';
 import { createSharedServer } from '../../daemon/src/shared-server.js';
 import { sharedStartOptions } from './shared.js';
-import { assertCurrent, ensureInstalled, installationStatus, recover, uninstall, upgrade } from './lifecycle.js';
+import { assertCurrent, cleanStartLines, ensureInstalled, installationStatus, recover, storeStatus, uninstall, upgrade } from './lifecycle.js';
 import { cleanupPreviewLines, cleanupResultLines } from './cleanup.js';
 import { credentialLocation, credentialStorage, migrateCredentials, removeCredential } from './credentials.js';
 import { serveMcp } from '../../../packages/mcp/src/index.js';
@@ -40,6 +40,7 @@ import { executable } from '../../../packages/adapters/src/process.js';
 import { OPENCODE_TESTED } from '../../daemon/src/opencode.js';
 import { PRODUCT_IDS, isProduct } from '../../../packages/shared/src/products.js';
 import { redactPublic } from '../../../packages/store/src/index.js';
+import { OLD_STORE_FILE, STORE_FILE, startClean } from '../../../packages/store/src/open.js';
 import { PUSH_BRIDGES } from '../../../packages/core/src/attachments.js';
 import { exportTranscript, type RoomExport } from '../../../packages/core/src/transcript.js';
 import type { Product, ToolArgs } from '../../../packages/shared/src/contracts.js';
@@ -147,6 +148,7 @@ export async function main(argv = process.argv.slice(2)): Promise<void> {
           arch: process.arch,
           dataDir,
           installation: await installationStatus(dataDir),
+          store: storeStatus(dataDir),
           credentialStorage: await credentialStorage(),
           products: await Promise.all(products.map(async (p) => ({
             ...(await probeProduct(p, dataDir)),
@@ -155,7 +157,10 @@ export async function main(argv = process.argv.slice(2)): Promise<void> {
           }))),
           ...(running ? { opencodeBridge: await local('/local/opencode/status', {}).catch(() => 'not checked') } : {}),
           cursorHooks: await installedCursorHooks(cursorHooksFile(), dataDir).catch(() => undefined) ?? 'not installed',
-          smoke: 'Approve a bounded managed turn in the room UI; doctor never starts inference',
+          // 0.5.0 took the setting away: every room runs its own agents' turns, and the owner approves the plan.
+          ...(process.env.CONVEROOM_APPROVALS !== undefined
+            ? { approvals: 'CONVEROOM_APPROVALS is set and has no effect. Remove it: a room no longer asks before each turn, only for its plan' } : {}),
+          smoke: 'Open a room with a small goal in Converoom and approve its plan; doctor never starts inference',
         },
         null,
         2,
@@ -205,7 +210,9 @@ export async function main(argv = process.argv.slice(2)): Promise<void> {
       );
     });
     const storage = await credentialStorage(), moved = await migrateCredentials(dataDir);
-    const runtime = await createRuntime(dataDir).catch(async (e) => {
+    // A folder that was never set up has no upgrade step, so its first start on this version creates the store. Done here, under the
+    // runtime lock, to say what was carried over.
+    const [clean, runtime] = await (async () => [startClean(dataDir), await createRuntime(dataDir)] as const)().catch(async (e) => {
         await lock.close();
         await unlink(lockPath).catch(() => {});
         throw e;
@@ -253,6 +260,7 @@ export async function main(argv = process.argv.slice(2)): Promise<void> {
           pairingCode +
           '\nCredential storage: ' + storage.store + (storage.reason ? ' (' + storage.reason + ')' : '') + '. ' + storage.limits +
           (moved ? '\nMoved ' + moved + ' saved credential' + (moved === 1 ? '' : 's') + ' into Windows Credential Manager.' : '') +
+          (clean ? '\n' + cleanStartLines(dataDir, clean).join('\n') : '') +
           '\nCtrl+C stops the runtime.',
       );
       if (sharedOptions) console.log('Shared listener at ' + sharedServer!.url + '\nExpected private origin: ' + sharedOptions.origin +
@@ -295,7 +303,7 @@ export async function main(argv = process.argv.slice(2)): Promise<void> {
     console.log(
       'Installed stable runtime: ' +
         (await ensureInstalled(dataDir)) +
-        '\nRun doctor; sign in through your native agent client; start the runtime; connect a product; pair the browser; create and close a bounded smoke room. Agent setup: docs/AGENT_SUPPORT.md',
+        '\nRun doctor; sign in through your native agent client; start the runtime; connect a product; pair the browser; open a room with a small goal, then close it. Agent setup: docs/AGENT_SUPPORT.md',
     );
     return;
   }
@@ -418,7 +426,7 @@ export async function main(argv = process.argv.slice(2)): Promise<void> {
   }
   if (command === 'restore') {
     const input = flag('--input');
-    if (!input || existsSync(join(dataDir, 'converoom.sqlite')))
+    if (!input || [STORE_FILE, OLD_STORE_FILE].some((file) => existsSync(join(dataDir, file))))
       throw new Error('Restore requires --input and an empty data directory');
     await restoreHistory(resolve(input), dataDir);
     console.log('Read-only history restored. Re-register local execution resources.');

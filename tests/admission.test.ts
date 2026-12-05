@@ -5,6 +5,7 @@ import { join } from 'node:path';
 import { createRuntime } from '../apps/daemon/src/runtime.js';
 import { scopeDigest } from '../packages/store/src/index.js';
 import type { Actor, ToolArgs, Turn } from '../packages/shared/src/contracts.js';
+import { asLocalCopy } from './local-copy.js';
 const owner: Actor = { kind: 'human', principalId: 'owner', ownerId: 'owner' };
 it('does not execute a changed prompt under a previous execution grant', async () => {
   const dir = await mkdtemp(join(tmpdir(), 'converoom-admission-'));
@@ -38,7 +39,7 @@ it('does not execute a changed prompt under a previous execution grant', async (
       seatId: seat.id,
       prompt: 'Approved prompt',
     });
-    await call('permission_grant', { requestId: turn.permissionRequestId });
+    expect(runtime.core.store.get<ToolArgs>('permission', String(turn.permissionRequestId))?.status).toBe('granted');
     runtime.core.store.put('turn', String(turn.id), { ...turn, prompt: 'Changed prompt' });
     await new Promise((r) => setTimeout(r, 150));
     expect(prompts).toBe(0);
@@ -66,7 +67,7 @@ it('blocks queued inference from a revoked host principal', async () => {
   });
   try {
     const host: Actor = { kind: 'agent', principalId: 'host', ownerId: 'owner' },
-      room = (await runtime.core.dispatch(host, 'room_create', {
+      room = (await runtime.core.dispatch(owner, 'room_create', {
         title: 'Revocation',
         objective: 'Sender check',
       })) as ToolArgs,
@@ -81,13 +82,15 @@ it('blocks queued inference from a revoked host principal', async () => {
       seatId: seat.id,
       consent: true,
     });
+    // The requester is an agent in the host's seat, which the owner gives it here: no agent tool makes a room.
+    runtime.core.store.put('bridge', 'fixture-host', { ...host, product: 'claude', createdAt: Date.now() });
+    await runtime.core.dispatch(host, 'room_join', { roomId: room.id, role: 'host' });
     const turn = (await runtime.core.dispatch(host, 'turn_request', {
       roomId: room.id,
       seatId: seat.id,
       prompt: 'Queued',
     })) as ToolArgs;
     runtime.core.store.put('revoked', 'host', { at: Date.now() });
-    await runtime.core.dispatch(owner, 'permission_grant', { requestId: turn.permissionRequestId });
     await new Promise((r) => setTimeout(r, 150));
     expect(prompts).toBe(0);
     expect(runtime.core.store.get<Turn>('turn', String(turn.id))?.status).toBe('cancelled');
@@ -117,7 +120,11 @@ it('withdraws the pending approval of a queued turn whose requester is revoked, 
   const store = runtime.core.store;
   try {
     const host: Actor = { kind: 'agent', principalId: 'host', ownerId: 'owner' };
-    const room = await call(host, 'room_create', { title: 'Revocation', objective: 'Sender check' });
+    const made = await call(owner, 'room_create', { title: 'Revocation', objective: 'Sender check' });
+    // The requester is an agent in the host's seat, which the owner gives it here: no agent tool makes a room.
+    store.put('bridge', 'fixture-host', { ...host, product: 'claude', createdAt: Date.now() });
+    await call(host, 'room_join', { roomId: made.id, role: 'host' });
+    const room = asLocalCopy(store, made);
     const seat = await call(owner, 'seat_add', { roomId: room.id, name: 'Worker', product: 'codex', mode: 'managed' });
     await call(owner, 'seat_consent', { roomId: room.id, seatId: seat.id, consent: true });
     const turn = await call(host, 'turn_request', { roomId: room.id, seatId: seat.id, prompt: 'Queued' });
@@ -178,7 +185,6 @@ it('awaits in-flight session initialisation before closing the store on shutdown
       });
     await call('seat_consent', { roomId: room.id, seatId: seat.id, consent: true });
     const turn = await call('turn_request', { roomId: room.id, seatId: seat.id, prompt: 'Task' });
-    await call('permission_grant', { requestId: turn.permissionRequestId });
     for (let i = 0; i < 100 && !initialising; i++) await new Promise((r) => setTimeout(r, 10));
     expect(initialising).toBe(true);
     await runtime.stop();

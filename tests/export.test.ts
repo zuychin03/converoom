@@ -4,6 +4,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createRuntime } from '../apps/daemon/src/runtime.js';
 import { scopeDigest, createStore } from '../packages/store/src/index.js';
+import { STORE_FILE } from '../packages/store/src/open.js';
 import type { Actor, ToolArgs, Event } from '../packages/shared/src/contracts.js';
 const owner: Actor = { kind: 'human', principalId: 'owner', ownerId: 'owner' };
 it('exports every ordered event and binds event provenance to the export digest', async () => {
@@ -60,7 +61,7 @@ it('backs up a consistent database and immutable content files together', async 
     await writeFile(join(dir, 'artefacts', 'fixture.json'), 'immutable fixture');
     const path = join(dir, 'saved');
     await runtime.core.dispatch(owner, 'backup_request', { path });
-    const restored = createStore(join(path, 'converoom.sqlite'));
+    const restored = createStore(join(path, STORE_FILE));
     expect(restored.get('room', String(room.id))).toMatchObject({ title: 'Backup' });
     restored.close();
     expect(await readFile(join(path, 'artefacts', 'fixture.json'), 'utf8')).toBe(

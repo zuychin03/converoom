@@ -62,9 +62,10 @@ it('wakes an attached Claude Code session through its channel and ends the attac
     expect(claude.getInstructions()).toContain('room_inbox');
     expect(codex.getServerCapabilities()?.experimental).toBeUndefined();
 
-    const room = (await call(claude, 'room_create', { title: 'Channel room', objective: 'Wake the host', product: 'claude', clientKey: 'create' }))
-      .value.result as ToolArgs;
-    const human = humanIdentity(runtime), seatId = String(room.hostSeatId);
+    // The owner's room, which the chat joins.
+    const human = humanIdentity(runtime);
+    const room = await runtime.core.dispatch(human, 'room_create', { title: 'Channel room', objective: 'Wake the chat' }) as ToolArgs;
+    const seatId = String(((await call(claude, 'room_join', { roomId: room.id, clientKey: 'join' })).value.result as ToolArgs).id);
     await runtime.core.dispatch(human, 'push_bridge_enable', { bridge: 'claude' });
     const request = await until(async () => {
       const r = await call(claude, 'seat_attach', { roomId: room.id, clientKey: 'attach' });

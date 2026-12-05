@@ -1,9 +1,8 @@
 import { redactPublic } from '../../store/src/index.js';
-import type { Event, Review, ToolArgs } from '../../shared/src/contracts.js';
+import type { Review, ToolArgs } from '../../shared/src/contracts.js';
 
 export interface BriefInput {
   room: ToolArgs;
-  decision?: Event;
   interactions: ToolArgs[];
   seats: ToolArgs[];
   candidate: ToolArgs;
@@ -21,18 +20,11 @@ const list = (v: unknown) => (Array.isArray(v) ? v : []);
 export function prBrief(x: BriefInput): string {
   const seat = (id: unknown) => inline(x.seats.find((s) => s.id === id)?.name) || 'a seat';
   const open = x.interactions.filter((i) => i.status !== 'resolved');
-  const d = (x.decision?.data ?? {}) as ToolArgs;
   const out = [
     '# ' + (inline(x.room.title) || 'Converoom room'), '',
     ...(x.room.objective ? [inline(x.room.objective), ''] : []),
     `Branch ${code(x.branch)} at commit ${code(x.commit)}, based on ${code(x.base)}. It holds candidate ${code(x.candidate.id)} with result ${
       code(x.candidate.resultDigest)}, committed as ${inline(x.author.name)} <${inline(x.author.email)}>. Converoom did not push it.`, '',
-    '## Decision', '',
-    ...(x.decision ? [
-      `Proposed in room event #${x.decision.seq}; the room is in its ${inline(String(x.room.phase ?? 'deliberation').replaceAll('_', ' '))} phase.`, '',
-      ...String(d.decision ?? '').split('\n').map((line) => '> ' + line), '',
-      ...(list(d.dissent).length ? ['Dissent:', '', ...list(d.dissent).map((v) => '- ' + inline(typeof v === 'string' ? v : JSON.stringify(v))), ''] : []),
-    ] : ['No decision was proposed in this room.', '']),
     '## Obligations', '',
     `${x.interactions.length - open.length} resolved, ${open.length} open.`, '',
     ...open.map((i) => `- ${inline(i.intent ?? 'request')} for ${seat(i.recipientId)}, ${inline(i.status)}`),

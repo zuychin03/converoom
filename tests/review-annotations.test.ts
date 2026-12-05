@@ -5,7 +5,6 @@ import { join } from 'node:path';
 import { createRuntime } from '../apps/daemon/src/runtime.js';
 import { run } from '../packages/adapters/src/process.js';
 import { exportTranscript, type RoomExport } from '../packages/core/src/transcript.js';
-import { validateToolArgs } from '../packages/mcp/src/tools.js';
 import type { Actor, Event, Review, Runtime, ToolArgs, Turn } from '../packages/shared/src/contracts.js';
 
 const owner: Actor = { kind: 'human', principalId: 'owner', ownerId: 'owner' };
@@ -80,10 +79,6 @@ it('checks each line comment against the exact submitted or previous file before
     .rejects.toMatchObject({ code: 'annotation' });
   expect(store().list('review')).toEqual([]);
   expect(store().get<ToolArgs>('task', room.id + ':change')?.status).toBe('submitted');
-  expect(() => validateToolArgs('review_submit', { roomId: 'r', manifestId: 'm', verdict: 'reject', reason: 'x', clientKey: 'k',
-    annotations: [comment({ path: 'README.md', side: 'left', digest: 'd' })] })).toThrow('Invalid');
-  expect(() => validateToolArgs('review_submit', { roomId: 'r', manifestId: 'm', verdict: 'reject', reason: 'x', clientKey: 'k',
-    annotations: [comment({ path: 'README.md', side: 'result', digest: 'd' })] })).not.toThrow();
 });
 
 it('records line comments with their quoted lines and gives them to the first turn of the rework attempt', async () => {
@@ -114,7 +109,6 @@ it('records line comments with their quoted lines and gives them to the first tu
   expect(String(first.prompt).split('\n').filter(Boolean)).toEqual(notes);
   expect(first.reworkReviewId).toBe(review.id);
   expect(store().get<ToolArgs>('permission', String(first.permissionRequestId))?.scope).toMatchObject({ prompt: first.prompt });
-  await call('permission_grant', { requestId: first.permissionRequestId });
   await expect.poll(() => store().get<Turn>('turn', String(first.id))?.status).toBe('completed');
   expect(prompts.at(-1)).toContain('   Comment: Keep the original casing');
   await expect.poll(() => store().get<ToolArgs>('attempt', String(rework.id))?.status).toBe('completed');

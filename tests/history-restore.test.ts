@@ -8,6 +8,7 @@ import { createRuntime } from '../apps/daemon/src/runtime.js';
 import { createServer, humanIdentity } from '../apps/daemon/src/server.js';
 import { humanCommand } from '../apps/cli/src/human.js';
 import { createStore, scopeDigest } from '../packages/store/src/index.js';
+import { STORE_FILE } from '../packages/store/src/open.js';
 import type { Event, ToolArgs } from '../packages/shared/src/contracts.js';
 type History = { schemaVersion: number; digest: string; records: { kind: string; id: string; value: ToolArgs }[]; events: Event[] };
 const run = promisify(execFile);
@@ -61,7 +62,7 @@ it('keeps the HTTP export digest valid across every kind of transport redaction'
     const input = join(dir, 'input.json'), target = join(dir, 'target');
     await writeFile(input, JSON.stringify(e, null, 2));
     await restore(input, target);
-    const restored = createStore(join(target, 'converoom.sqlite'));
+    const restored = createStore(join(target, STORE_FILE));
     try {
       expect(JSON.stringify(restored.events(String(room.id)))).toContain('Visible answer');
       expect(JSON.stringify([restored.events(String(room.id)), restored.get('seat', String(seat.id))])).not.toMatch(/fixture-secret|SECRET/);
@@ -78,7 +79,10 @@ it('restores a valid redacted HTTP export as read-only history and refuses to re
     const seat = await runtime.core.dispatch(owner, 'seat_add', { roomId: room.id, product: 'codex', mode: 'managed', name: 'Historical worker' }) as ToolArgs;
     runtime.core.store.put('seat', String(seat.id), { ...seat, apiKey: 'fixture-only' });
     await runtime.core.dispatch(owner, 'seat_consent', { roomId: room.id, seatId: seat.id, consent: true });
-    const plan = await runtime.core.dispatch(owner, 'round_robin_propose', { roomId: room.id, seatIds: [seat.id], rounds: 1, prompt: 'Keep going' }) as ToolArgs;
+    // An export made by an earlier version can hold a round robin that was still running.
+    const plan = { id: 'earlier-plan', roomId: room.id, seatIds: [seat.id], rounds: 1, prompt: 'Keep going', digest: 'fixture', status: 'running',
+      proposedBy: owner.principalId, createdAt: Date.now(), turnIds: ['earlier-turn'] };
+    runtime.core.store.put('round_robin', plan.id, plan);
     runtime.core.store.append(String(room.id), 'fixture', 'owner', { apiKey: 'fixture-only', nested: { credential: 'fixture-only' }, visible: 'Keep this' });
     const e = await humanCommand(server.url, 'history-fixture', 'room_export', { roomId: room.id }) as History;
     expect(e.digest).toBe(scopeDigest({ records: e.records, events: e.events }));
@@ -86,17 +90,17 @@ it('restores a valid redacted HTTP export as read-only history and refuses to re
     const input = join(dir, 'input.json'), target = join(dir, 'target');
     await writeFile(input, JSON.stringify(e));
     await restore(input, target);
-    let restored = createStore(join(target, 'converoom.sqlite'));
+    let restored = createStore(join(target, STORE_FILE));
     expect(restored.get('room', String(room.id))).toMatchObject({ lifecycle: 'archived', phase: 'deliberation' });
     expect(restored.get('room', String(room.id))).not.toHaveProperty('status');
     expect(restored.get('seat', String(seat.id))).toMatchObject({ status: 'left', consent: false });
-    expect(restored.get('round_robin', String(plan.id))).toMatchObject({ status: 'stopped', turnIds: [expect.any(String)] });
+    expect(restored.get('round_robin', plan.id)).toMatchObject({ status: 'stopped', turnIds: ['earlier-turn'] });
     expect(restored.get('identity', 'human')).toMatchObject(owner);
     expect(restored.events(String(room.id))).toHaveLength(e.events.length);
     expect(restored.list('bridge')).toHaveLength(0);
     restored.close();
     await expect(restore(input, target)).rejects.toThrow();
-    restored = createStore(join(target, 'converoom.sqlite'));
+    restored = createStore(join(target, STORE_FILE));
     expect(restored.get('room', String(room.id))).toMatchObject({ title: 'Redacted roundtrip' });
     restored.close();
     const records = e.records.map((r) => r.kind !== 'room' ? r : { ...r, value: { ...r.value, status: 'closed', lifecycle: undefined, phase: undefined } });
@@ -104,7 +108,7 @@ it('restores a valid redacted HTTP export as read-only history and refuses to re
     legacy.digest = scopeDigest({ records: legacy.records, events: legacy.events });
     await writeFile(input, JSON.stringify(legacy));
     await restore(input, older);
-    restored = createStore(join(older, 'converoom.sqlite'));
+    restored = createStore(join(older, STORE_FILE));
     expect(restored.get('room', String(room.id))).toMatchObject({ lifecycle: 'archived', phase: 'deliberation' });
     expect(restored.get('room', String(room.id))).not.toHaveProperty('status');
     restored.close();

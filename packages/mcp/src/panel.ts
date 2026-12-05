@@ -2,7 +2,7 @@
 // reads only through the room_panel tool and sends every approval to the paired browser.
 export const PANEL_URI = 'ui://converoom/room-panel.html';
 export const PANEL_MIME = 'text/html;profile=mcp-app';
-export const PANEL_TOOLS: ReadonlySet<string> = new Set(['room_create', 'room_join', 'room_panel']);
+export const PANEL_TOOLS: ReadonlySet<string> = new Set(['room_open', 'room_join', 'room_panel']);
 
 export function supportsPanel(capabilities: { extensions?: Record<string, unknown> } | undefined): boolean {
   const ui = capabilities?.extensions?.['io.modelcontextprotocol/ui'] as { mimeTypes?: unknown } | undefined;

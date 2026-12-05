@@ -6,7 +6,7 @@ import { tmpdir } from 'node:os';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
 import { createRuntime } from '../apps/daemon/src/runtime.js';
-import { createServer, issueBridgeCredential } from '../apps/daemon/src/server.js';
+import { createServer, humanIdentity, issueBridgeCredential } from '../apps/daemon/src/server.js';
 import type { ToolArgs } from '../packages/shared/src/contracts.js';
 it('runs the same stdio room corpus for all eight vendor bridge identities', async () => {
   const dir = await mkdtemp(join(tmpdir(), 'converoom-mcp-')),
@@ -18,10 +18,12 @@ it('runs the same stdio room corpus for all eight vendor bridge identities', asy
     expect(r.isError).not.toBe(true);
     return JSON.parse((r.content as { text: string }[])[0].text).result as ToolArgs;
   };
+  const owner = humanIdentity(runtime), own = (name: string, args: ToolArgs) => runtime.core.dispatch(owner, name, args) as Promise<ToolArgs>;
   try {
     await writeFile(join(dir, 'runtime.json'), JSON.stringify({ url: server.url }));
     await mkdir(join(dir, 'clients'));
-    let firstRoom = '';
+    // The owner's room. Each connected chat joins it, posts, reads, and answers one turn the owner asks for.
+    const room = await own('room_create', { title: 'Common contract', objective: 'One corpus for every bridge' });
     for (const product of ['codex', 'cursor', 'claude', 'opencode', 'antigravity', 'kiro', 'qoder', 'grok'] as const) {
       const credential = issueBridgeCredential(runtime, product);
       await writeFile(join(dir, 'clients', product + '.json'), JSON.stringify(credential));
@@ -41,38 +43,25 @@ it('runs the same stdio room corpus for all eight vendor bridge identities', asy
         }),
       );
       clients.push(c);
-      expect((await c.listTools()).tools.some((t) => t.name === 'room_create')).toBe(true);
-      const room = await call(c, 'room_create', {
-        title: product + ' room',
-        objective: 'Common contract',
-        product,
-        clientKey: 'create',
-      });
-      expect(room.appUrl).toContain('/?room=');
-      let targetId: string;
-      if (!firstRoom) { firstRoom = String(room.id); targetId = String(room.hostSeatId); }
-      else
-        targetId = String((await call(c, 'room_join', {
-          roomId: firstRoom,
-          name: product,
-          product,
-          clientKey: 'join',
-        })).id);
-      await call(c, 'room_post', {
-        roomId: firstRoom,
-        text: product + ' public position',
-        clientKey: 'post',
-      });
-      const read = await call(c, 'room_read', { roomId: firstRoom, cursor: 0 });
+      const tools = (await c.listTools()).tools.map((t) => t.name);
+      expect([tools.includes('room_open'), tools.includes('room_create')]).toEqual([true, false]);
+      const seat = await call(c, 'room_join', { roomId: room.id, name: product, clientKey: 'join' });
+      expect(seat).toMatchObject({ product, mode: 'polling', role: 'member' });
+      expect(seat.appUrl).toContain('/?room=');
+      await call(c, 'room_post', { roomId: room.id, text: product + ' public position', clientKey: 'post' });
+      const read = await call(c, 'room_read', { roomId: room.id, cursor: 0 });
       expect(JSON.stringify(read)).toContain(product + ' public position');
-      const turn = await call(clients[0], 'turn_request', { roomId: firstRoom, seatId: targetId,
-        prompt: 'Public polling response', clientKey: 'request-' + product });
-      await call(c, 'turn_claim', { roomId: firstRoom, turnId: turn.id, clientKey: 'claim' });
-      expect(await call(c, 'turn_complete', { roomId: firstRoom, turnId: turn.id,
+      const turn = await own('turn_request', { roomId: room.id, seatId: seat.id, prompt: 'Public polling response' });
+      await call(c, 'turn_claim', { roomId: room.id, turnId: turn.id, clientKey: 'claim' });
+      expect(await call(c, 'turn_complete', { roomId: room.id, turnId: turn.id,
         text: product + ' completed polling turn', clientKey: 'complete' })).toMatchObject({ status: 'completed' });
-      if (product !== 'codex') await call(c, 'room_leave', { roomId: firstRoom, clientKey: 'leave' });
+      await call(c, 'room_leave', { roomId: room.id, clientKey: 'leave' });
     }
-    await call(clients[0], 'room_close', { roomId: firstRoom, clientKey: 'close' });
+    // One chat opens a room of its own. Nothing starts: this runtime has no scheduler.
+    const opened = await call(clients[0], 'room_open', { goal: 'Agree the contract', team: [{ product: 'claude' }], clientKey: 'open' });
+    expect(opened.appUrl).toContain('/?room=');
+    expect((opened.team as ToolArgs[]).map((m) => [m.product, m.lead])).toEqual([['codex', true], ['claude', undefined]]);
+    await own('room_close', { roomId: room.id });
   } finally {
     for (const c of clients) await c.close();
     await server.close();

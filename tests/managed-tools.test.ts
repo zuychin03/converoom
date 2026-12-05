@@ -62,7 +62,6 @@ it.each([false, true])('revokes a managed bridge and closes its worker when file
   try {
     await writeFile(join(dir, 'runtime.json'), JSON.stringify({ url: server.url }));
     const turn = await call('turn_request', { roomId: room.id, seatId: seat.id, prompt: 'Post through room tools' });
-    await call('permission_grant', { requestId: turn.permissionRequestId });
     await expect.poll(() => bridge).toBeDefined();
     await expect.poll(() => runtime.core.store.get<Turn>('turn', String(turn.id))?.status, { timeout: 15000 }).toBe('completed');
     expect(workerError).toBeUndefined();

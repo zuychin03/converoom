@@ -8,6 +8,10 @@ export const MANAGED_TOOLS = new Set([
   'task_get', 'task_heartbeat', 'artefact_get', 'checkpoint_list', 'checkpoint_diff', 'permission_request', 'runtime_capabilities',
   'session_context_import', 'session_context_list', 'session_context_get', 'thread_list',
   'shared_artefact_get', 'shared_artefact_list',
+  // V2: the core accepts the plan only from the room's lead.
+  'plan_submit',
+  // The daemon accepts a verdict only from the reviewer the plan names for that submission.
+  'review_verdict', 'artefact_diff',
 ]);
 export interface ManagedScope {
   roomId: string;

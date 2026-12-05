@@ -5,8 +5,10 @@ import { tmpdir } from 'node:os';
 import { createRuntime } from '../apps/daemon/src/runtime.js';
 import { createServer, humanIdentity } from '../apps/daemon/src/server.js';
 import { createStore, scopeDigest } from '../packages/store/src/index.js';
-import { advanceTurnPolicies, createCore, exhaustBudgets } from '../packages/core/src/index.js';
+import { advanceTurnPolicies, createCore } from '../packages/core/src/index.js';
 import type { Actor, Core, HumanMembership, Room, Seat, Store, ToolArgs, Turn } from '../packages/shared/src/contracts.js';
+import { asLocalCopy } from './local-copy.js';
+
 
 const owner: Actor = { kind: 'human', principalId: 'owner-principal', ownerId: 'owner' };
 const guest: Actor = { kind: 'human', principalId: 'guest-principal', ownerId: 'guest' };
@@ -23,13 +25,11 @@ afterEach(() => store.close());
 const AUTHORITY: Record<string, string[]> = {
   'seat.joined': ['id', 'role', 'mode'],
   'seat.consent': ['seatId', 'consent'],
-  'seat.profile': ['seatId', 'profile', 'previous'],
   'policy.changed': ['version', 'previousVersion', 'policy'],
   'permission.requested': ['id', 'action', 'scope', 'scopeDigest', 'expiresAt'],
   'permission.granted': ['requestId', 'action', 'scope', 'scopeDigest', 'expiresAt'],
   'permission.denied': ['requestId', 'action', 'scopeDigest', 'expiresAt'],
   'permission.cancelled': ['requestId', 'action', 'scopeDigest'],
-  'host.transferred': ['requestId', 'seatId', 'previousSeatId', 'scopeDigest'],
   'membership.invited': ['invitationId', 'role', 'expiresAt'],
   'membership.pending': ['memberId', 'generation', 'expiresAt'],
   'membership.confirmed': ['memberId', 'generation', 'role'],
@@ -42,14 +42,15 @@ it('records the human actor, an action digest, scope, expiry and policy for ever
   const reviewer = await call<Seat>('seat_add', { roomId: room.id, product: 'codex', mode: 'managed', name: 'Reviewer' });
   await call<Seat>('seat_add', { roomId: room.id, product: 'codex', mode: 'managed', name: 'Lead', role: 'host' });
   for (const seat of [worker, reviewer]) await call('seat_consent', { roomId: room.id, seatId: seat.id, consent: true });
-  await call('seat_profile_set', { roomId: room.id, seatId: worker.id, profile: { effort: 'high' } });
   await call('policy_update', { roomId: room.id, policy: { maxMessages: 30 } });
-  const granted = await call<Turn>('turn_request', { roomId: room.id, seatId: worker.id, prompt: 'Review' });
-  await call('permission_grant', { requestId: granted.permissionRequestId });
-  const denied = await call<Turn>('turn_request', { roomId: room.id, seatId: reviewer.id, prompt: 'Challenge' });
-  await call('permission_deny', { requestId: denied.permissionRequestId });
-  const transfer = await call<ToolArgs>('host_transfer_request', { roomId: room.id, seatId: worker.id });
-  await call('host_transfer_confirm', { requestId: transfer.id });
+  // The runtime starts the owner's own turns itself. What still asks him is a tool request that reaches outside the turn's folder.
+  const turn = await call<Turn>('turn_request', { roomId: room.id, seatId: worker.id, prompt: 'Review' });
+  store.put('turn', turn.id, { ...store.get<Turn>('turn', turn.id)!, status: 'running' });
+  const ask = (path: string) => call<ToolArgs>('permission_request', { roomId: room.id, action: 'vendor_tool', summary: 'Native tool',
+    scope: { turnId: turn.id, product: worker.product, request: { toolCall: { kind: 'edit', locations: [{ path }] } } } },
+    { kind: 'agent', principalId: worker.principalId, ownerId: owner.ownerId });
+  await call('permission_grant', { requestId: (await ask(join(tmpdir(), 'elsewhere', 'granted.txt'))).id });
+  await call('permission_deny', { requestId: (await ask(join(tmpdir(), 'elsewhere', 'denied.txt'))).id });
   const invitation = await call<{ code: string }>('membership_invite', { roomId: room.id, displayName: 'Guest', role: 'participant', clientKey: 'invite' });
   const member = await call<HumanMembership>('membership_redeem', { roomId: room.id, code: invitation.code }, guest);
   await call('membership_confirm', { roomId: room.id, memberId: member.id, expectedGeneration: member.generation });
@@ -67,20 +68,26 @@ it('records the human actor, an action digest, scope, expiry and policy for ever
       expect(actionDigest, type).toBe(scopeDigest(content));
       expect(policyVersion, type).toEqual(expect.any(Number));
       for (const field of fields) expect(content, type + ' ' + field).toHaveProperty(field);
-      expect([owner.principalId, guest.principalId], type).toContain(e.actorId);
+      // A grant the runtime gives names its standing rule, and a tool request is recorded as the seat that asked.
+      if (e.actorId === 'runtime') expect([type, content.rule]).toEqual(['permission.granted', 'own_turn']);
+      else if (e.actorId === worker.principalId) expect(type).toBe('permission.requested');
+      else expect([owner.principalId, guest.principalId], type).toContain(e.actorId);
     }
   }
+  expect(events.filter((e) => e.type === 'permission.granted').map((e) => e.actorId)).toEqual(['runtime', owner.principalId]);
 });
 
 it.each<[string, (turn: Turn, lead: Actor) => unknown, (lead: Actor) => string]>([
   ['its turn is cancelled', (turn) => call('turn_cancel', { roomId: room.id, turnId: turn.id }), () => owner.principalId],
   ['the room closes', () => call('room_close', { roomId: room.id }), () => owner.principalId],
-  ['the agent host stops the round robin it proposed', async (turn, lead) => {
-    await call('round_robin_propose', { roomId: room.id, seatIds: [turn.seatId], rounds: 1, prompt: 'Debate' }, lead);
-    await call('round_robin_stop', { roomId: room.id }, lead);
-  }, (lead) => lead.principalId],
-  ['a room budget is used up', () => exhaustBudgets(store, room.id, Date.now() + 86400000), () => 'runtime'],
+  ['the agent in the host seat cancels the turn it asked for', (turn, lead) => call('turn_cancel', { roomId: room.id, turnId: turn.id }, lead), (lead) => lead.principalId],
+  // A local copy has no time limit. Its message limit is the budget its owner allowed, and here one message uses it up.
+  ['a room budget is used up', async () => {
+    await call('policy_update', { roomId: room.id, policy: { maxMessages: 1 } });
+    await call('room_post', { roomId: room.id, text: 'The one message this room may hold' });
+  }, () => 'runtime'],
 ])('records who withdrew a pending approval, and what it covered, when %s', async (_, stop, actor) => {
+  asLocalCopy(store, room);
   const worker = await call<Seat>('seat_add', { roomId: room.id, product: 'codex', mode: 'managed', name: 'Worker' });
   const host = await call<Seat>('seat_add', { roomId: room.id, product: 'claude', mode: 'polling', name: 'Lead', role: 'host' });
   await call('seat_consent', { roomId: room.id, seatId: worker.id, consent: true });
@@ -99,6 +106,7 @@ it.each<[string, (turn: Turn, lead: Actor) => unknown, (lead: Actor) => string]>
 });
 
 it('records the runtime, and what the request covered, when a turn approval expires unanswered', async () => {
+  asLocalCopy(store, room);
   const worker = await call<Seat>('seat_add', { roomId: room.id, product: 'codex', mode: 'managed', name: 'Worker' });
   await call('seat_consent', { roomId: room.id, seatId: worker.id, consent: true });
   const turn = await call<Turn>('turn_request', { roomId: room.id, seatId: worker.id, prompt: 'Review' });
@@ -118,7 +126,6 @@ it('refuses every authority change from an agent, so agent tools cannot add to o
   await call('seat_consent', { roomId: room.id, seatId: seat.id, consent: true });
   const agent: Actor = { kind: 'agent', principalId: seat.principalId, ownerId: owner.ownerId };
   const turn = await call<Turn>('turn_request', { roomId: room.id, seatId: seat.id, prompt: 'Review' });
-  const transfer = await call<ToolArgs>('host_transfer_request', { roomId: room.id, seatId: seat.id });
   const invitation = await call<{ id: string }>('membership_invite', { roomId: room.id, displayName: 'Guest', role: 'participant', clientKey: 'invite' });
   const before = store.events(room.id, 0, 1000).length;
   const attempts: [string, ToolArgs][] = [
@@ -126,7 +133,6 @@ it('refuses every authority change from an agent, so agent tools cannot add to o
     ['policy_update', { roomId: room.id, policy: { maxMessages: 5 } }],
     ['permission_grant', { requestId: turn.permissionRequestId }],
     ['permission_deny', { requestId: turn.permissionRequestId }],
-    ['host_transfer_confirm', { requestId: transfer.id }],
     ['membership_invite', { roomId: room.id, displayName: 'Other', role: 'participant', clientKey: 'agent-invite' }],
     ['invitation_revoke', { roomId: room.id, invitationId: invitation.id }],
     ['owner_consent_update', { roomId: room.id, seatId: seat.id, allowedSenderOwnerIds: [], maxTurns: 1, maxTurnMs: 1000 }],

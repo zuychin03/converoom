@@ -75,7 +75,7 @@ async function approvals(onPermission: PermissionHandler, sessionId: string, cwd
     const reply = (body: ToolArgs) => JSON.stringify({ jsonrpc: '2.0', id: message.id, ...body });
     const json = (body: ToolArgs) => { response.writeHead(200, { 'content-type': 'application/json' }).end(reply(body)); };
     if (message.method === 'initialize') json({ result: { protocolVersion: message.params?.protocolVersion ?? '2025-06-18',
-      capabilities: { tools: {} }, serverInfo: { name: APPROVALS, version: '0.3.2' } } });
+      capabilities: { tools: {} }, serverInfo: { name: APPROVALS, version: '0.5.0' } } });
     else if (message.method === 'ping') json({ result: {} });
     else if (message.method === 'tools/list') json({ result: { tools: [tool] } });
     else if (message.method !== 'tools/call' || message.params?.name !== tool.name) json({ error: { code: -32601, message: 'Method not found' } });

@@ -149,9 +149,11 @@ function senderOwner(store: Store, r: Room, senderId: string) {
   return store.get<Seat>('seat', senderId)?.ownerId ??
     store.list<HumanMembership>('human_membership', { roomId: r.id }).find((m) => m.principalId === senderId)?.ownerId ?? senderId;
 }
-// Mirrors peer wake for managed seats: agents wake a seat only under the room's peer-wake policy, and another owner needs consent.
+// A person's mention wakes a chat, and another owner's needs that chat owner's consent. An agent's never does: Converoom asks each agent for its turns.
 function wakes(store: Store, r: Room, s: Seat, i: Interaction) {
-  if (store.get<Seat>('seat', i.senderId) && r.policy.peerWake !== true) return false;
+  // A notice from the runtime is for the room owner's own chat.
+  if (i.intent === 'notice' && i.senderId === RUNTIME.principalId) return s.ownerId === r.ownerId;
+  if (store.get<Seat>('seat', i.senderId)) return false;
   const from = senderOwner(store, r, i.senderId);
   if (from === s.ownerId) return true;
   const consent = store.get<OwnerConsent>('owner_consent', s.id);

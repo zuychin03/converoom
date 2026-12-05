@@ -15,16 +15,15 @@ afterEach(() => store.close());
 
 it('gives an agent that names no product a seat for the product its connection was registered as', async () => {
   const opencode = connection('p-opencode', 'opencode'), claude = connection('p-claude', 'claude');
-  const room = await call<Room>('room_create', { title: 'Products', objective: 'Seat the right product' }, opencode);
-  expect(store.get<Seat>('seat', String(room.hostSeatId))).toMatchObject({ product: 'opencode', name: 'Host' });
+  const room = await call<Room>('room_create', { title: 'Products', objective: 'Seat the right product' });
+  expect(await call<Seat>('room_join', { roomId: room.id }, opencode)).toMatchObject({ product: 'opencode', name: 'opencode' });
   expect(await call<Seat>('room_join', { roomId: room.id, name: 'Claude' }, claude)).toMatchObject({ product: 'claude' });
 });
 
-it('keeps a product the agent names, and codex for an agent with no registered connection', async () => {
+it('keeps a product the agent names, and refuses an agent with no registered connection', async () => {
   const opencode = connection('p-opencode', 'opencode');
-  const room = await call<Room>('room_create', { title: 'Named', objective: 'Keep the named product', product: 'cursor' }, opencode);
-  expect(store.get<Seat>('seat', String(room.hostSeatId))).toMatchObject({ product: 'cursor' });
+  const room = await call<Room>('room_create', { title: 'Named', objective: 'Keep the named product' });
+  expect(await call<Seat>('room_join', { roomId: room.id, product: 'cursor' }, opencode)).toMatchObject({ product: 'cursor' });
   const loose: Actor = { kind: 'agent', principalId: 'p-loose', ownerId: 'owner' };
-  const other = await call<Room>('room_create', { title: 'Loose', objective: 'Fall back to codex' }, loose);
-  expect(store.get<Seat>('seat', String(other.hostSeatId))).toMatchObject({ product: 'codex' });
+  await expect(call('room_join', { roomId: room.id }, loose)).rejects.toMatchObject({ code: 'membership' });
 });

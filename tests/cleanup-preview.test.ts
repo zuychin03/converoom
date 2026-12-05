@@ -120,19 +120,6 @@ it('removes only what the confirmed preview listed and refuses one that changed'
   await expect(call('workspace_cleanup', { preview: (await preview()).code, confirm: true })).rejects.toThrow(/nothing/i);
 });
 
-it('keeps the checkouts of an unfinished candidate apply and removes those of an applied one', async () => {
-  const candidate = (id: string, status: string) => core.store.put('candidate', id, { id, roomId: room.id, status, createdAt: Date.now() - 1000 });
-  candidate('applied-one', 'applied');
-  candidate('stuck-one', 'uncertain');
-  for (const name of ['apply-applied-one', 'apply-foundation-applied-one', 'apply-stuck-one'])
-    await mkdir(join(data, 'workspaces', name), { recursive: true });
-  exported();
-  const entries = byName(await preview());
-  for (const name of ['apply-applied-one', 'apply-foundation-applied-one'])
-    expect(entries.get(name)).toMatchObject({ kind: 'candidate', id: 'applied-one', removable: true });
-  expect(entries.get('apply-stuck-one')).toMatchObject({ kind: 'candidate', removable: false, reason: 'uncertain' });
-});
-
 it('counts an export only when it was taken after the work', async () => {
   exported();
   const submitted = await submit('a');

@@ -1,0 +1,564 @@
+import { randomUUID } from 'node:crypto';
+import {
+  ConveroomError as E,
+  ENDED_ROOMS,
+  requiredString as str,
+  type Actor,
+  type Conductor,
+  type Core,
+  type OwnerConsent,
+  type PartState,
+  type Plan,
+  type PlanCheck,
+  type PlanPart,
+  type Room,
+  type RoomPhase,
+  type RoomResult,
+  type Seat,
+  type SkipReason,
+  type Store,
+  type ToolArgs,
+  type Turn,
+} from '../../shared/src/contracts.js';
+import { redactPublic, scopeDigest } from '../../store/src/index.js';
+import { authority } from './audit.js';
+import { turnsAsked } from './membership.js';
+import type { Permission } from './index.js';
+
+// V2: the conductor moves a room from its goal to a result. The agents decide what is said, planned and built; the runtime
+// decides when each step starts, so nothing waits for the owner except the plan.
+export const MAX_PARTS = 8;
+const ENDED = ['completed', 'failed', 'cancelled', 'uncertain'];
+const RUNTIME = { principalId: 'runtime' };
+type QueueTurn = (store: Store, a: Actor, r: Room, s: Seat | undefined, x: ToolArgs, extra?: Partial<Turn>) => Turn;
+type CancelTurn = (store: Store, a: Pick<Actor, 'principalId'>, t: Turn, error: string, reason: string) => void;
+// P5: a seat of another owner is asked only inside that owner's standing consent, and the room does not wait for it. It needs a turn of
+// at least OUTSIDE_TURN_MS, its agent must have been heard from within OUTSIDE_AWAY_MS, and its turn must start within OUTSIDE_START_MS.
+export const OUTSIDE_TURN_MS = 60000, OUTSIDE_AWAY_MS = 90000, OUTSIDE_START_MS = 60000;
+const NOT_STARTED = 'Not started in time by its owner\'s Converoom';
+const WHY: Record<SkipReason, string> = {
+  no_consent: 'its owner has not given standing consent for turns the room owner asks',
+  budget: 'the turns its owner allows in this room are used up',
+  turn_time: 'its owner allows less than one minute for a turn',
+  away: 'its owner\'s Converoom is not connected to this room',
+  not_started: 'it did not start its turn within one minute, so its owner may still have to accept it',
+  declined: 'its turn was declined or cancelled',
+  failed: 'its turn did not finish',
+  no_verdict: 'it ended its turn without a verdict',
+};
+
+const ROUND_ONE = 'Round one of this room\'s discussion. Give your own view on the goal in at most 300 words: the approach you would take, ' +
+  'the main risk, and what you would check first. The other agents are writing their views at the same time, so do not read the room first; ' +
+  'you answer them in the next round.';
+const ROUND_TWO = 'Round two of the discussion. Read the other agents\' views in the recent messages, and with room_read if they are cut short. ' +
+  'In at most 200 words say where you agree, where you disagree and why, and what you would change in the approach.';
+const WRITE_PLAN = 'Write the plan for this room\'s goal from the discussion, and submit it with the plan_submit tool. Its arguments: roomId; ' +
+  'type, "build" when files in the project folder will change and "answer" when the result is a written answer; summary, two or three sentences; ' +
+  'parts, at most ' + MAX_PARTS + ', each with id (short, such as "p1"), title, detail (what to do and how to tell it is done), ownerSeatId (the seat that does it), ' +
+  'reviewerSeatId (a different seat, of a different product when the room has one), paths and dependsOn; and checks. ' +
+  'For "build", paths are the files or folders, relative to the project folder, that the part may change, and two parts that share a path must be ordered: ' +
+  'the later one names the earlier in dependsOn. For "answer", paths is empty. dependsOn lists the ids of parts that must finish first, or is empty. ' +
+  'checks, for "build" only, are the commands that must pass before the work is handed over, each as { "executable": "npm", "args": ["test"], "timeoutMs": 600000 }. ' +
+  'They run in order in a fresh copy of the project with nothing installed, so put the install command first when the tests need one, such as npm ci before npm test. ' +
+  'Leave checks empty when the project has none. Use the seat IDs listed above. Keep the plan as small as the goal allows; one part is fine. ' +
+  'If plan_submit refuses the plan, fix what it names and submit again. When it succeeds, answer with one short paragraph that says what the plan is.';
+
+const relativePath = (p: unknown) => typeof p === 'string' && p.length > 0 && p.length <= 512 && !p.startsWith('/') && !p.includes('\\') &&
+  !/^[a-zA-Z]:/.test(p) && !p.split('/').some((part) => part === '..' || part === '');
+const overlap = (a: string, b: string) => a === b || a.startsWith(b + '/') || b.startsWith(a + '/');
+// A build part's task. The plan's version is in the name, since a room's later plan may reuse a part's id.
+export const planTaskId = (plan: Pick<Plan, 'version'>, partId: string) => 'v' + plan.version + '-' + partId;
+// The plan's parts with every part after the ones it depends on.
+export function planOrder(plan: Pick<Plan, 'parts'>): PlanPart[] {
+  const out: PlanPart[] = [], seen = new Set<string>();
+  const visit = (p: PlanPart) => {
+    if (seen.has(p.id)) return;
+    seen.add(p.id);
+    for (const d of p.dependsOn) visit(plan.parts.find((q) => q.id === d)!);
+    out.push(p);
+  };
+  plan.parts.forEach(visit);
+  return out;
+}
+
+export function mountConductor(c: Core, deps: { queueTurn: QueueTurn; cancelTurn: CancelTurn;
+  setPhase: (a: Pick<Actor, 'principalId'>, r: Room, phase: RoomPhase) => Room }) {
+  const { store } = c;
+  const room = (id: string) => store.get<Room>('room', id)!;
+  // The room is read again each time: a copy taken before a turn was queued carries an old event number.
+  const phase = (a: Pick<Actor, 'principalId'>, r: Room, to: RoomPhase) => deps.setPhase(a, room(r.id), to);
+  const conductor = (r: Room) => {
+    const con = store.get<Conductor>('conductor', r.id);
+    if (r.flow !== 2 || !con) throw new E('flow', 'This room is not run by the conductor', 409);
+    return con;
+  };
+  const put = (con: Conductor) => store.put('conductor', con.id, con);
+  const ownerOf = (con: Conductor, r: Room): Actor => ({ kind: 'human', principalId: con.by, ownerId: r.ownerId });
+  const seats = (r: Room) => store.list<Seat>('seat', { roomId: r.id }).filter((s) => s.status !== 'left' && s.role !== 'observer');
+  const note = (r: Room, type: string, data: ToolArgs) => authority(store, RUNTIME, r, type, data);
+  const block = (con: Conductor, r: Room, reason: string) => {
+    put({ ...con, turnIds: [], blocked: { reason, at: Date.now() } });
+    note(r, 'conductor.blocked', { stage: con.stage, reason });
+  };
+  const outside = (r: Room, s: Seat | undefined) => !!s && s.ownerId !== r.ownerId;
+  // The room is told once for each reason, until the seat has answered a turn again.
+  const skip = (r: Room, s: Seat, reason: SkipReason, what: string) => {
+    if (store.get<{ reason: string }>('seat_skip', s.id)?.reason === reason) return;
+    const text = `${s.name} is left out of ${what}: ${WHY[reason]}.`;
+    store.put('seat_skip', s.id, { id: s.id, roomId: r.id, seatId: s.id, reason, text, at: Date.now() });
+    note(room(r.id), 'conductor.skipped', { seatId: s.id, name: s.name, reason, what, text });
+  };
+  // Why a seat of another owner cannot be asked now. Its owner's consent decides, as it does for any turn asked of that seat.
+  const refusal = (r: Room, s: Seat, now: number): SkipReason | undefined => {
+    const consent = store.get<OwnerConsent>('owner_consent', s.id);
+    if (!consent || consent.status !== 'active' || consent.membershipGeneration !== s.membershipGeneration || !consent.allowedSenderOwnerIds.includes(r.ownerId))
+      return 'no_consent';
+    if (turnsAsked(store, r.id, s.ownerId) >= consent.maxTurns) return 'budget';
+    if (Math.min(consent.maxTurnMs, Number(r.policy.maxTurnMs)) < OUTSIDE_TURN_MS) return 'turn_time';
+    if (now - (store.get<{ at: number }>('seat_seen', s.id)?.at ?? 0) > OUTSIDE_AWAY_MS) return 'away';
+    return undefined;
+  };
+  const visit = (r: Room, id: string | undefined, what: string, now: number): SkipReason | undefined => {
+    const t = id ? store.get<Turn>('turn', id) : undefined, s = t ? store.get<Seat>('seat', t.seatId) : undefined;
+    if (!t || !s || !outside(r, s)) return undefined;
+    let reason: SkipReason | undefined;
+    if (t.status === 'queued') {
+      // A pause holds a queued turn where it is, so the minute starts again when the room resumes.
+      if (now - t.createdAt < OUTSIDE_START_MS || now - (store.lastEvent(r.id, 'room.lifecycle')?.at ?? 0) < OUTSIDE_START_MS) return undefined;
+      deps.cancelTurn(store, RUNTIME, t, NOT_STARTED, 'not_started');
+      reason = 'not_started';
+    } else if (t.status === 'cancelled' && !t.paused) reason = t.error === NOT_STARTED ? 'not_started' : 'declined';
+    else if (t.status === 'failed' || t.status === 'uncertain') reason = 'failed';
+    else if (t.status === 'completed' && store.get('seat_skip', s.id)) store.remove('seat_skip', s.id);
+    if (reason) skip(r, s, reason, what);
+    return reason;
+  };
+  // A seat that cannot take the turn is left out; the step goes on with the others.
+  const ask = (con: Conductor, r: Room, s: Seat | undefined, prompt: string, extra: Partial<Turn> = {}, args: ToolArgs = {}, what = 'this step') => {
+    // A build step that was under way when the owner closed the room ends here instead of queuing a turn that could never start.
+    if (ENDED_ROOMS.includes(room(r.id).lifecycle)) throw new E('inactive', 'The room has ended', 409);
+    if (s && outside(r, s) && s.status !== 'left' && s.role !== 'observer') {
+      const reason = refusal(room(r.id), s, Date.now());
+      if (reason) return void skip(r, s, reason, what);
+    }
+    try {
+      return deps.queueTurn(store, ownerOf(con, r), room(r.id), s, { prompt, ...args }, extra).id;
+    } catch (e) {
+      if (e instanceof E && ['seat', 'consent', 'membership'].includes(e.code)) return undefined;
+      throw e;
+    }
+  };
+  const ROUNDS = { discuss1: 'round one of the discussion', discuss2: 'round two of the discussion' };
+  const round = (con: Conductor, r: Room, stage: 'discuss1' | 'discuss2') => {
+    const until = stage === 'discuss1' ? { untilSeq: r.seq } : {};
+    const turnIds = seats(r).map((s) => ask(con, r, s, stage === 'discuss1' ? ROUND_ONE : ROUND_TWO, until, {}, ROUNDS[stage])).filter((id): id is string => !!id);
+    if (!turnIds.length) return block(con, r, 'No agent in this room can take a turn. Check the team, then try again.');
+    put({ ...con, stage, turnIds });
+    note(r, 'discussion.round', { round: stage === 'discuss1' ? 1 : 2, turns: turnIds.length });
+  };
+  // The lead writes the plan and the result on the room owner's computer, so a seat of another owner never leads.
+  const leadOf = (r: Room) => {
+    const s = store.get<Seat>('seat', String(r.hostSeatId));
+    return outside(r, s) ? undefined : s;
+  };
+  // The plan's instructions name the seats of other owners, which can review a part and never do one.
+  const planText = (r: Room) => {
+    const guests = seats(r).filter((s) => outside(r, s));
+    return WRITE_PLAN + (guests.length ? ' These seats belong to other people in the room and can only review: ' + guests.map((s) => `${s.name} (${s.id})`).join(', ') +
+      '. Name one as a part\'s reviewerSeatId when its view is useful, never as an ownerSeatId. It reviews from the plan and the builder\'s account, ' +
+      'because the files stay on this computer, and one of the other seats reviews in its place if it is not there.' : '');
+  };
+  const planTurn = (con: Conductor, r: Room, lead: string) => {
+    const id = ask(con, r, leadOf(r), lead);
+    if (!id) return block(con, r, 'The lead cannot take a turn. Check the lead, then try again.');
+    put({ ...con, stage: 'plan', turnIds: [id] });
+  };
+  const approve = (a: Pick<Actor, 'principalId'>, con: Conductor, r: Room, plan: Plan, timer = false) => {
+    const next: Plan = { ...plan, status: 'approved', approvedBy: a.principalId, approvedAt: Date.now(), ...(timer ? { timer: true as const } : {}) };
+    store.put('plan', plan.id, next);
+    const parts: Record<string, PartState> = Object.fromEntries(plan.parts.map((p) => [p.id, { status: 'pending', reworks: 0 } as PartState]));
+    put({ ...con, stage: 'work', turnIds: [], parts });
+    authority(store, a, r, 'plan.approved', { planId: plan.id, version: plan.version, digest: plan.digest, ...(timer ? { timer: true } : {}) });
+    phase(a, r, 'execution');
+    return next;
+  };
+  const turn = (id?: string) => (id ? store.get<Turn>('turn', id) : undefined);
+  const ended = (id?: string) => { const t = turn(id); return !t || ENDED.includes(t.status); };
+  const done = (id?: string) => turn(id)?.status === 'completed';
+  const seatName = (id: string) => store.get<Seat>('seat', id)?.name ?? 'another seat';
+  // A turn that the room's pause stopped is asked again with the same task, so a resumed room picks up where it stood.
+  const again = (con: Conductor, r: Room, id?: string) => {
+    const t = turn(id);
+    return t?.status === 'cancelled' && t.paused
+      ? ask(con, r, store.get<Seat>('seat', t.seatId), t.prompt, t.untilSeq === undefined ? {} : { untilSeq: t.untilSeq }) : undefined;
+  };
+
+  // One of the room owner's own agents, neither the part's builder nor its reviewer, reviews in place of a reviewer of another owner
+  // that was left out. There is one stand-in for a part.
+  const standIn = (r: Room, p: PlanPart, state: PartState) => (state.reviewSeatId || !outside(r, store.get<Seat>('seat', p.reviewerSeatId)) ? undefined
+    : seats(r).find((s) => !outside(r, s) && s.mode === 'managed' && s.consent && ![p.ownerSeatId, p.reviewerSeatId, state.seatId].includes(s.id)));
+  // An answer plan needs no clone: each owner writes its part, its reviewer answers, and the lead writes the result.
+  const answer = (con: Conductor, r: Room, plan: Plan, now: number) => {
+    const parts = { ...con.parts };
+    const reviewing = (p: PlanPart) => `the review of part "${p.title}"`;
+    const review = (p: PlanPart, s: Seat | undefined) => ask(con, r, s,
+      `Review part "${p.title}" of the approved plan, written by ${seatName(p.ownerSeatId)} in the recent messages. ${p.detail}\n` +
+      'In at most 200 words say what is wrong or missing, or say that it is sound.', {}, {}, reviewing(p));
+    for (const p of plan.parts) {
+      const state = parts[p.id]!, id = again(con, r, state.status === 'working' ? state.turnId : state.status === 'reviewing' ? state.reviewTurnId : undefined);
+      if (id) parts[p.id] = state.status === 'working' ? { ...state, turnId: id } : { ...state, reviewTurnId: id };
+    }
+    for (const p of plan.parts) {
+      const state = parts[p.id]!;
+      if (state.status === 'working' && ended(state.turnId))
+        parts[p.id] = done(state.turnId) ? { ...state, status: 'submitted' } : { ...state, status: 'unresolved', note: 'Its owner did not finish the part.' };
+      if (state.status !== 'reviewing') continue;
+      const left = visit(r, state.reviewTurnId, reviewing(p), now);
+      if (!ended(state.reviewTurnId)) continue;
+      const other = left ? standIn(r, p, state) : undefined, id = other ? review(p, other) : undefined;
+      parts[p.id] = id ? { ...state, reviewTurnId: id, reviewSeatId: other!.id } : { ...state, status: 'accepted', ...(left ? { unreviewed: true as const } : {}) };
+    }
+    for (const p of plan.parts) {
+      const state = parts[p.id]!;
+      if (state.status === 'pending' && p.dependsOn.every((d) => ['submitted', 'reviewing', 'accepted', 'unresolved'].includes(parts[d]!.status))) {
+        const id = ask(con, r, store.get<Seat>('seat', p.ownerSeatId),
+          `You are doing part "${p.title}" of the approved plan. ${p.detail}\nWrite the part as your answer.`);
+        parts[p.id] = id ? { ...state, status: 'working', turnId: id } : { ...state, status: 'unresolved', note: 'Its owner could not take the turn.' };
+      } else if (state.status === 'submitted') {
+        const reviewer = store.get<Seat>('seat', p.reviewerSeatId), other = standIn(r, p, state);
+        let id = review(p, reviewer), reviewSeatId: string | undefined;
+        if (!id && other && (id = review(p, other))) reviewSeatId = other.id;
+        parts[p.id] = id ? { ...state, status: 'reviewing', reviewTurnId: id, ...(reviewSeatId ? { reviewSeatId } : {}) }
+          : { ...state, status: 'accepted', ...(outside(r, reviewer) ? { unreviewed: true as const } : {}) };
+      }
+    }
+    const next = { ...con, parts };
+    if (scopeDigest(parts) !== scopeDigest(con.parts)) put(next);
+    if (room(r.id).phase === 'execution' && plan.parts.some((p) => ['reviewing', 'accepted'].includes(parts[p.id]!.status))) phase(RUNTIME, r, 'verification');
+    if (plan.parts.every((p) => ['accepted', 'unresolved'].includes(parts[p.id]!.status))) summary(next, room(r.id));
+  };
+  const summary = (con: Conductor, r: Room, tried = false) => {
+    const plan = store.get<Plan>('plan', String(con.planId))!;
+    const open = plan.parts.filter((p) => con.parts[p.id]?.status === 'unresolved');
+    const id = ask(con, r, leadOf(r), (plan.kind === 'answer'
+      ? 'Write the room\'s result: the final answer to the goal, drawing on the parts and their reviews in the recent messages.'
+      : 'Write the room\'s result for the owner in at most 300 words: what changed, how it was checked, and what is still open.') +
+      (open.length ? ' These parts were not finished, so say so plainly: ' + open.map((p) => p.title).join('; ') + '.' : '') +
+      ' The owner reads this answer first.');
+    if (!id) return block(con, r, 'The lead cannot write the result. Check the lead, then try again.');
+    put({ ...con, stage: 'summary', turnIds: [id], planTries: tried ? 1 : 0 });
+  };
+  // The verification of the combined result keeps one entry for each command it ran, in the plan's order, and stops at the first that fails.
+  const combinedChecks = (con: Conductor, plan: Plan): Pick<RoomResult, 'checks'> => {
+    const candidate = con.candidateId ? store.get<{ verificationId?: string }>('candidate', con.candidateId) : undefined;
+    const ran = candidate?.verificationId ? store.get<{ checks?: ToolArgs[] }>('verification', candidate.verificationId)?.checks : undefined;
+    if (plan.kind !== 'build' || !ran) return {};
+    return { checks: plan.checks.flatMap((k, i) => {
+      const run = ran[i];
+      return run ? [{ command: [k.executable, ...k.args].map((v) => (/\s/.test(v) ? '"' + v + '"' : v)).join(' '),
+        status: run.exitCode === 0 && !run.timedOut ? 'passed' as const : 'failed' as const,
+        ...(typeof run.durationMs === 'number' ? { durationMs: run.durationMs } : {}) }] : [];
+    }) };
+  };
+  const finish = (con: Conductor, r: Room, extra: Partial<RoomResult> = {}) => {
+    const plan = store.get<Plan>('plan', String(con.planId))!, written = turn(con.turnIds[0])?.responseEventId;
+    const answerSeq = written ? store.events(r.id, Math.max(0, room(r.id).seq - 200), 200).find((e) => e.id === written)?.seq : undefined;
+    const result: RoomResult = { id: randomUUID(), roomId: r.id, planId: plan.id, kind: plan.kind, turnId: con.turnIds[0]!, createdAt: Date.now(),
+      unresolved: plan.parts.filter((p) => con.parts[p.id]?.status === 'unresolved').map((p) => p.id), tested: plan.checks.length > 0,
+      ...combinedChecks(con, plan), ...(answerSeq ? { answerSeq } : {}), ...extra };
+    store.put('result', result.id, result);
+    put({ ...con, stage: 'done', turnIds: [] });
+    note(r, 'result.ready', { resultId: result.id, planId: plan.id, kind: plan.kind, unresolved: result.unresolved,
+      ...(result.branch ? { branch: result.branch } : {}) });
+    if (room(r.id).phase !== 'handoff') phase(RUNTIME, r, 'handoff');
+    return result;
+  };
+
+  const advance = (roomId: string, now = Date.now()) => store.transaction(() => {
+    const r = store.get<Room>('room', roomId);
+    // The local copy of someone else's room is never conducted here, whatever it carries.
+    if (!r || r.flow !== 2 || r.remoteConnectionId || r.lifecycle !== 'active') return;
+    const con = store.get<Conductor>('conductor', r.id);
+    if (!con || con.blocked || con.stage === 'done') return;
+    try {
+      step(r, con, now);
+    } catch (e) {
+      // A refusal, such as a used-up room limit, stops the step with its reason instead of failing on every tick.
+      if (!(e instanceof E)) throw e;
+      block(store.get<Conductor>('conductor', r.id)!, room(r.id), e.message);
+    }
+  });
+  const step = (r: Room, con: Conductor, now: number) => {
+    const plan = con.planId ? store.get<Plan>('plan', con.planId) : undefined;
+    if (con.stage === 'approval') {
+      if (plan?.status === 'proposed' && plan.autoApproveAt && !plan.heldAt && plan.autoApproveAt <= now) approve(RUNTIME, con, r, plan, true);
+      return;
+    }
+    if (con.stage === 'work') {
+      if (plan?.kind === 'answer') answer(con, r, plan, now);
+      return;
+    }
+    const turnIds = con.turnIds.map((id) => again(con, r, id) ?? id);
+    if (turnIds.some((id, i) => id !== con.turnIds[i])) return put({ ...con, turnIds });
+    if (con.stage === 'discuss1' || con.stage === 'discuss2') for (const id of con.turnIds) visit(r, id, ROUNDS[con.stage], now);
+    if (!con.turnIds.every(ended)) return;
+    if (con.stage === 'start') return round(con, r, 'discuss1');
+    if (con.stage === 'discuss1') {
+      if (!con.turnIds.some(done)) return block(con, r, 'No agent finished its first view. Check that the agents are signed in, then try again.');
+      return round(con, r, 'discuss2');
+    }
+    if (con.stage === 'discuss2') {
+      phase(RUNTIME, r, 'decision_proposed');
+      return planTurn(con, room(r.id), planText(r));
+    }
+    if (con.stage === 'plan') {
+      if (con.planTries >= 1) return block(con, r, 'The lead ended two turns without submitting a plan.');
+      put({ ...con, planTries: con.planTries + 1 });
+      return planTurn({ ...con, planTries: con.planTries + 1 }, r, 'Your last turn ended without a plan. ' + planText(r));
+    }
+    if (con.stage === 'summary') {
+      if (done(con.turnIds[0])) return void finish(con, r, con.branch ? { branch: con.branch, commit: con.commit } : {});
+      if (con.planTries >= 1) return block(con, r, 'The lead ended two turns without writing the result.');
+      return summary(con, r, true);
+    }
+  };
+
+  const validate = (r: Room, lead: Seat, x: ToolArgs, version: number): Plan => {
+    // The tool calls this field type: the transport keeps "kind" for the caller's identity.
+    const kind = x.type;
+    if (kind !== 'build' && kind !== 'answer') throw new E('invalid_plan', 'type must be "build" or "answer"');
+    if (kind === 'build' && !r.repoId) throw new E('invalid_plan', 'This room has no project folder, so the plan must be of type "answer"');
+    const members = new Map(seats(r).map((s) => [s.id, s]));
+    if (!Array.isArray(x.parts) || x.parts.length < 1 || x.parts.length > MAX_PARTS)
+      throw new E('invalid_plan', 'parts must be a list of 1 to ' + MAX_PARTS + ' parts');
+    const parts: PlanPart[] = (x.parts as ToolArgs[]).map((p, i) => {
+      const where = 'Part ' + (i + 1);
+      if (!p || typeof p !== 'object') throw new E('invalid_plan', where + ' must be an object');
+      const id = String(p.id ?? '');
+      if (!/^[a-z0-9][a-z0-9-]{0,31}$/.test(id)) throw new E('invalid_plan', where + ': id must be short, in lower case letters, digits and hyphens');
+      const owner = members.get(String(p.ownerSeatId)), reviewer = members.get(String(p.reviewerSeatId));
+      if (!owner) throw new E('invalid_plan', `Part ${id}: ownerSeatId must be a seat of this room that is not an observer`);
+      // P5: the work is done on the room owner's computer, in any kind of plan.
+      if (outside(r, owner)) throw new E('invalid_plan', `Part ${id}: ${owner.name} belongs to another person in this room, so it can review a part but not do one. ` +
+        'Give the part to one of these seats: ' + [...members.values()].filter((s) => !outside(r, s)).map((s) => `${s.name} (${s.id})`).join(', '));
+      if (!reviewer || reviewer.id === owner.id) throw new E('invalid_plan', `Part ${id}: reviewerSeatId must be a different seat of this room`);
+      if (kind === 'build' && owner.mode !== 'managed') throw new E('invalid_plan', `Part ${id}: its owner must be a seat that Converoom starts`);
+      const paths = p.paths ?? [], dependsOn = p.dependsOn ?? [];
+      if (!Array.isArray(paths) || paths.length > 50 || !paths.every(relativePath))
+        throw new E('invalid_plan', `Part ${id}: paths must be files or folders relative to the project folder, with / between names and no ".."`);
+      if (kind === 'build' ? !paths.length : paths.length)
+        throw new E('invalid_plan', `Part ${id}: ` + (kind === 'build' ? 'a build part names at least one path it may change' : 'an answer part has no paths'));
+      if (!Array.isArray(dependsOn) || dependsOn.some((d) => typeof d !== 'string')) throw new E('invalid_plan', `Part ${id}: dependsOn must be a list of part ids`);
+      return { id, title: redactPublic(str(p, 'title', 256)), detail: redactPublic(str(p, 'detail', 4000)), ownerSeatId: owner.id, reviewerSeatId: reviewer.id,
+        paths: paths as string[], dependsOn: [...new Set(dependsOn as string[])] };
+    });
+    const byId = new Map(parts.map((p) => [p.id, p]));
+    if (byId.size !== parts.length) throw new E('invalid_plan', 'Each part needs its own id');
+    for (const p of parts)
+      for (const d of p.dependsOn) if (!byId.has(d) || d === p.id) throw new E('invalid_plan', `Part ${p.id}: dependsOn names "${d}", which is not another part`);
+    const reaches = (from: string, to: string, seen = new Set<string>()): boolean => byId.get(from)!.dependsOn.some((d) =>
+      d === to || (!seen.has(d) && (seen.add(d), reaches(d, to, seen))));
+    for (const p of parts) if (reaches(p.id, p.id)) throw new E('invalid_plan', `Part ${p.id} depends on itself through other parts`);
+    for (const p of parts)
+      for (const q of parts)
+        if (p.id < q.id && p.paths.some((a) => q.paths.some((b) => overlap(a, b))) && !reaches(p.id, q.id) && !reaches(q.id, p.id))
+          throw new E('invalid_plan', `Parts ${p.id} and ${q.id} change the same path, so one must name the other in dependsOn`);
+    const given = x.checks ?? [];
+    if (!Array.isArray(given) || given.length > 10) throw new E('invalid_plan', 'checks must be a list of at most 10 commands');
+    if (kind === 'answer' && given.length) throw new E('invalid_plan', 'An answer plan has no checks');
+    const checks: PlanCheck[] = (given as ToolArgs[]).map((k, i) => {
+      const timeoutMs = k?.timeoutMs ?? 600000;
+      if (!k || typeof k.executable !== 'string' || !k.executable.trim() || k.executable.length > 256 || !Array.isArray(k.args) || k.args.length > 100 ||
+        k.args.some((v) => typeof v !== 'string' || v.length > 4096) || !Number.isInteger(timeoutMs) || Number(timeoutMs) < 1000 || Number(timeoutMs) > 1800000)
+        throw new E('invalid_plan', `Check ${i + 1} must be { executable, args, timeoutMs }, with args a list of strings and timeoutMs from 1000 to 1800000`);
+      return { executable: k.executable, args: k.args as string[], timeoutMs: Number(timeoutMs) };
+    });
+    const body = { kind: kind as Plan['kind'], summary: redactPublic(str(x, 'summary', 2000)) as string, parts, checks };
+    return { id: randomUUID(), roomId: r.id, version, status: 'proposed', digest: scopeDigest(body), ...body, createdBySeatId: lead.id, createdAt: Date.now(),
+      ...(r.planTimerMs ? { autoApproveAt: Date.now() + r.planTimerMs } : {}) };
+  };
+
+  c.register('plan_submit', (a, x) => store.transaction(() => {
+    const r = c.requireRoom(a, str(x, 'roomId')), con = conductor(r);
+    if (a.kind !== 'agent') throw new E('agent_required', 'The lead agent submits the plan', 403);
+    const lead = c.requireSeat(a, r.id);
+    if (r.hostSeatId !== lead.id || outside(r, lead)) throw new E('host', 'Only the lead submits the plan', 403);
+    if (r.lifecycle !== 'active' || con.stage !== 'plan') throw new E('stage', 'The room is not waiting for a plan', 409);
+    const earlier = store.list<Plan>('plan', { roomId: r.id });
+    const plan = validate(r, lead, x, earlier.length + 1);
+    for (const p of earlier) if (p.status === 'proposed' || p.status === 'returned') store.put('plan', p.id, { ...p, status: 'superseded' });
+    store.put('plan', plan.id, plan);
+    put({ ...con, stage: 'approval', planId: plan.id });
+    authority(store, a, r, 'plan.proposed', { planId: plan.id, version: plan.version, digest: plan.digest, kind: plan.kind, summary: plan.summary,
+      parts: plan.parts.map((p) => ({ id: p.id, title: p.title, ownerSeatId: p.ownerSeatId, reviewerSeatId: p.reviewerSeatId })),
+      checks: plan.checks.length, ...(plan.autoApproveAt ? { autoApproveAt: plan.autoApproveAt } : {}) });
+    phase(a, r, 'owner_review');
+    return plan;
+  }));
+  const waiting = (a: Actor, x: ToolArgs) => {
+    const r = c.requireRoom(a, str(x, 'roomId'));
+    if (a.kind !== 'human') throw new E('human_required', 'Only the room owner decides on the plan', 403);
+    c.requireOwner(a, r.id);
+    const con = conductor(r), plan = con.planId ? store.get<Plan>('plan', con.planId) : undefined;
+    if (r.lifecycle !== 'active' || con.stage !== 'approval' || !plan || plan.status !== 'proposed')
+      throw new E('stage', 'No plan is waiting for you in this room', 409);
+    if (x.planId !== plan.id || x.digest !== plan.digest) throw new E('plan_changed', 'The plan changed. Read the current one before deciding', 409);
+    return { r, con, plan };
+  };
+  c.register('plan_approve', (a, x) => store.transaction(() => {
+    const { r, con, plan } = waiting(a, x);
+    return approve(a, con, r, plan);
+  }));
+  c.register('plan_return', (a, x) => store.transaction(() => {
+    const { r, con, plan } = waiting(a, x);
+    const comment = redactPublic(str(x, 'comment', 2000)) as string;
+    store.put('plan', plan.id, { ...plan, status: 'returned', returnComment: comment });
+    authority(store, a, r, 'plan.returned', { planId: plan.id, version: plan.version, comment });
+    const next = phase(a, r, 'decision_proposed');
+    planTurn({ ...con, planTries: 0 }, next, `The owner sent your plan back with this comment: "${comment}". Revise it. ` + planText(next));
+    return store.get<Plan>('plan', plan.id);
+  }));
+  // The owner turns the plan's timer off, so the plan waits for their decision.
+  c.register('plan_wait', (a, x) => store.transaction(() => {
+    const { r, plan } = waiting(a, x);
+    if (plan.autoApproveAt === undefined && plan.heldAt === undefined) return plan;
+    const { autoApproveAt: _timer, heldAt: _held, heldByPause: _pause, ...next } = plan;
+    store.put('plan', plan.id, next);
+    authority(store, a, r, 'plan.waiting', { planId: plan.id, version: plan.version, digest: plan.digest });
+    return next;
+  }));
+  // The timer stands still while the owner writes a reply to the plan, and the time held is added back when they stop.
+  c.register('plan_hold', (a, x) => store.transaction(() => {
+    const { r, plan } = waiting(a, x), now = Date.now();
+    if (typeof x.hold !== 'boolean') throw new E('invalid_argument', 'hold must be true or false');
+    let next = plan;
+    if (x.hold && plan.autoApproveAt !== undefined && plan.heldAt === undefined) next = { ...plan, heldAt: now };
+    else if (!x.hold && plan.heldAt !== undefined) {
+      const { heldAt: _held, heldByPause: _pause, ...rest } = plan;
+      next = { ...rest, ...(plan.autoApproveAt === undefined ? {} : { autoApproveAt: plan.autoApproveAt + Math.max(0, now - plan.heldAt) }) };
+    }
+    if (next === plan) return plan;
+    store.put('plan', plan.id, next);
+    authority(store, a, r, 'plan.timer', { planId: plan.id, version: plan.version, held: x.hold,
+      ...(next.autoApproveAt === undefined ? {} : { autoApproveAt: next.autoApproveAt }) });
+    return next;
+  }));
+  // The owner asks for changes to a delivered result: the lead plans again on top of what was accepted, with no new discussion.
+  c.register('result_request_changes', (a, x) => store.transaction(() => {
+    const r = c.requireRoom(a, str(x, 'roomId'));
+    if (a.kind !== 'human') throw new E('human_required', 'Only the room owner asks for changes', 403);
+    c.requireOwner(a, r.id);
+    const con = conductor(r), plan = con.planId ? store.get<Plan>('plan', con.planId) : undefined, comment = redactPublic(str(x, 'comment', 2000)) as string;
+    if (r.lifecycle !== 'active' || con.stage !== 'done' || !plan) throw new E('stage', 'This room has no result to change', 409);
+    const accepted = plan.kind === 'build' ? planOrder(plan).filter((p) => con.parts[p.id]?.status === 'accepted').map((p) => planTaskId(plan, p.id)) : [];
+    const { profileId: _profile, candidateId: _candidate, branch: _branch, commit: _commit, ...rest } = con;
+    authority(store, a, r, 'result.changes_requested', { planId: plan.id, comment });
+    const next = phase(a, r, 'decision_proposed');
+    planTurn({ ...rest, planTries: 0, parts: {}, carried: [...(con.carried ?? []), ...accepted] }, next,
+      `The owner read the result and asks for changes: "${comment}". Write a new plan for those changes. ` +
+      (accepted.length ? 'The work accepted under the last plan is already in the copy of the project each builder gets, so plan only what must change. ' : '') + planText(next));
+    return store.get<Conductor>('conductor', r.id);
+  }));
+  // The owner starts a stopped step again once what stopped it is put right. With a part, that part gets one more turn in its
+  // clone if the clone is still open, and is otherwise left out of the result.
+  c.register('conductor_retry', (a, x) => store.transaction(() => {
+    const r = c.requireRoom(a, str(x, 'roomId'));
+    if (a.kind !== 'human') throw new E('human_required', 'Only the room owner restarts a step', 403);
+    c.requireOwner(a, r.id);
+    if (ENDED_ROOMS.includes(r.lifecycle)) throw new E('inactive', 'The room has ended', 409);
+    const con = conductor(r);
+    if (x.partId !== undefined) {
+      const plan = store.get<Plan>('plan', String(con.planId)), part = plan?.parts.find((p) => p.id === x.partId), state = part && con.parts[part.id];
+      if (!part || state?.status !== 'waiting') throw new E('stage', 'That part is not waiting for you', 409);
+      const attempt = state.attemptId ? store.get<ToolArgs>('attempt', state.attemptId) : undefined;
+      const open = attempt?.status === 'completed' && Number(attempt.leaseExpiresAt) > Date.now();
+      const turnId = open ? ask(con, r, store.get<Seat>('seat', state.seatId ?? part.ownerSeatId),
+        `Carry on with part "${part.title}" of the approved plan: ${part.detail}\nThe work done so far is in this folder. Change only these paths: ${part.paths.join(', ')}.`,
+        {}, { attemptId: state.attemptId }) : undefined;
+      const { note: _note, ...kept } = state;
+      put({ ...con, parts: { ...con.parts, [part.id]: turnId ? { ...kept, status: 'working', turnId, unchanged: 0 }
+        : { ...state, status: 'unresolved', note: (state.note ? state.note + ' ' : '') + 'Its clone could not be continued, so it is left out of the result.' } } });
+      authority(store, a, r, 'conductor.retried', { stage: con.stage, partId: part.id, continued: !!turnId });
+      return store.get<Conductor>('conductor', r.id);
+    }
+    if (!con.blocked) throw new E('stage', 'Nothing is stopped in this room', 409);
+    const { blocked: _cleared, ...rest } = con;
+    const stage = rest.stage === 'discuss1' ? 'start' : rest.stage;
+    put({ ...rest, stage, turnIds: [], planTries: 0 });
+    authority(store, a, r, 'conductor.retried', { stage: rest.stage });
+    return store.get<Conductor>('conductor', r.id);
+  }));
+
+  // A paused room's plan does not approve itself: its timer stands still for the pause and has the same time left on resume.
+  // A hold the owner made himself is left as it is both times.
+  const pause = (roomId: string, paused: boolean) => {
+    const r = store.get<Room>('room', roomId), con = r?.flow === 2 ? store.get<Conductor>('conductor', roomId) : undefined;
+    const plan = con?.stage === 'approval' && con.planId ? store.get<Plan>('plan', con.planId) : undefined, now = Date.now();
+    if (!r || plan?.status !== 'proposed' || plan.autoApproveAt === undefined) return;
+    let autoApproveAt = plan.autoApproveAt;
+    if (paused && plan.heldAt === undefined) store.put('plan', plan.id, { ...plan, heldAt: now, heldByPause: true });
+    else if (!paused && plan.heldByPause && plan.heldAt !== undefined) {
+      const { heldAt: _held, heldByPause: _mark, ...rest } = plan;
+      autoApproveAt += Math.max(0, now - plan.heldAt);
+      store.put('plan', plan.id, { ...rest, autoApproveAt });
+    } else return;
+    authority(store, RUNTIME, r, 'plan.timer', { planId: plan.id, version: plan.version, held: paused, pause: true, autoApproveAt });
+  };
+
+  // P4: the chat that opened the room hears when the owner is needed: a plan to approve, a stop, a request waiting, the result.
+  // Each is told once. It reaches the chat's observer seat as an inbox item and a room event, the way a request reaches any seat.
+  const notify = (roomId: string, address?: string) => {
+    const r = store.get<Room>('room', roomId), con = store.get<Conductor>('conductor', roomId);
+    const seat = con?.opener ? store.get<Seat>('seat', con.opener.seatId) : undefined;
+    if (!r || !con?.opener || !seat || seat.status === 'left' || ENDED_ROOMS.includes(r.lifecycle)) return;
+    const plan = con.planId ? store.get<Plan>('plan', con.planId) : undefined, now = Date.now();
+    // The address closes each notice, with nothing after it, so it can be opened as it stands.
+    const appUrl = address ? address + '/?room=' + encodeURIComponent(r.id) : undefined, at = appUrl ? ' The room: ' + appUrl : '';
+    const whole = (text: string) => (/[.!?]$/.test(text.trim()) ? text.trim() : text.trim() + '.');
+    const due: { key: string; about: 'plan' | 'needs_owner' | 'result'; text: string }[] = [];
+    if (con.stage === 'approval' && plan?.status === 'proposed')
+      due.push({ key: 'plan:' + plan.id, about: 'plan', text: `The plan is ready and waits for the owner's approval. Tell the owner what it proposes: ${whole(plan.summary)} ` +
+        'Ask the owner to read it in Converoom and approve it or send it back. Only the owner can approve it.' });
+    if (con.blocked)
+      due.push({ key: 'stop:' + con.blocked.at, about: 'needs_owner', text: `The room has stopped and needs the owner. Tell the owner why: ${whole(con.blocked.reason)} ` +
+        'Ask the owner to open the room in Converoom and decide what happens next.' });
+    for (const part of plan?.parts ?? []) {
+      const state = con.parts[part.id];
+      if (state?.status === 'waiting')
+        due.push({ key: ['part', plan!.id, part.id, state.turnId ?? state.attemptId ?? ''].join(':'), about: 'needs_owner',
+          text: `Part "${part.title}" is waiting for the owner. ${state.note ? 'Tell the owner why: ' + whole(state.note) + ' ' : ''}` +
+            'Ask the owner to open the room in Converoom and decide whether the part carries on or is left out.' });
+    }
+    for (const asked of store.list<Permission>('permission', { roomId: r.id, status: ['pending'] }))
+      if (asked.ownerId === r.ownerId && asked.expiresAt > now)
+        due.push({ key: 'request:' + asked.id, about: 'needs_owner', text: `A request in the room waits for the owner's answer: ${whole(asked.summary)} ` +
+          'Ask the owner to answer it in Converoom soon, because a request left unanswered lapses.' });
+    const result = con.stage === 'done' ? store.list<RoomResult>('result', { roomId: r.id }).sort((a, b) => b.createdAt - a.createdAt)[0] : undefined;
+    if (result && plan) {
+      const left = plan.parts.filter((part) => result.unresolved.includes(part.id)).map((part) => part.title);
+      due.push({ key: 'result:' + result.id, about: 'result', text: (result.kind === 'answer' ? 'The room\'s written answer is ready.'
+        : result.branch ? `The work is finished. It is on the new local branch ${result.branch} in the project folder. Nothing was pushed, and the owner's working folder is unchanged.`
+          : 'The room has finished without a branch, because no part of the plan was accepted.') +
+        (left.length ? ` Left out: ${left.join('; ')}.` : '') + ' Tell the owner, and ask the owner to read the result in Converoom.' });
+    }
+    const fresh = due.filter((n) => !con.opener!.told.includes(n.key));
+    if (!fresh.length) return;
+    for (const n of fresh) {
+      const e = store.append(r.id, 'room.notice', RUNTIME.principalId, { seatId: seat.id, about: n.about, text: n.text + at, ...(appUrl ? { appUrl } : {}) });
+      const id = randomUUID();
+      store.put('interaction', id, { id, roomId: r.id, senderId: RUNTIME.principalId, recipientId: seat.id, messageId: e.id, messageSeq: e.seq, intent: 'notice',
+        status: 'stored', hop: 0, createdAt: now, about: n.about, text: e.data.text, ...(appUrl ? { appUrl } : {}) });
+    }
+    put({ ...con, opener: { ...con.opener, told: [...con.opener.told, ...fresh.map((n) => n.key)].slice(-200) } });
+  };
+  const tell = (roomId: string, address?: string) => {
+    if (store.get<Conductor>('conductor', roomId)?.opener) store.transaction(() => notify(roomId, address));
+  };
+
+  return { advance, finish, summary, block, ask, pause, tell,
+    visit: (roomId: string, turnId: string | undefined, what: string, now = Date.now()) => store.transaction(() => visit(room(roomId), turnId, what, now)),
+    skip: (roomId: string, seatId: string, reason: SkipReason, what: string) => store.transaction(() => {
+      const r = room(roomId), s = store.get<Seat>('seat', seatId);
+      if (s && outside(r, s)) skip(r, s, reason, what);
+    }) };
+}

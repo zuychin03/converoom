@@ -13,7 +13,7 @@ export function roomPanel(store: Store, r: Room | undefined, s: Seat | undefined
   if (!r || !s) return { room: null, seat: null, rooms: list };
   const seats = store.list<Seat>('seat', { roomId: r.id }).filter((x) => x.status !== 'left');
   // A human sender is the room owner unless a shared room lists them as a member.
-  const named = (id: string) => store.get<Seat>('seat', id)?.name ??
+  const named = (id: string) => id === 'runtime' ? 'Converoom' : store.get<Seat>('seat', id)?.name ??
     store.list<HumanMembership>('human_membership', { roomId: r.id }).find((m) => m.principalId === id)?.displayName ?? 'Owner';
   const requests = store.list<Request>('interaction', { roomId: r.id });
   const now = Date.now();

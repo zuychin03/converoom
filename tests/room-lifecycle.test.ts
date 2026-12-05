@@ -2,6 +2,7 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { createStore } from '../packages/store/src/index.js';
 import { createCore } from '../packages/core/src/index.js';
 import type { Actor, Core, Event, Room, Seat, Store, ToolArgs, Turn } from '../packages/shared/src/contracts.js';
+import { asLocalCopy } from './local-copy.js';
 
 const owner: Actor = { kind: 'human', principalId: 'owner', ownerId: 'owner' };
 let store: Store, core: Core;
@@ -20,26 +21,17 @@ async function setup(args: ToolArgs = {}) {
   return { r, host: agentOf(host), worker, workerAgent: agentOf(worker) };
 }
 
-it('starts rooms active in deliberation, and a draft only after it is started', async () => {
-  const { r } = await setup();
-  expect(room(r.id)).toMatchObject({ lifecycle: 'active', phase: 'deliberation' });
-  expect(room(r.id)).not.toHaveProperty('status');
+it('starts a room active in deliberation, and its time budget runs from when it was made', async () => {
   let now = 1_000_000_000;
   vi.spyOn(Date, 'now').mockImplementation(() => now);
-  const draft = await setup({ draft: true });
-  expect(room(draft.r.id)).toMatchObject({ lifecycle: 'draft', phase: 'deliberation' });
-  await expect(call('room_post', { roomId: draft.r.id, text: 'Too early' })).rejects.toThrow(/draft/i);
-  await expect(call('turn_request', { roomId: draft.r.id, seatId: draft.worker.id, prompt: 'Too early' })).rejects.toThrow(/draft/i);
-  await call('policy_update', { roomId: draft.r.id, policy: { maxDurationMs: 60000 } });
-  now += 120000;
-  await expect(call('room_start', { roomId: draft.r.id }, draft.workerAgent)).rejects.toThrow(/host/i);
-  await call('room_start', { roomId: draft.r.id });
-  expect(room(draft.r.id)).toMatchObject({ lifecycle: 'active', startedAt: now });
-  await call('room_post', { roomId: draft.r.id, text: 'The time budget runs from the start' });
+  const { r } = await setup();
+  expect(room(r.id)).toMatchObject({ lifecycle: 'active', phase: 'deliberation', createdAt: now });
+  expect(room(r.id)).not.toHaveProperty('status');
+  await call('policy_update', { roomId: r.id, policy: { maxDurationMs: 60000 } });
+  await call('room_post', { roomId: r.id, text: 'Inside the time budget' });
   now += 61000;
-  await expect(call('room_post', { roomId: draft.r.id, text: 'Out of time' })).rejects.toThrow(/time budget/i);
-  expect(changes(draft.r.id, 'room.lifecycle')).toEqual([expect.objectContaining({ lifecycle: 'active', previous: 'draft' })]);
-  await expect(call('room_start', { roomId: draft.r.id })).rejects.toThrow(/active/i);
+  await expect(call('room_post', { roomId: r.id, text: 'Out of time' })).rejects.toThrow(/time budget/i);
+  expect(changes(r.id, 'room.lifecycle')).toEqual([]);
 });
 
 it('reports pausing until active turns drain, then paused', async () => {
@@ -85,7 +77,8 @@ it('completes or cancels a room, and only a cancellation carries a handoff', asy
   await expect(call('room_resume', { roomId: done.r.id })).rejects.toThrow(/completed/i);
 
   const stopped = await setup();
-  await call('room_set_agenda', { roomId: stopped.r.id, agenda: 'Pick one' }, stopped.host);
+  // The local copy of a shared room, so the managed turn below has an approval waiting when the room is cancelled.
+  asLocalCopy(store, stopped.r);
   const managed = await call<Seat>('seat_add', { roomId: stopped.r.id, name: 'Managed', product: 'codex', mode: 'managed' });
   await call('seat_consent', { roomId: stopped.r.id, seatId: managed.id, consent: true });
   const pending = await call<Turn>('turn_request', { roomId: stopped.r.id, seatId: managed.id, prompt: 'Compare' });
@@ -95,60 +88,6 @@ it('completes or cancels a room, and only a cancellation carries a handoff', asy
   expect(store.get<ToolArgs>('permission', String(pending.permissionRequestId))?.status).toBe('cancelled');
   const [event] = changes(stopped.r.id, 'room.lifecycle');
   expect(event).toMatchObject({ lifecycle: 'cancelled', previous: 'active', reason: 'Requirements changed', actionDigest: expect.any(String),
-    handoff: { agendaSeq: expect.any(Number), decisionSeq: null, stoppedTurnIds: [pending.id] } });
+    handoff: { agendaSeq: null, decisionSeq: null, stoppedTurnIds: [pending.id] } });
 });
 
-it('archives only a completed room, on the owner’s word', async () => {
-  const done = await setup();
-  await expect(call('room_archive', { roomId: done.r.id })).rejects.toThrow(/active/i);
-  await call('room_close', { roomId: done.r.id }, done.host);
-  await expect(call('room_archive', { roomId: done.r.id }, done.host)).rejects.toThrow(/human/i);
-  await call('room_archive', { roomId: done.r.id });
-  expect(room(done.r.id).lifecycle).toBe('archived');
-  await expect(call('room_post', { roomId: done.r.id, text: 'Late' })).rejects.toThrow(/archived/i);
-  const stopped = await setup();
-  await call('room_close', { roomId: stopped.r.id, outcome: 'cancelled' });
-  await expect(call('room_archive', { roomId: stopped.r.id })).rejects.toThrow(/cancelled/i);
-});
-
-it('moves through phases, and only the owner approves or returns a decision', async () => {
-  const { r, host } = await setup();
-  await expect(call('room_set_phase', { roomId: r.id, phase: 'verification' }, host)).rejects.toThrow(/deliberation/i);
-  await expect(call('room_set_phase', { roomId: r.id, phase: 'decision_proposed' }, host)).rejects.toThrow(/room_propose_decision/);
-  await call('room_propose_decision', { roomId: r.id, decision: 'Use SQLite', dissent: [], evidence: [] }, host);
-  expect(room(r.id).phase).toBe('decision_proposed');
-  await call('room_set_phase', { roomId: r.id, phase: 'owner_review' }, host);
-  await expect(call('room_set_phase', { roomId: r.id, phase: 'execution' }, host)).rejects.toThrow(/human/i);
-  await expect(call('room_set_phase', { roomId: r.id, phase: 'deliberation' }, host)).rejects.toThrow(/human/i);
-  await call('room_set_phase', { roomId: r.id, phase: 'deliberation', reason: 'Compare cost first' });
-  await call('room_propose_decision', { roomId: r.id, decision: 'Use SQLite, costs compared', dissent: [], evidence: [] }, host);
-  await call('room_set_phase', { roomId: r.id, phase: 'owner_review' });
-  await call('room_pause', { roomId: r.id });
-  await call('room_set_phase', { roomId: r.id, phase: 'execution' });
-  await call('room_resume', { roomId: r.id });
-  await call('room_set_phase', { roomId: r.id, phase: 'verification' }, host);
-  await call('room_set_phase', { roomId: r.id, phase: 'execution', reason: 'A check failed' }, host);
-  await call('room_set_phase', { roomId: r.id, phase: 'verification' }, host);
-  await call('room_set_phase', { roomId: r.id, phase: 'handoff' }, host);
-  expect(changes(r.id, 'room.phase').map((d) => d.phase)).toEqual(['decision_proposed', 'owner_review', 'deliberation',
-    'decision_proposed', 'owner_review', 'execution', 'verification', 'execution', 'verification', 'handoff']);
-  expect(changes(r.id, 'room.phase')[2]).toMatchObject({ previous: 'owner_review', reason: 'Compare cost first', actionDigest: expect.any(String) });
-  await expect(call('room_set_phase', { roomId: r.id, phase: 'verification' })).rejects.toThrow(/handoff/i);
-  await call('room_close', { roomId: r.id });
-  await expect(call('room_set_phase', { roomId: r.id, phase: 'handoff' })).rejects.toThrow(/completed/i);
-  const draft = await setup({ draft: true });
-  await expect(call('room_set_phase', { roomId: draft.r.id, phase: 'owner_review' })).rejects.toThrow(/draft/i);
-});
-
-it('skips owner review for nothing to execute and keeps a revised decision under review', async () => {
-  const { r, host } = await setup();
-  await call('room_propose_decision', { roomId: r.id, decision: 'Use SQLite', dissent: [], evidence: [] }, host);
-  await call('room_set_phase', { roomId: r.id, phase: 'owner_review' }, host);
-  await call('room_propose_decision', { roomId: r.id, decision: 'Use SQLite with WAL', dissent: [], evidence: [] }, host);
-  expect(room(r.id).phase).toBe('decision_proposed');
-  await call('room_set_phase', { roomId: r.id, phase: 'owner_review' });
-  await call('room_set_phase', { roomId: r.id, phase: 'handoff' });
-  expect(room(r.id).phase).toBe('handoff');
-  await call('room_propose_decision', { roomId: r.id, decision: 'Recorded after the handoff', dissent: [], evidence: [] }, host);
-  expect(room(r.id).phase).toBe('handoff');
-});

@@ -2,7 +2,7 @@ import { afterEach, describe, expect, it } from 'vitest';
 import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { createServer, issueBridgeCredential } from '../apps/daemon/src/server.js';
+import { createServer, humanIdentity, issueBridgeCredential } from '../apps/daemon/src/server.js';
 import { createRuntime } from '../apps/daemon/src/runtime.js';
 import { ConveroomError, type Actor, type Runtime, type Store } from '../packages/shared/src/contracts.js';
 import { humanCommand } from '../apps/cli/src/human.js';
@@ -87,7 +87,7 @@ describe('local identity boundary', () => {
       payload: { name: 'workspace_cleanup_preview', args: {} } });
     expect(response.json()).toMatchObject({ result: preview, committed: false, retrySafe: true });
   });
-  it('runs room lifecycle commands for the browser and keeps archiving to the human', async () => {
+  it('lets the browser pause, resume and close a room, and tells an agent that only the owner can', async () => {
     const dir = await mkdtemp(join(tmpdir(), 'converoom-http-'));
     cleanup.push(() => rm(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 }));
     const runtime = await createRuntime(join(dir, 'data'), { noScheduler: true });
@@ -100,48 +100,23 @@ describe('local identity boundary', () => {
     const session = await server.app.inject({ method: 'GET', url: '/api/session', headers: { ...headers, cookie } });
     const human = (name: string, args: Record<string, unknown>) => server.app.inject({ method: 'POST', url: '/api/commands',
       headers: { ...headers, cookie, 'x-csrf-token': session.json().csrf }, payload: { name, args: { ...args, clientKey: name } } });
-    const room = (await human('room_create', { title: 'States', objective: 'Pick a storage engine', draft: true })).json().result;
-    expect(room).toMatchObject({ lifecycle: 'draft', phase: 'deliberation' });
-    await human('room_start', { roomId: room.id });
-    expect((await human('room_close', { roomId: room.id, outcome: 'completed', reason: 'SQLite agreed' })).json().result).toMatchObject({ lifecycle: 'completed' });
+    const room = await runtime.core.dispatch(humanIdentity(runtime), 'room_create', { title: 'States', objective: 'Pick a storage engine' }) as { id: string };
+    expect((await human('room_pause', { roomId: room.id })).json().result).toMatchObject({ lifecycle: 'paused' });
+    expect((await human('room_resume', { roomId: room.id })).json().result).toMatchObject({ lifecycle: 'active' });
     const credential = issueBridgeCredential(runtime, 'codex');
-    expect((await server.app.inject({ method: 'POST', url: '/agent/commands', headers: { host: headers.host, authorization: 'Bearer ' + credential.token },
-      payload: { name: 'room_archive', args: { roomId: room.id } } })).statusCode).toBe(400);
-    expect((await human('room_archive', { roomId: room.id })).json().result).toMatchObject({ lifecycle: 'archived', phase: 'deliberation' });
+    for (const name of ['room_pause', 'room_resume', 'room_close']) {
+      const refused = await server.app.inject({ method: 'POST', url: '/agent/commands', headers: { host: headers.host, authorization: 'Bearer ' + credential.token },
+        payload: { name, args: { roomId: room.id, clientKey: name } } });
+      expect([refused.statusCode, refused.json().error]).toEqual([400, expect.objectContaining({ code: 'unknown_command',
+        message: name + ' was removed in 0.5.0. Only the owner pauses, resumes or closes a room, in Converoom' })]);
+    }
+    expect((await human('room_close', { roomId: room.id, outcome: 'completed', reason: 'SQLite agreed' })).json().result).toMatchObject({ lifecycle: 'completed' });
     const state = (await server.app.inject({ method: 'GET', url: '/api/state?room=' + room.id, headers: { ...headers, cookie } })).json();
     expect(state.events.filter((e: { type: string }) => e.type === 'room.lifecycle').map((e: { data: unknown }) => e.data)).toEqual([
-      expect.objectContaining({ lifecycle: 'active', previous: 'draft' }),
+      expect.objectContaining({ lifecycle: 'paused', previous: 'active' }),
+      expect.objectContaining({ lifecycle: 'active', previous: 'paused' }),
       expect.objectContaining({ lifecycle: 'completed', previous: 'active', reason: 'SQLite agreed' }),
-      expect.objectContaining({ lifecycle: 'archived', previous: 'completed' }),
     ]);
-  });
-  it('runs turn policies from the browser and returns the open plan with the room state', async () => {
-    const dir = await mkdtemp(join(tmpdir(), 'converoom-http-'));
-    cleanup.push(() => rm(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 }));
-    const runtime = await createRuntime(join(dir, 'data'), { noScheduler: true });
-    cleanup.push(() => runtime.stop());
-    const server = await createServer(runtime, { port: 0, pairingCode: 'local-pair-code', controlToken: 'installation-fixture-token' });
-    cleanup.push(() => server.close());
-    const headers = { host: new URL(server.url).host, origin: server.url };
-    const pair = await server.app.inject({ method: 'POST', url: '/api/pair', headers, payload: { code: 'local-pair-code' } });
-    const cookie = String(pair.headers['set-cookie']).split(';')[0];
-    const session = await server.app.inject({ method: 'GET', url: '/api/session', headers: { ...headers, cookie } });
-    const human = async (name: string, args: Record<string, unknown>) => (await server.app.inject({ method: 'POST', url: '/api/commands',
-      headers: { ...headers, cookie, 'x-csrf-token': session.json().csrf }, payload: { name, args: { ...args, clientKey: name } } })).json();
-    const room = (await human('room_create', { title: 'Policies', objective: 'Pick a storage engine' })).result;
-    expect(room.policy).toMatchObject({ peerWake: true });
-    const seat = (await human('seat_add', { roomId: room.id, name: 'Critic', product: 'codex', mode: 'managed' })).result;
-    await human('seat_consent', { roomId: room.id, seatId: seat.id, consent: true });
-    expect((await human('policy_update', { roomId: room.id, policy: { peerWake: false } })).result.policy).toMatchObject({ peerWake: false });
-    const plan = (await human('round_robin_propose', { roomId: room.id, seatIds: [seat.id], rounds: 2, prompt: 'Argue it out' })).result;
-    expect(plan).toMatchObject({ status: 'running', approvedBy: expect.any(String) });
-    const state = (await server.app.inject({ method: 'GET', url: '/api/state?room=' + room.id, headers: { ...headers, cookie } })).json();
-    expect(state.roundRobins).toEqual([expect.objectContaining({ id: plan.id, status: 'running', turnIds: [expect.any(String)] })]);
-    expect(state.turns).toEqual([expect.objectContaining({ roundRobinId: plan.id, roundRobinIndex: 0, status: 'queued' })]);
-    expect((await human('round_robin_stop', { roomId: room.id, reason: 'Enough heard' })).result).toMatchObject({ status: 'stopped' });
-    const exported = (await human('room_export', { roomId: room.id })).result;
-    expect(exported.records.filter((r: { kind: string }) => r.kind === 'round_robin'))
-      .toEqual([expect.objectContaining({ id: plan.id, value: expect.objectContaining({ status: 'stopped', reason: 'Enough heard' }) })]);
   });
   it('routes interrupted command inspection and clearing to the paired human only', async () => {
     const { server, runtime, headers } = await fixture();
@@ -171,7 +146,7 @@ describe('local identity boundary', () => {
     let terminalCode = '';
     const { server, headers } = await fixture((code) => { terminalCode = code; });
     const installationHeaders = { host: headers.host, authorization: 'Bearer installation-fixture-token' };
-    for (const name of ['permission_grant', 'candidate_apply', 'room_list']) {
+    for (const name of ['permission_grant', 'room_close', 'room_list']) {
       const response = await server.app.inject({
         method: 'POST', url: '/local/commands', headers: installationHeaders,
         payload: { name, args: { roomId: 'room', requestId: 'request' } },
@@ -368,22 +343,25 @@ describe('local identity boundary', () => {
     expect((await request()).statusCode).toBe(401);
   });
 });
-it('lets the paired browser run discovery, one-step connection and a seated room, which stay out of agent reach', async () => {
+it('lets the paired browser run discovery and one-step connection, which stay out of agent reach, and makes no room by hand for anyone', async () => {
   const { runtime, server, headers } = await fixture();
   const pair = await server.app.inject({ method: 'POST', url: '/api/pair', headers, payload: { code: 'local-pair-code' } });
   const cookie = String(pair.headers['set-cookie']).split(';')[0];
   const session = await server.app.inject({ method: 'GET', url: '/api/session', headers: { ...headers, cookie } });
   const human = (name: string, args: Record<string, unknown>) => server.app.inject({ method: 'POST', url: '/api/commands',
     headers: { ...headers, cookie, 'x-csrf-token': session.json().csrf }, payload: { name, args } });
-  const seats = [{ product: 'codex', mode: 'managed' }, { product: 'claude', mode: 'polling' }];
-  const owned: [string, Record<string, unknown>][] = [['adapter_discover', { refresh: true }], ['adapter_autoconnect', {}],
-    ['room_create', { title: 'Roster', objective: 'Seat the ready agents', clientKey: 'roster', seats }]];
+  const owned: [string, Record<string, unknown>][] = [['adapter_discover', { refresh: true }], ['adapter_autoconnect', {}]];
   for (const [name, args] of owned) expect((await human(name, args)).json()).toMatchObject({ result: { name } });
   const credential = issueBridgeCredential(runtime, 'codex');
   const agent = (name: string, args: Record<string, unknown> = {}) => server.app.inject({ method: 'POST', url: '/agent/commands',
     headers: { host: headers.host, authorization: 'Bearer ' + credential.token }, payload: { name, args } });
   expect((await agent('adapter_discover')).statusCode).toBe(200);
   for (const [name, args] of owned) expect((await agent(name, args)).statusCode).toBe(400);
+  // The tool that made a room by hand is gone for a person and for an agent, and each is told what opens a room now.
+  const byHand = { title: 'Roster', objective: 'Seat the ready agents', clientKey: 'roster' };
+  for (const refused of [await human('room_create', byHand), await agent('room_create', byHand)])
+    expect([refused.statusCode, refused.json().error]).toEqual([400, expect.objectContaining({ code: 'unknown_command',
+      message: 'room_create was removed in 0.5.0. Open a room with room_open: give its goal, and Converoom starts the team' })]);
 });
 it('includes the latest owner-requested discovery in the browser state', async () => {
   const dir = await mkdtemp(join(tmpdir(), 'converoom-http-'));

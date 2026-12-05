@@ -274,5 +274,7 @@ export async function createSharedServer(core: Core, options: SharedServerOption
     app.get('/', (_request, reply) => reply.redirect('/shared'));
   }
   const url = await app.listen({ host: '127.0.0.1', port: options.port ?? 0 });
-  return { app, url, auth, close: async () => { for (const finish of [...streams]) finish(); await app.close(); } };
+  // The local interface writes this origin into an invitation, so it is known only while the listener runs.
+  core.shared = { origin: auth.origin };
+  return { app, url, auth, close: async () => { delete core.shared; for (const finish of [...streams]) finish(); await app.close(); } };
 }

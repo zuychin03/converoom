@@ -95,8 +95,9 @@ it('attaches a chat, wakes it as a turn ends or while its stop hook waits, and l
   try {
     await f.runtime.core.dispatch(f.human, 'push_bridge_enable', { bridge: 'cursor' });
     const { call } = await f.mcp();
-    const room = (await call('room_create', { title: 'Cursor room', objective: 'Wake the chat', clientKey: 'create' })).value.result as ToolArgs;
-    const seatId = String(room.hostSeatId);
+    // The owner's room, which the chat joins.
+    const room = await f.runtime.core.dispatch(f.human, 'room_create', { title: 'Cursor room', objective: 'Wake the chat' }) as ToolArgs;
+    const seatId = String(((await call('room_join', { roomId: room.id, clientKey: 'join' })).value.result as ToolArgs).id);
     expect(f.runtime.core.store.get<Seat>('seat', seatId)).toMatchObject({ product: 'cursor', mode: 'polling' });
     // The model filling the field itself, or a call with no hook, names no chat.
     const forged = await call('seat_attach', { roomId: room.id, clientKey: 'forged', _converoomCursor: { conversationId: CHAT, proof: '0'.repeat(64) } }, CHAT, false);

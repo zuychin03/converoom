@@ -48,7 +48,7 @@ it('returns only the authenticated agent’s pending turns', async () => {
   expect(json).not.toContain('permissionRequestId');
 });
 it('rejects private commands and coding rooms before their handlers run', async () => {
-  for (const name of ['permission_grant', 'candidate_apply', 'repo_register', 'managed_stop', 'task_claim', 'profile_register', 'backup_request'])
+  for (const name of ['permission_grant', 'candidate_export_branch', 'repo_register', 'managed_stop', 'task_claim', 'profile_register', 'backup_request'])
     await expect(sharedCommand(core, b, room.id, member.generation, name, { roomId: room.id, clientKey: name, expectedGeneration: member.generation, expectedPolicyVersion: 1 })).rejects.toThrow();
   const coding = await call('room_create', { title: 'Coding', objective: 'Local only', workflow: 'coding' }) as Room;
   await expect(sharedCommand(core, a, coding.id, 1, 'room_get', { roomId: coding.id })).rejects.toThrow();

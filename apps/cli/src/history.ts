@@ -1,6 +1,7 @@
 import { mkdir, mkdtemp, readdir, readFile, stat, link, rm } from 'node:fs/promises';
 import { join, resolve, relative, isAbsolute } from 'node:path';
 import { createStore, scopeDigest, redactTransport } from '../../../packages/store/src/index.js';
+import { STORE_FILE } from '../../../packages/store/src/open.js';
 import { ConveroomError, type Event, type ToolArgs } from '../../../packages/shared/src/contracts.js';
 interface History {
   schemaVersion: number;
@@ -54,7 +55,7 @@ export async function restoreHistory(input: string, dataDir: string): Promise<vo
   if (!owned || owned.startsWith('..') || isAbsolute(owned))
     throw new ConveroomError('restore_path', 'Restore staging path escaped its target');
   try {
-    const store = createStore(join(staging, 'converoom.sqlite'));
+    const store = createStore(join(staging, STORE_FILE));
     try {
       store.transaction(() => {
         for (const r of e.records) {
@@ -77,7 +78,7 @@ export async function restoreHistory(input: string, dataDir: string): Promise<vo
         store.put('identity', 'human', { kind: 'human', principalId: ownerId, ownerId });
       });
     } finally { store.close(); }
-    await link(join(staging, 'converoom.sqlite'), join(target, 'converoom.sqlite'));
+    await link(join(staging, STORE_FILE), join(target, STORE_FILE));
   } finally {
     await rm(staging, { recursive: true, force: true, maxRetries: 3, retryDelay: 100 });
   }

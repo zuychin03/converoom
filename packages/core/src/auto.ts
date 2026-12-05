@@ -1,20 +1,17 @@
 import { basename, dirname, isAbsolute, relative, resolve } from 'node:path';
-import { connectedTool, type Actor, type Room, type Store, type ToolArgs, type Turn } from '../../shared/src/contracts.js';
+import { connectedTool, type Actor, type RemoteConnection, type RemoteProposal, type Room, type Store, type ToolArgs, type Turn } from '../../shared/src/contracts.js';
 export { connectedTool };
 import type { Permission } from './index.js';
 
 // What the runtime approves for the room owner without asking. Fixed rules decide it, not a model: Converoom cannot judge what a command does.
 // In every room on this computer the owner's own seats start their turns, work inside the turn's folder runs, and a connected tool
-// the owner allowed for the room runs again. Auto mode adds the housekeeping that agents propose.
-// A room whose policy has askEvery keeps none of the first part: there Auto mode alone approves turns and work in the folder.
-// A runtime grant is an ordinary exact-scope grant, marked in the authority audit with the rule or with autoMode.
-const HOUSEKEEPING = ['round_robin', 'context_pin', 'host_transfer'];
+// the owner allowed for the room runs again. A runtime grant is an ordinary exact-scope grant, marked in the authority audit with its rule.
 // ACP tool kinds that read or change files, which a location list can confine to the folder.
 const FILE_KINDS = new Set(['read', 'edit', 'delete', 'move']);
 // Kinds that need name no file: a search, a command, a web lookup. They run unless they name a place outside the folder.
 const OPEN_KINDS = new Set(['search', 'think', 'execute', 'fetch']);
 const CLIENT_CALLS = ['fs/read_text_file', 'fs/write_text_file', 'terminal/create'];
-export type StandingRule = 'own_turn' | 'workspace' | 'project_read' | 'allowed_tool';
+export type StandingRule = 'own_turn' | 'workspace' | 'project_read' | 'allowed_tool' | 'shared_consent';
 
 // A lexical check: a vendor's own tool does the work, so a junction inside the folder is not followed here.
 function within(root: string, target: unknown): boolean {
@@ -69,10 +66,19 @@ function turnFolder(store: Store, p: Permission): string | undefined {
 // Only the room owner's own seats and requests in a room on this computer, never another owner's or a shared room's local copy.
 const own = (r: Room, a: Pick<Actor, 'ownerId'>, p: Permission) => !r.remoteConnectionId && p.ownerId === r.ownerId && a.ownerId === r.ownerId;
 
+// P5: in the local copy of a shared room, its owner's standing consent on the connection starts the turns that room asks of their
+// agent. It covers the start of an accepted proposal's turn and nothing else: a tool request there still asks.
+function sharedConsent(store: Store, r: Room, a: Pick<Actor, 'ownerId'>, p: Permission): boolean {
+  const c = store.get<RemoteConnection>('remote_connection', String(r.remoteConnectionId));
+  const proposal = typeof p.scope.remoteProposalId === 'string' ? store.get<RemoteProposal>('remote_proposal', p.scope.remoteProposalId) : undefined;
+  return p.action === 'turn_execute' && c?.standing === true && c.mode === 'managed' && c.status === 'connected' && c.localRoomId === r.id &&
+    p.ownerId === r.ownerId && a.ownerId === r.ownerId && proposal?.connectionId === c.id && proposal.status === 'accepted';
+}
+
 // The mark for a turn start or tool request the runtime grants itself, or nothing when the owner is asked.
-export function standingGrant(store: Store, r: Room, a: Pick<Actor, 'ownerId'>, p: Permission): { rule: StandingRule } | { autoMode: true } | undefined {
-  const auto = r.policy.autoMode === true, ask = r.policy.askEvery === true;
-  if (!own(r, a, p) || (ask && !auto)) return undefined;
+export function standingGrant(store: Store, r: Room, a: Pick<Actor, 'ownerId'>, p: Permission): { rule: StandingRule } | undefined {
+  if (r.remoteConnectionId) return sharedConsent(store, r, a, p) ? { rule: 'shared_consent' } : undefined;
+  if (!own(r, a, p)) return undefined;
   let rule: StandingRule | undefined;
   if (p.action === 'turn_execute') rule = 'own_turn';
   else if (p.action === 'vendor_tool') {
@@ -83,10 +89,5 @@ export function standingGrant(store: Store, r: Room, a: Pick<Actor, 'ownerId'>, 
     else if (projectRead(request as ToolArgs, r.projectDir)) rule = 'project_read';
     else if (tool && store.get('tool_rule', toolRuleId(r.id, tool))) rule = 'allowed_tool';
   }
-  return rule ? (ask ? { autoMode: true } : { rule }) : undefined;
-}
-
-// Auto mode's own part: the plans, pins and host changes that the owner's agents propose.
-export function autoApproves(r: Room, a: Pick<Actor, 'ownerId'>, p: Permission): boolean {
-  return r.policy.autoMode === true && own(r, a, p) && HOUSEKEEPING.includes(p.action);
+  return rule ? { rule } : undefined;
 }

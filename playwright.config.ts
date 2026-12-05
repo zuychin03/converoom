@@ -4,7 +4,7 @@ import { readFileSync } from 'node:fs';
 const fixtureKey = new X509Certificate(readFileSync(new URL('./tests/fixtures/shared-tls-cert.pem', import.meta.url))).publicKey.export({ type: 'spki', format: 'der' });
 export default defineConfig({
   testDir: 'tests',
-  testMatch: 'ui-e2e.spec.ts',
+  testMatch: ['ui-new.spec.ts'],
   fullyParallel: false,
   workers: 1,
   retries: 0,

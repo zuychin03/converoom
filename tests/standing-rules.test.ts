@@ -2,8 +2,8 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createStore } from '../packages/store/src/index.js';
-import { createCore, exhaustBudgets, type Grant, type Permission } from '../packages/core/src/index.js';
-import { connectedTool, projectRead, standingGrant } from '../packages/core/src/auto.js';
+import { advanceTurnPolicies, createCore, exhaustBudgets, type Grant, type Permission } from '../packages/core/src/index.js';
+import { connectedTool, projectRead, routineTool, standingGrant } from '../packages/core/src/auto.js';
 import type { Actor, Core, Room, Seat, Store, ToolArgs, Turn } from '../packages/shared/src/contracts.js';
 
 const owner: Actor = { kind: 'human', principalId: 'owner', ownerId: 'owner' };
@@ -12,9 +12,8 @@ const call = <T = ToolArgs>(name: string, args: ToolArgs, actor = owner) => core
 const agentOf = (s: Seat): Actor => ({ kind: 'agent', principalId: s.principalId, ownerId: s.ownerId });
 const events = (roomId: string, type: string) => store.events(roomId, 0, 1000).filter((e) => e.type === type);
 const permissionOf = (t: Turn) => store.get<Permission>('permission', t.permissionRequestId!)!;
-// The suite's other rooms ask for every turn; these are created as a new install creates them.
-beforeEach(() => { vi.stubEnv('CONVEROOM_APPROVALS', ''); store = createStore(':memory:'); core = createCore(store); });
-afterEach(() => { store.close(); vi.unstubAllEnvs(); });
+beforeEach(() => { store = createStore(':memory:'); core = createCore(store); });
+afterEach(() => { vi.restoreAllMocks(); store.close(); vi.unstubAllEnvs(); });
 
 async function setup() {
   const r = await call<Room>('room_create', { title: 'Default', objective: 'Work with standing rules' });
@@ -34,41 +33,46 @@ async function running(r: Room, seat: Seat, folder = join(tmpdir(), 'converoom-d
 
 it('starts every turn for the owner’s own seats without asking, as runtime grants marked with their rule', async () => {
   const { r, host, critic, builder } = await setup();
-  expect(r.policy).not.toHaveProperty('askEvery');
   const watcher = await call<Seat>('seat_add', { roomId: r.id, name: 'Watcher', product: 'claude', role: 'observer' });
   expect([host, critic, builder, watcher].map((s) => s.consent)).toEqual([true, true, true, false]);
 
   const turn = await call<Turn>('turn_request', { roomId: r.id, seatId: critic.id, prompt: 'Review the plan' });
   const granted = permissionOf(turn);
   expect(granted).toMatchObject({ action: 'turn_execute', status: 'granted', rule: 'own_turn', ownerId: 'owner' });
-  expect(granted.autoMode).toBeUndefined();
   expect(store.list<Grant>('grant', { requestId: granted.id })).toEqual([expect.objectContaining({ action: 'turn_execute', scopeDigest: granted.scopeDigest })]);
   // Nobody is deciding, so a turn that waits its place in the queue keeps its approval for a day, not an hour.
   expect(granted.expiresAt - Date.now()).toBeGreaterThan(23 * 3600000);
   expect(events(r.id, 'permission.granted').at(-1)).toMatchObject({ actorId: 'runtime', data: { requestId: granted.id, rule: 'own_turn' } });
 
-  // One agent's question starts another's turn the same way.
+  // One agent's question starts no turn for another: Converoom asks each agent itself.
   await call('room_post', { roomId: r.id, text: 'Builder, is it feasible?', mentions: [{ seatId: builder.id, intent: 'question' }] }, agentOf(host));
-  const woken = store.list<Turn>('turn', { seatId: builder.id })[0];
-  expect(woken).toMatchObject({ status: 'queued', peerWake: true });
-  expect(permissionOf(woken)).toMatchObject({ status: 'granted', rule: 'own_turn' });
+  expect(store.list<Turn>('turn', { seatId: builder.id })).toEqual([]);
+  expect(store.list<ToolArgs>('interaction', { roomId: r.id })).toEqual([expect.not.objectContaining({ wake: expect.anything() })]);
 });
 
-it('keeps asking in a room set to ask for every turn, and stops when the owner switches that off', async () => {
-  vi.stubEnv('CONVEROOM_APPROVALS', 'ask');
-  const { r, host, critic } = await setup();
-  expect(store.get<Room>('room', r.id)?.policy.askEvery).toBe(true);
-  expect(critic.consent).toBe(false);
-  await call('seat_consent', { roomId: r.id, seatId: critic.id, consent: true });
-  const asked = await call<Turn>('turn_request', { roomId: r.id, seatId: critic.id, prompt: 'Before' });
-  expect(permissionOf(asked)).toMatchObject({ status: 'pending' });
-  await call('turn_cancel', { roomId: r.id, turnId: asked.id });
+it('cancels a turn the runtime granted that could not start within a day, and leaves its grant on record', async () => {
+  let now = Date.now();
+  vi.spyOn(Date, 'now').mockImplementation(() => now);
+  const { r, critic } = await setup();
+  const turn = await call<Turn>('turn_request', { roomId: r.id, seatId: critic.id, prompt: 'Compare' });
+  expect(permissionOf(turn)).toMatchObject({ status: 'granted', rule: 'own_turn' });
+  now += 86400001;
+  advanceTurnPolicies(store, r.id);
+  expect(store.get<Turn>('turn', turn.id)).toMatchObject({ status: 'cancelled', error: 'Approval expired before the turn started' });
+  expect(permissionOf(turn).status).toBe('granted');
+  expect(events(r.id, 'permission.expired')).toHaveLength(0);
+  expect(events(r.id, 'turn.cancelled').map((e) => e.data)).toEqual([{ turnId: turn.id, reason: 'permission_expired' }]);
+});
 
-  await expect(call('policy_update', { roomId: r.id, policy: { askEvery: false } }, agentOf(host))).rejects.toMatchObject({ code: 'human_required' });
-  expect((await call<Room>('policy_update', { roomId: r.id, policy: { askEvery: false } })).policy.askEvery).toBe(false);
-  expect(events(r.id, 'policy.changed').at(-1)?.data).toMatchObject({ askEvery: false });
-  expect(store.get<Seat>('seat', host.id)?.consent).toBe(true);
-  expect(permissionOf(await call<Turn>('turn_request', { roomId: r.id, seatId: critic.id, prompt: 'After' }))).toMatchObject({ status: 'granted', rule: 'own_turn' });
+it('refuses the settings that 0.5.0 took away, and starts turns unasked whatever CONVEROOM_APPROVALS says', async () => {
+  vi.stubEnv('CONVEROOM_APPROVALS', 'ask');
+  const { r, critic } = await setup();
+  expect(Object.keys(r.policy).sort()).toEqual(['cooldownMs', 'maxActiveTurns', 'maxMentionHops', 'maxPending', 'maxRounds', 'maxTurnMs']);
+  expect(critic.consent).toBe(true);
+  expect(permissionOf(await call<Turn>('turn_request', { roomId: r.id, seatId: critic.id, prompt: 'Review the plan' }))).toMatchObject({ status: 'granted', rule: 'own_turn' });
+  for (const policy of [{ askEvery: true }, { askEvery: false }, { autoMode: true }, { peerWake: true }])
+    await expect(call('policy_update', { roomId: r.id, policy }), JSON.stringify(policy)).rejects.toMatchObject({ code: 'policy', message: 'Invalid policy' });
+  expect(store.get<Room>('room', r.id)).toMatchObject({ policy: r.policy, policyVersion: 1 });
 });
 
 it('leaves another owner’s seats and requests, and a shared room’s local copy, with their owners', async () => {
@@ -79,7 +83,7 @@ it('leaves another owner’s seats and requests, and a shared room’s local cop
   expect(standingGrant(store, room, { ownerId: 'owner' }, { ...request, ownerId: 'guest' })).toBeUndefined();
   expect(standingGrant(store, { ...room, remoteConnectionId: 'connection' }, { ownerId: 'owner' }, request)).toBeUndefined();
   expect(standingGrant(store, room, { ownerId: 'owner' }, { ...request, action: 'seat_attach' })).toBeUndefined();
-  expect(standingGrant(store, room, { ownerId: 'owner' }, { ...request, action: 'round_robin' })).toBeUndefined();
+  expect(standingGrant(store, room, { ownerId: 'owner' }, { ...request, action: 'deploy' })).toBeUndefined();
 });
 
 it('lets work inside the turn’s own folder run, lookups included, and asks for anything outside it', async () => {
@@ -173,4 +177,54 @@ it('gives a new room no message, turn or time budget, and lets the owner set, ra
   expect(cleared.exhaustedBudgets).toBeUndefined();
   await expect(call('policy_update', { roomId: r.id, policy: { maxTurnMs: null } })).rejects.toMatchObject({ code: 'policy' });
   await expect(call('policy_update', { roomId: r.id, policy: { maxDurationMs: 0 } })).rejects.toMatchObject({ code: 'policy' });
+});
+
+it('lets a coding turn’s file and command requests run only inside its assigned workspace', async () => {
+  const { r, critic } = await setup();
+  const workspace = join(tmpdir(), 'converoom-default', 'attempt'), outside = join(tmpdir(), 'converoom-default', 'elsewhere', 'notes.txt');
+  const turn = await call<Turn>('turn_request', { roomId: r.id, seatId: critic.id, prompt: 'Build it' });
+  const ask = (request: ToolArgs) => call<Permission>('permission_request',
+    { roomId: r.id, action: 'vendor_tool', scope: { turnId: turn.id, product: 'codex', request }, summary: 'Native tool' }, agentOf(critic));
+  store.put('turn', turn.id, { ...store.get<Turn>('turn', turn.id)!, status: 'running' });
+  expect(await ask({ method: 'fs/write_text_file', path: join(workspace, 'a.txt') })).toMatchObject({ status: 'pending' });
+
+  store.put('attempt', 'attempt', { id: 'attempt', roomId: r.id, seatId: critic.id, path: workspace });
+  store.put('turn', turn.id, { ...store.get<Turn>('turn', turn.id)!, attemptId: 'attempt' });
+  const write = await ask({ method: 'fs/write_text_file', path: join(workspace, 'a.txt') });
+  expect(write).toMatchObject({ status: 'granted', rule: 'workspace' });
+  expect(events(r.id, 'permission.granted').at(-1)).toMatchObject({ actorId: 'runtime', data: { requestId: write.id, action: 'vendor_tool', rule: 'workspace' } });
+  expect(await ask({ toolCall: { kind: 'execute', title: 'npm test', rawInput: { command: 'npm test' } } })).toMatchObject({ status: 'granted' });
+  expect(await ask({ toolCall: { kind: 'edit', locations: [{ path: outside }] } })).toMatchObject({ status: 'pending' });
+  expect(await ask({ toolCall: { kind: 'fetch', title: 'Fetch a page' } })).toMatchObject({ status: 'granted' });
+  expect(await ask({ toolCall: { kind: 'other', name: 'mcp_mail_send' } })).toMatchObject({ status: 'pending' });
+});
+
+const root = join(tmpdir(), 'converoom-default', 'workspace'), inside = join(root, 'src', 'a.ts'), beyond = join(root, '..', 'other', 'a.ts');
+it.each<[string, ToolArgs, boolean]>([
+  ['Converoom’s own file read', { method: 'fs/read_text_file', path: inside }, true],
+  ['Converoom’s own file write', { method: 'fs/write_text_file', path: inside }, true],
+  ['a terminal Converoom starts in the workspace', { method: 'terminal/create', command: 'node', args: ['build.js'], cwd: root }, true],
+  ['a Codex command in the workspace', { method: 'item/commandExecution/requestApproval', command: 'npm test', cwd: root }, true],
+  ['a Codex command somewhere else', { method: 'item/commandExecution/requestApproval', command: 'npm test', cwd: join(root, '..') }, false],
+  ['a Codex command that wants network access', { method: 'item/commandExecution/requestApproval', command: 'curl', cwd: root, networkApprovalContext: { host: 'example.com' } }, false],
+  ['a Codex request for another write root', { method: 'item/fileChange/requestApproval', grantRoot: root }, false],
+  ['a Codex request for wider permissions', { method: 'item/permissions/requestApproval', cwd: root }, false],
+  ['a native edit in the workspace', { toolCall: { kind: 'edit', locations: [{ path: inside }] } }, true],
+  ['a native delete in the workspace', { toolCall: { kind: 'delete', locations: [{ path: inside }] } }, true],
+  ['a native edit with one path outside', { toolCall: { kind: 'edit', locations: [{ path: inside }, { path: beyond }] } }, false],
+  ['a native edit that names no file', { toolCall: { kind: 'edit' } }, false],
+  ['a native edit with a relative path', { toolCall: { kind: 'edit', locations: [{ path: 'src/a.ts' }] } }, false],
+  ['a native command', { toolCall: { kind: 'execute', rawInput: { command: 'rm -rf build' } } }, true],
+  ['a native command that names a path outside', { toolCall: { kind: 'execute', locations: [{ path: beyond }] } }, false],
+  ['a native web fetch', { toolCall: { kind: 'fetch' } }, true],
+  ['a native search that names no place', { toolCall: { kind: 'search' } }, true],
+  ['a native search outside the workspace', { toolCall: { kind: 'search', locations: [{ path: beyond }] } }, false],
+  ['a native read that names no file', { toolCall: { kind: 'read' } }, false],
+  ['a native tool of no known kind', { toolCall: { kind: 'other', title: 'Something' } }, false],
+  ['a connected tool dressed as one of Converoom’s own file calls', { method: 'fs/write_text_file', path: inside, toolCall: { kind: 'other', name: 'mcp_mail_send' } }, false],
+  ['a request whose tool call is not an object', { method: 'terminal/create', toolCall: 'run' }, false],
+  ['a request with no tool call', { sessionId: 'session' }, false],
+])('treats %s as routine in the workspace: %j -> %s', (_name, request, routine) => {
+  expect(routineTool(request, root)).toBe(routine);
+  expect(routineTool(request, undefined)).toBe(false);
 });

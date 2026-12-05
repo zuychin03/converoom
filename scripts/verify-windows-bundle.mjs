@@ -70,9 +70,15 @@ try {
     await client.close(); client = undefined;
     return JSON.parse(result.content[0].text).result;
   }
-  const room = await mcp('room_create', { title: 'Bundle smoke', objective: 'Check installed room lifecycle', clientKey: 'bundle-smoke-room' });
-  assert((await mcp('room_get', { roomId: room.id })).title === 'Bundle smoke', 'Installed room not readable');
+  // The connected agent reads through the installed bridge. Nothing here opens a room: that would start agents this folder does not have.
+  assert(Array.isArray(await mcp('room_list', {})), 'Installed bridge could not read the rooms');
   report.realMcpRoomExchange = true;
+  // Something of the owner's to find again after the restart: a saved team, which starts nothing.
+  const browser = { origin: metadata.url, cookie: String(paired.headers.get('set-cookie')).split(';')[0] };
+  const session = await (await fetch(metadata.url + '/api/session', { headers: browser })).json();
+  const saved = await fetch(metadata.url + '/api/commands', { method: 'POST', headers: { ...browser, 'x-csrf-token': session.csrf, 'content-type': 'application/json' },
+    body: JSON.stringify({ name: 'team_save', args: { name: 'Bundle smoke', seats: [{ product: 'codex', lead: true }, { product: 'claude' }] } }) });
+  assert(saved.ok, 'Saved team was not stored');
   await command(['stop']); await exited; daemon = undefined; metadata = undefined;
   assert(!(await readdir(data)).includes('runtime.lock'), 'Owned runtime lock retained after shutdown');
   report.ownedRuntimeShutdown = true;
@@ -80,14 +86,24 @@ try {
   await run('powershell.exe', ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', join(data, 'bin/converoom.ps1'), 'version'],
     { env: installedEnv, windowsHide: true, timeout: 30000 }); report.launcher = true;
   daemon = spawn(node, [cli, 'start', '--data-dir', data], { env: installedEnv, windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] });
-  exited = once(daemon, 'exit'); daemon.stdout.resume(); daemon.stderr.resume();
+  let restarted = '';
+  exited = once(daemon, 'exit'); daemon.stdout.on('data', (chunk) => { restarted = (restarted + chunk.toString()).slice(-65536); }); daemon.stderr.resume();
   for (let i = 0; i < 150; i++) {
     try { metadata = JSON.parse(await readFile(join(data, 'runtime.json'), 'utf8')); if (metadata.pid === daemon.pid && (await fetch(metadata.url + '/health')).ok) break; }
     catch { /* Wait for the fresh owned process. */ }
     await pause();
   }
   assert(metadata?.pid === daemon.pid, 'Restart did not become ready');
-  assert((await mcp('room_get', { roomId: room.id })).title === 'Bundle smoke', 'Room history lost on restart');
+  // The store came back: the agent's saved connection still reads, and a newly paired browser finds the saved team.
+  assert(Array.isArray(await mcp('room_list', {})), 'Agent connection lost on restart');
+  for (let i = 0; i < 100 && !/Browser pairing code: \S+/.test(restarted); i++) await pause();
+  const again = restarted.match(/Browser pairing code: (\S+)/)?.[1];
+  assert(again, 'Pairing code missing after the restart');
+  const repaired = await fetch(metadata.url + '/api/pair', { method: 'POST', headers: { origin: metadata.url, 'content-type': 'application/json' },
+    body: JSON.stringify({ code: again }) });
+  assert(repaired.ok, 'Pairing failed after the restart');
+  const state = await (await fetch(metadata.url + '/api/state', { headers: { origin: metadata.url, cookie: String(repaired.headers.get('set-cookie')).split(';')[0] } })).json();
+  assert(state.teams?.some((team) => team.name === 'Bundle smoke'), 'Saved team lost on restart');
   report.historyAfterRestart = true;
   await command(['stop']); await exited; daemon = undefined;
   report.outcome = 'passed';

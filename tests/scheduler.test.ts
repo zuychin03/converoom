@@ -20,7 +20,6 @@ it('dispatches retained approved work once after resume and never while paused',
     await call('seat_consent', { roomId: room.id, seatId: seat.id, consent: true });
     const turn = await call('turn_request', { roomId: room.id, seatId: seat.id, prompt: 'Retained work' });
     await call('room_pause', { roomId: room.id });
-    await call('permission_grant', { requestId: turn.permissionRequestId });
     await new Promise((resolve) => setTimeout(resolve, 100));
     expect(started).toBe(0);
     expect(runtime.core.store.get<Turn>('turn', String(turn.id))?.status).toBe('queued');
@@ -55,7 +54,6 @@ it('dispatches approved managed work once abandoned polling claims expire', asyn
     const worker = await call('seat_add', { roomId: room.id, product: 'codex', mode: 'managed', name: 'Worker' });
     await call('seat_consent', { roomId: room.id, seatId: worker.id, consent: true });
     const managed = await call('turn_request', { roomId: room.id, seatId: worker.id, prompt: 'Managed work' });
-    await call('permission_grant', { requestId: managed.permissionRequestId });
     await new Promise((resolve) => setTimeout(resolve, 100));
     expect(started).toBe(0);
     offset = 600000;
@@ -76,11 +74,7 @@ async function budgetRoom(maxMessages: number, prompt: () => Promise<string>, ca
   await call('policy_update', { roomId: room.id, policy: { maxMessages } });
   const seat = await call('seat_add', { roomId: room.id, product: 'codex', mode: 'managed', name: 'Worker' });
   await call('seat_consent', { roomId: room.id, seatId: seat.id, consent: true });
-  const request = async () => {
-    const turn = await call('turn_request', { roomId: room.id, seatId: seat.id, prompt: 'Answer carefully' });
-    await call('permission_grant', { requestId: turn.permissionRequestId });
-    return String(turn.id);
-  };
+  const request = async () => String((await call('turn_request', { roomId: room.id, seatId: seat.id, prompt: 'Answer carefully' })).id);
   const turn = (id: string) => runtime.core.store.get<Turn & { failure?: string; retainedAnswer?: ToolArgs }>('turn', id)!;
   return { runtime, call, room, seat, request, turn, started: () => started, close: async () => { await runtime.stop(); await rm(dir, { recursive: true, force: true }); } };
 }
@@ -161,19 +155,18 @@ it.each([[true, 'completed'], [false, 'uncertain']] as const)('records whether t
     expect(turn.sessionStoppedAt === undefined).toBe(!confirmed);
   } finally { await fixture.close(); }
 });
-it('does not start managed work that was waiting for approval once the room message budget is used up', async () => {
+it('does not start managed work that was still queued once the room message budget is used up', async () => {
   const fixture = await budgetRoom(1, async () => 'Unpostable answer');
   try {
-    const queued = await fixture.call('turn_request', { roomId: fixture.room.id, seatId: fixture.seat.id, prompt: 'Approved too late' });
+    const queued = await fixture.call('turn_request', { roomId: fixture.room.id, seatId: fixture.seat.id, prompt: 'Asked too late' });
     await fixture.call('room_post', { roomId: fixture.room.id, text: 'The last allowed message' });
-    await expect(fixture.call('permission_grant', { requestId: queued.permissionRequestId })).rejects.toThrow(/expired or resolved/i);
     expect(fixture.turn(String(queued.id))).toMatchObject({ status: 'cancelled', error: expect.stringMatching(/message budget/i) });
     await expect(fixture.request()).rejects.toMatchObject({ code: 'budget_exhausted' });
     await new Promise((resolve) => setTimeout(resolve, 100));
     expect(fixture.started()).toBe(0);
   } finally { await fixture.close(); }
 });
-it('requires human grants, limits busy seats, records public replies and recovers without replay', async () => {
+it('starts the owner’s own turns itself, limits busy seats, records public replies and recovers without replay', async () => {
   const dir = await mkdtemp(join(tmpdir(), 'converoom-scheduler-'));
   let started = 0,
     busy = 0,
@@ -210,16 +203,12 @@ it('requires human grants, limits busy seats, records public replies and recover
     });
     await call('seat_consent', { roomId: room.id, seatId: seat.id, consent: true });
     await call('policy_update', { roomId: room.id, policy: { cooldownMs: 1 } });
-    const first = await call('turn_request', { roomId: room.id, seatId: seat.id, prompt: 'First' });
-    await new Promise((r) => setTimeout(r, 100));
-    expect(started).toBe(0);
+    await call('turn_request', { roomId: room.id, seatId: seat.id, prompt: 'First' });
     const second = await call('turn_request', {
       roomId: room.id,
       seatId: seat.id,
       prompt: 'Second',
     });
-    await call('permission_grant', { requestId: first.permissionRequestId });
-    await call('permission_grant', { requestId: second.permissionRequestId });
     for (let i = 0; i < 100; i++) {
       if (runtime.core.store.get<Turn>('turn', String(second.id))?.status === 'completed') break;
       await new Promise((r) => setTimeout(r, 20));
@@ -227,6 +216,8 @@ it('requires human grants, limits busy seats, records public replies and recover
     expect(runtime.core.store.get<Turn>('turn', String(second.id))?.status).toBe('completed');
     expect(max).toBe(1);
     expect(started).toBe(2);
+    expect(runtime.core.store.events(String(room.id)).filter((e) => e.type === 'permission.granted').map((e) => [e.actorId, e.data.rule]))
+      .toEqual([['runtime', 'own_turn'], ['runtime', 'own_turn']]);
     expect(JSON.stringify(runtime.core.store.events(String(room.id)))).not.toContain(
       'private analysis',
     );

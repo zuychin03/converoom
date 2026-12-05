@@ -6,6 +6,7 @@ import { promisify } from 'node:util';
 import { ConveroomError, type Product } from '../../../packages/shared/src/contracts.js';
 import { isProduct } from '../../../packages/shared/src/products.js';
 import { backupDatabase, createStore, databaseSchema, scopeDigest } from '../../../packages/store/src/index.js';
+import { OLD_STORE_FILE, STORE_FILE, snapshotDatabase, startClean, type CleanStart } from '../../../packages/store/src/open.js';
 import { revokeBridgeCredential } from '../../daemon/src/bridges.js';
 import { VERSION, editConfig, installSkill, installStable, json, mcpArgs, privateJson, registeredEntry, removeSkill, samePath } from './support.js';
 import { credentialLocation, migrateCredentials, removeCredential } from './credentials.js';
@@ -25,9 +26,11 @@ interface Client { principalId: string; config?: string; skill?: { path: string;
 
 const runtimeDir = (dataDir: string) => join(dataDir, 'runtime');
 const activeFile = (dataDir: string) => join(runtimeDir(dataDir), 'active.json');
-const database = (dataDir: string) => join(dataDir, 'converoom.sqlite');
+// Versions before 0.5.0 keep their rooms in the old store file, which this version copies from and never opens or changes.
+export const storeFile = (version: string) => compareVersions(version, '0.5.0') < 0 ? OLD_STORE_FILE : STORE_FILE;
+const database = (dataDir: string, version = VERSION) => join(dataDir, storeFile(version));
 const stableCli = (dataDir: string, version: string) => join(runtimeDir(dataDir), version, 'dist', 'cli.js');
-const schema = (dataDir: string) => existsSync(database(dataDir)) ? databaseSchema(database(dataDir)) : undefined;
+const schema = (dataDir: string, version = VERSION) => existsSync(database(dataDir, version)) ? databaseSchema(database(dataDir, version)) : undefined;
 const notInstalled = () => new ConveroomError('not_installed', 'Converoom is not installed in this data directory. Run converoom setup.');
 const interrupted = (step: NonNullable<Active['upgrade']>) =>
   new ConveroomError('upgrade_interrupted', `The upgrade from ${step.from} to ${step.to} did not finish. Run converoom recover.`);
@@ -140,9 +143,29 @@ async function relaunch(dataDir: string, version: string): Promise<string[]> {
   return [`Pointed the converoom launcher at ${version}`];
 }
 
+// Said once, when this version's store is created beside an old one: by upgrade, or by the first start of a folder that was never set up.
+export function cleanStartLines(dataDir: string, clean: CleanStart): string[] {
+  const kept = [...(clean.identity ? ['your identity as owner'] : []),
+    ...(clean.agents ? [`${clean.agents} agent connection${clean.agents === 1 ? '' : 's'}`] : []),
+    ...(['push_bridge', 'setting', 'preference', 'team'].some((kind) => clean.carried[kind]) ? ['your settings'] : [])];
+  return [`Converoom ${VERSION} starts with no rooms. Carried over: ${kept.join(', ') || 'nothing'}.`,
+    `Earlier rooms (${clean.rooms}) and their history stay unchanged in ${join(dataDir, OLD_STORE_FILE)}, which only a version before 0.5.0 reads.`];
+}
+export function storeStatus(dataDir: string) {
+  const old = join(dataDir, OLD_STORE_FILE);
+  return { file: database(dataDir), ...(existsSync(old) ? { earlierRooms: `${old} (kept unchanged; read by versions before 0.5.0)` } : {}) };
+}
+
+// The store the previous version used and this version's own, when it differs and exists, as after a rollback.
 async function backupStore(dataDir: string, destination: string, from: string) {
   await mkdir(destination, { recursive: true, mode: 0o700 });
-  if (existsSync(database(dataDir))) await backupDatabase(database(dataDir), join(destination, 'converoom.sqlite'));
+  for (const file of new Set([storeFile(from), STORE_FILE])) {
+    const source = join(dataDir, file);
+    if (!existsSync(source)) continue;
+    // The old store is copied as a file, because a SQLite connection would leave -wal and -shm files beside it.
+    if (file === OLD_STORE_FILE) snapshotDatabase(source, join(destination, file));
+    else await backupDatabase(source, join(destination, file));
+  }
   if (existsSync(join(dataDir, 'artefacts'))) await cp(join(dataDir, 'artefacts'), join(destination, 'artefacts'), { recursive: true });
   await writeFile(join(destination, 'backup.json'),
     JSON.stringify({ schemaVersion: 1, kind: 'pre-upgrade backup', from, to: VERSION, createdAt: Date.now() }) + '\n', { mode: 0o600 });
@@ -160,17 +183,21 @@ export async function upgrade(dataDir: string): Promise<string[]> {
       throw new ConveroomError('downgrade_refused', `Converoom ${active.version} is installed, so ${VERSION} would be a downgrade, which is refused. converoom recover --rollback returns to the version used before the last upgrade.`);
     const backup = join(dataDir, 'backups', `upgrade-${active.version}-${VERSION}-${Date.now()}`);
     await backupStore(dataDir, backup, active.version);
-    await select(dataDir, { ...active, upgrade: { from: active.version, to: VERSION, backup, startedAt: Date.now(), schema: schema(dataDir) } });
+    // A schema is recorded only for a store this version goes on to open; the old store is not opened, even to read it.
+    await select(dataDir, { ...active, upgrade: { from: active.version, to: VERSION, backup, startedAt: Date.now(),
+      schema: storeFile(active.version) === STORE_FILE ? schema(dataDir) : undefined } });
   }
   return finishUpgrade(dataDir);
 }
 
 async function finishUpgrade(dataDir: string): Promise<string[]> {
   const step = (await activeInstallation(dataDir))!.upgrade!, cli = await installStable(dataDir);
-  // Opening the store with this version checks its schema; a release that changes the schema migrates it here, after the backup.
+  // Coming from a version before 0.5.0, this version's store is created here with no rooms. Opening the store then checks its schema;
+  // a release that changes the schema migrates it here, after the backup.
+  const clean = startClean(dataDir);
   if (existsSync(database(dataDir))) createStore(database(dataDir)).close();
   const moved = await migrateCredentials(dataDir);
-  const notes = [...await repoint(dataDir, cli, true), ...await relaunch(dataDir, VERSION),
+  const notes = [...(clean ? cleanStartLines(dataDir, clean) : []), ...await repoint(dataDir, cli, true), ...await relaunch(dataDir, VERSION),
     ...(moved ? [`Moved ${moved} saved credential${moved === 1 ? '' : 's'} into Windows Credential Manager.`] : [])];
   await select(dataDir, { version: VERSION, selectedAt: Date.now(), previous: step.from, backup: step.backup, previousSchema: step.schema, schema: schema(dataDir) });
   return [`Upgraded Converoom from ${step.from} to ${VERSION}. Backup: ${step.backup}`, ...notes, `${step.from} is kept; converoom recover --rollback returns to it.`];
@@ -197,18 +224,24 @@ async function rollback(dataDir: string, active: Active, confirm: boolean): Prom
   if (!target) throw new ConveroomError('no_previous_version', 'There is no previous version to roll back to.');
   if (!existsSync(join(runtimeDir(dataDir), target, 'installation.json')))
     throw new ConveroomError('runtime_missing', `The ${target} runtime files are missing, so Converoom cannot return to it.`);
-  const before = active.upgrade ? active.upgrade.schema : active.previousSchema, after = active.upgrade ? schema(dataDir) : active.schema;
+  // A target with a store file of its own finds it as it left it: nothing to compare or restore, and the old store is not opened to look.
+  const left = active.upgrade?.to ?? active.version, file = storeFile(target), own = file !== storeFile(left);
+  const before = own ? undefined : active.upgrade ? active.upgrade.schema : active.previousSchema;
+  const after = own ? undefined : active.upgrade ? schema(dataDir, target) : active.schema;
   const notes: string[] = [];
-  if (before !== undefined && after !== undefined && before !== after) {
+  if (own) {
+    if (existsSync(database(dataDir, left)))
+      notes.push(`${target} reads its own store, ${database(dataDir, target)}, which ${left} never changed. Rooms made in ${left} stay in ${database(dataDir, left)} and are there again after the next upgrade.`);
+  } else if (before !== undefined && after !== undefined && before !== after) {
     if (!confirm)
       throw new ConveroomError('confirmation_required', `The room store changed format in ${active.version}, so ${target} cannot open it. Rolling back restores the backup at ${backup} and moves the current store aside, losing changes made since the upgrade. Run converoom recover --rollback --confirm.`);
-    if (!backup || !existsSync(join(backup, 'converoom.sqlite')))
+    if (!backup || !existsSync(join(backup, file)))
       throw new ConveroomError('backup_missing', `The pre-upgrade backup is missing, so the ${target} store cannot be restored.`);
     const aside = join(dataDir, 'backups', `rolled-back-${active.version}-${Date.now()}`);
     await mkdir(aside, { recursive: true, mode: 0o700 });
-    for (const name of ['converoom.sqlite', 'converoom.sqlite-wal', 'converoom.sqlite-shm', 'artefacts'])
+    for (const name of [file, file + '-wal', file + '-shm', 'artefacts'])
       if (existsSync(join(dataDir, name))) await rename(join(dataDir, name), join(aside, name));
-    await cp(join(backup, 'converoom.sqlite'), database(dataDir));
+    await cp(join(backup, file), join(dataDir, file));
     if (existsSync(join(backup, 'artefacts'))) await cp(join(backup, 'artefacts'), join(dataDir, 'artefacts'), { recursive: true });
     notes.push(`Restored the store from ${backup}. The store it replaced is in ${aside}.`);
   }

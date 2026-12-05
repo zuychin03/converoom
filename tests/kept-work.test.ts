@@ -61,11 +61,7 @@ async function claim(maxTurnMs = 60000) {
     scopePaths: ['README.md'], dependsOn: [], profileId: profile.id }] });
   return call('task_claim', { roomId: room.id, taskId: 'change', seatId: seat.id });
 }
-async function request(attempt: ToolArgs) {
-  const t = await call<Turn>('turn_request', { roomId: room.id, seatId: seat.id, attemptId: attempt.id, prompt: 'Next step' });
-  await call('permission_grant', { requestId: t.permissionRequestId });
-  return t;
-}
+const request = (attempt: ToolArgs) => call<Turn>('turn_request', { roomId: room.id, seatId: seat.id, attemptId: attempt.id, prompt: 'Next step' });
 async function ended(attempt: ToolArgs, status: string) {
   const t = await request(attempt);
   await expect.poll(() => turnOf(t.id).status).toBe(status);

@@ -27,17 +27,6 @@ export type RoomBudget = 'message' | 'turn' | 'time';
 export type RoomLifecycle = 'draft' | 'active' | 'pausing' | 'paused' | 'completed' | 'cancelled' | 'archived';
 export type RoomPhase = 'deliberation' | 'decision_proposed' | 'owner_review' | 'execution' | 'verification' | 'handoff';
 export const ENDED_ROOMS: readonly RoomLifecycle[] = ['completed', 'cancelled', 'archived'];
-export const PHASES: readonly RoomPhase[] = ['deliberation', 'decision_proposed', 'owner_review', 'execution', 'verification', 'handoff'];
-// Spec: deliberation → decision proposed → owner review → execution → verification → handoff. Only the owner approves
-// a decision or returns it to deliberation; room_propose_decision is the only way into decision_proposed.
-export const PHASE_STEPS: Record<RoomPhase, Partial<Record<RoomPhase, 'host' | 'owner'>>> = {
-  deliberation: {},
-  decision_proposed: { owner_review: 'host', deliberation: 'owner' },
-  owner_review: { execution: 'owner', handoff: 'owner', deliberation: 'owner' },
-  execution: { verification: 'host' },
-  verification: { execution: 'host', handoff: 'host' },
-  handoff: {},
-};
 export interface Room {
   id: string;
   title: string;
@@ -45,7 +34,6 @@ export interface Room {
   ownerId: string;
   hostSeatId: string | null;
   // FR-61: what the current host inherited at its transfer.
-  hostBrief?: ToolArgs;
   lifecycle: RoomLifecycle;
   phase: RoomPhase;
   workflow: 'discussion' | 'coding';
@@ -54,12 +42,167 @@ export interface Room {
   policy: ToolArgs;
   policyVersion: number;
   seq: number;
-  rounds?: number;
   remoteConnectionId?: string;
   // A folder on this computer that the owner lets the room's agents read, such as the project under discussion.
   projectDir?: string;
   exhaustedBudgets?: RoomBudget[];
-  template?: { id: string; name: string; rounds?: number };
+  // V2: the runtime conducts the room from its goal to a result; only the plan waits for the owner.
+  flow?: 2;
+  goal?: string;
+  // The plan approves itself this long after it is proposed.
+  planTimerMs?: number;
+  repoId?: string;
+}
+// V2: one piece of an approved plan. `paths` is what a build part may change, relative to the project folder.
+export interface PlanPart {
+  id: string;
+  title: string;
+  detail: string;
+  ownerSeatId: string;
+  reviewerSeatId: string;
+  paths: string[];
+  dependsOn: string[];
+}
+export interface PlanCheck { executable: string; args: string[]; timeoutMs: number }
+export interface Plan {
+  id: string;
+  roomId: string;
+  version: number;
+  status: 'proposed' | 'approved' | 'returned' | 'superseded';
+  digest: string;
+  kind: 'build' | 'answer';
+  summary: string;
+  parts: PlanPart[];
+  checks: PlanCheck[];
+  createdBySeatId: string;
+  createdAt: number;
+  approvedBy?: string;
+  approvedAt?: number;
+  autoApproveAt?: number;
+  // The timer stands still from this moment, while the owner is writing a reply to the plan.
+  heldAt?: number;
+  // The room's pause made the hold, so its resume ends it. A hold the owner made himself carries no mark.
+  heldByPause?: true;
+  timer?: true;
+  returnComment?: string;
+}
+export type PartStatus = 'pending' | 'working' | 'submitted' | 'reviewing' | 'accepted' | 'unresolved' | 'waiting';
+// What the conductor has started for one part and where it stands.
+export interface PartState {
+  status: PartStatus;
+  turnId?: string;
+  reviewTurnId?: string;
+  attemptId?: string;
+  manifestId?: string;
+  reworks: number;
+  // Each recovery after an unfinished turn is tried once.
+  continued?: true;
+  handedOver?: true;
+  unchanged?: number;
+  reviewTries?: number;
+  // The seat building the part, when it is no longer the plan's owner.
+  seatId?: string;
+  // The seat reviewing the part, when the plan's reviewer belongs to another owner and was left out.
+  reviewSeatId?: string;
+  unreviewed?: true;
+  note?: string;
+}
+export type ConductorStage = 'start' | 'discuss1' | 'discuss2' | 'plan' | 'approval' | 'work' | 'summary' | 'done';
+export interface Conductor {
+  id: string;
+  roomId: string;
+  // The owner's principal that opened the room; the conductor's turn requests carry it.
+  by: string;
+  stage: ConductorStage;
+  turnIds: string[];
+  planId?: string;
+  planTries: number;
+  parts: Record<string, PartState>;
+  profileId?: string;
+  candidateId?: string;
+  // Tasks accepted under earlier plans of this room, which a later plan builds on.
+  carried?: string[];
+  // The branch the accepted work was exported to, before the lead writes the result.
+  branch?: string;
+  commit?: string;
+  blocked?: { reason: string; at: number };
+  // P4: the chat that opened the room, seated as an observer. `key` is its clientKey, so a retried call finds the room it made.
+  // `told` names each notice the chat has been sent, so none is sent twice.
+  opener?: { seatId: string; principalId: string; key: string; told: string[] };
+}
+export interface RoomResult {
+  id: string;
+  roomId: string;
+  planId: string;
+  kind: Plan['kind'];
+  turnId: string;
+  createdAt: number;
+  branch?: string;
+  commit?: string;
+  unresolved: string[];
+  tested: boolean;
+  // A build plan's check commands as they ran on the combined result, in the plan's order.
+  checks?: Array<{ command: string; status: 'passed' | 'failed'; durationMs?: number }>;
+  // The event number of the lead's written result, so a participant's view can carry its text.
+  answerSeq?: number;
+}
+// P5: why the conductor left a seat of another owner out of a round or a review.
+export type SkipReason = 'no_consent' | 'budget' | 'turn_time' | 'away' | 'not_started' | 'declined' | 'failed' | 'no_verdict';
+// P5: what a participant of a conducted room is sent of its course: the plan's and the result's own text and where each part stands.
+// Nothing is read from the project folder for it. A part's note and the reason for a stop can quote a check's output, so neither is here.
+export interface ConductedView {
+  stage: ConductorStage;
+  // The conductor has stopped and waits for the room owner.
+  stopped: boolean;
+  seats: Array<{ id: string; name: string; product: Product; role: 'host' | 'member' | 'observer'; ownerId: string }>;
+  plan?: {
+    id: string;
+    version: number;
+    status: Plan['status'];
+    kind: Plan['kind'];
+    summary: string;
+    createdAt: number;
+    createdBySeatId: string;
+    approvedAt?: number;
+    // The plan approved itself when its timer ran out.
+    timer?: true;
+    autoApproveAt?: number;
+    heldAt?: number;
+    // `status` is there once the plan is approved. `builderSeatId` and `reviewSeatId` name the seat doing the work or the review
+    // when it is no longer the plan's.
+    parts: Array<PlanPart & { status?: PartStatus; reworks?: number; unreviewed?: true; builderSeatId?: string; reviewSeatId?: string }>;
+    checks: PlanCheck[];
+  };
+  result?: {
+    id: string;
+    planId: string;
+    kind: Plan['kind'];
+    createdAt: number;
+    unresolved: string[];
+    tested: boolean;
+    checks?: Array<{ command: string; status: 'passed' | 'failed'; durationMs?: number }>;
+    branch?: string;
+    // The lead's written result, cut at 20,000 characters.
+    text?: string;
+  };
+  // Seats of other owners that are left out at present, each with the sentence the room was told.
+  skipped: Array<{ seatId: string; reason: SkipReason; text: string; at: number }>;
+}
+// The owner's defaults for new conducted rooms. maxDurationMs null leaves the room time limit off.
+export interface Preference {
+  id: string;
+  ownerId: string;
+  maxTurnMs: number;
+  maxReworks: number;
+  maxDurationMs: number | null;
+}
+export interface TeamSeat { product: Product; model?: string; effort?: Effort; lead?: true }
+export interface Team {
+  id: string;
+  ownerId: string;
+  name: string;
+  seats: TeamSeat[];
+  createdAt: number;
 }
 // FR-56: SPEC's levels; each adapter maps them onto the values the vendor advertises and refuses any it cannot match.
 export type Effort = 'low' | 'medium' | 'high' | 'max';
@@ -67,28 +210,6 @@ export const EFFORTS: readonly Effort[] = ['low', 'medium', 'high', 'max'];
 export interface SeatProfile { model?: string; effort?: Effort }
 // The vendor's own values, as the adapter set them.
 export interface AppliedProfile { model?: string; effort?: string }
-export interface TemplateSlot {
-  name: string;
-  role: 'host' | 'member' | 'observer';
-  mode: 'managed' | 'polling';
-  product?: Product;
-  profile?: SeatProfile;
-}
-export interface RoomTemplate {
-  id: string;
-  name: string;
-  description: string;
-  workflow: 'discussion' | 'coding';
-  agenda: string;
-  slots: TemplateSlot[];
-  // Only the limits the owner changed from the defaults.
-  policy: { peerWake: boolean } & Partial<Record<'maxRounds' | 'maxMessages' | 'maxDurationMs' | 'maxTurnMs', number>>;
-  // Suggested for the owner to start; a template never starts a plan itself.
-  roundRobin?: { rounds: number };
-  builtIn?: true;
-  ownerId?: string;
-  createdAt?: number;
-}
 export interface Seat {
   id: string;
   roomId: string;
@@ -172,27 +293,39 @@ export interface Turn {
   maxTurnMs?: number;
   remoteProposalId?: string;
   responseEventId?: string;
+  // When the turn was handed to its agent, when that agent's process was confirmed stopped, and the daemon that ran it.
+  dispatchBoundaryAt?: number;
+  sessionId?: string;
+  sessionStoppedAt?: number;
+  boot?: { pid: number; id: string; at: number };
+  // The processes started for the turn, written down as each starts so their end can be proved after a restart.
+  workers?: Array<{ pid: number; at: number }>;
+  // Set while the turn ended without its agent's stop being confirmed. `alive`: Converoom holds a process of the turn that still
+  // runs, and managed_stop ends it. `checking`: Converoom is still finding out. `unknown`: Converoom cannot tell, and only the room
+  // owner's stop_confirm ends it.
+  stopState?: 'alive' | 'checking' | 'unknown';
+  // How a stop that was not confirmed when the turn ended was confirmed later: the processes were seen to exit, were found gone
+  // after a restart, or the room owner stated it. `by` is 'runtime' or the owner's principal.
+  stopConfirmed?: { at: number; how: 'exited' | 'gone' | 'owner'; by: string };
   attemptId?: string;
   interactionId?: string;
   permissionRequestId?: string;
-  roundRobinId?: string;
-  roundRobinIndex?: number;
-  peerWake?: boolean;
   // Frozen from the seat when requested, so the grant covers it.
   profile?: SeatProfile;
   applied?: AppliedProfile;
   error?: string;
-  inspection?: { finding: 'acted' | 'not_acted' | 'unclear'; note: string; at: number; by: string };
   // FR-57: the review whose notes were added to this rework turn's prompt.
   reworkReviewId?: string;
   // FR-63: imported contexts and artefacts this turn receives, bound by digest into its approval.
   contextRefs?: { ref: string; digest: string }[];
   // FR-64: the sub-thread whose messages form this turn's recent-message layer.
   threadId?: string;
-  // FR-65: the owner directive interrupting this turn, whose continuation starts once the stop is confirmed.
-  amendDirectiveId?: string;
   // FR-61: the superseded attempt whose handoff packet this takeover turn received.
   handoffFrom?: string;
+  // V2: the recent-message layer stops at this event, so first-round views are written without sight of each other.
+  untilSeq?: number;
+  // V2: the owner paused the room under this turn, so the conductor asks for it again when the room resumes.
+  paused?: true;
 }
 // FR-57: `side` names the file version the lines belong to; `digest` is that version's content digest.
 export interface ReviewAnnotation {
@@ -215,26 +348,6 @@ export interface Review {
   createdAt: number;
   annotations?: ReviewAnnotation[];
 }
-export interface RoundRobinPlan {
-  id: string;
-  roomId: string;
-  seatIds: string[];
-  rounds: number;
-  prompt: string;
-  digest: string;
-  status: 'proposed' | 'running' | 'completed' | 'stopped' | 'declined';
-  proposedBy: string;
-  createdAt: number;
-  turnIds: string[];
-  requestId?: string;
-  approvedBy?: string;
-  approvedAt?: number;
-  // Approved by Auto mode rather than by the owner, so the plan is no approval of its own once Auto mode is off.
-  autoMode?: boolean;
-  endedAt?: number;
-  reason?: string;
-}
-export const OPEN_PLANS: RoundRobinPlan['status'][] = ['proposed', 'running'];
 export interface RecordFilter {
   roomId?: string;
   seatId?: string;
@@ -260,6 +373,14 @@ export interface RemoteConnection {
   maxTurnMs: number;
   cursor: number;
   updatedAt: number;
+  // P5: this owner's own choice on this computer. Turns the room's owner asks of the agent start without a click, inside maxTurns and maxTurnMs.
+  standing?: true;
+  // Turns this connection has started on this computer, counted against maxTurns.
+  used?: number;
+  // The room as its owner's Converoom last described it. `conducted` is there when a conductor runs that room.
+  room?: { title: string; objective: string; lifecycle: RoomLifecycle; phase: RoomPhase; ownerId: string; conducted?: ConductedView };
+  // This owner's standing consent as the room owner's Converoom holds it for this connection's seat, or null when it holds none.
+  consent?: { status: 'active' | 'revoked'; allowedSenderOwnerIds: string[]; maxTurns: number; maxTurnMs: number; used: number; updatedAt: number } | null;
 }
 export interface RemoteProposal {
   id: string;
@@ -325,10 +446,34 @@ export interface Core {
   requireRoom(actor: Actor, roomId: string): Room;
   requireSeat(actor: Actor, roomId: string): Seat;
   requireOwner(actor: Actor, roomId?: string): void;
+  conductor: ConductorKit;
+  // The shared listener's configured origin, set while that listener runs.
+  shared?: { origin: string };
+}
+// V2: the conductor's steps. `advance` takes a room's next step; the rest let the daemon, which runs the build, queue a turn,
+// stop a step with a reason, ask the lead for the result and record it.
+export interface ConductorKit {
+  advance(roomId: string, now?: number): void;
+  // `what` names the step in the sentence the room is told when a seat of another owner is left out of it.
+  ask(con: Conductor, r: Room, s: Seat | undefined, prompt: string, extra?: Partial<Turn>, args?: ToolArgs, what?: string): string | undefined;
+  // Looks at a turn asked of another owner's seat. One not started in time is withdrawn, and one that ended without an answer is
+  // said in the room. Returns why the seat is left out, or nothing while the turn may still be answered or was.
+  visit(roomId: string, turnId: string | undefined, what: string, now?: number): SkipReason | undefined;
+  // Says in the room, once for each reason, that a seat of another owner is left out of a step.
+  skip(roomId: string, seatId: string, reason: SkipReason, what: string): void;
+  block(con: Conductor, r: Room, reason: string): void;
+  summary(con: Conductor, r: Room): void;
+  finish(con: Conductor, r: Room, extra?: Partial<RoomResult>): RoomResult;
+  // Stops the clock of a waiting plan while the room is paused, and starts it again when the room resumes.
+  pause(roomId: string, paused: boolean): void;
+  // Tells the chat that opened the room what it has not been told yet. `address` is the web address of this Converoom.
+  tell(roomId: string, address?: string): void;
 }
 export interface Runtime {
   core: Core;
   dataDir: string;
+  // The local web address, set by the server once it listens.
+  url?: string;
   stop(): Promise<void>;
 }
 export class ConveroomError extends Error {

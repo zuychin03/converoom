@@ -136,6 +136,13 @@ it('runs discovery from doctor only when asked, and refuses mixing onboard --aut
   await main(['doctor', '--data-dir', dir]);
   expect(existsSync(discoveryFile(dir))).toBe(false);
   expect((await calls()).filter((c) => c.method === 'initialize')).toEqual([]);
+  // The setting that made a room ask before each turn is gone, and doctor says so only where it is still set.
+  const plain = JSON.parse(String(out.mock.calls.at(-1)?.[0])) as { approvals?: string; smoke: string };
+  expect(plain).not.toHaveProperty('approvals');
+  expect(plain.smoke).toBe('Open a room with a small goal in Converoom and approve its plan; doctor never starts inference');
+  vi.stubEnv('CONVEROOM_APPROVALS', 'ask');
+  await main(['doctor', '--data-dir', dir]);
+  expect((JSON.parse(String(out.mock.calls.at(-1)?.[0])) as { approvals?: string }).approvals).toMatch(/^CONVEROOM_APPROVALS is set and has no effect\. Remove it/);
   await main(['doctor', '--discover', '--data-dir', dir]);
   const printed = JSON.parse(String(out.mock.calls.at(-1)?.[0])) as { discovery: Discovery };
   expect(printed.discovery.harnesses).toHaveLength(8);

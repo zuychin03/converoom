@@ -137,8 +137,8 @@ it('lets an MCP bridge authenticate with its credential in Windows Credential Ma
       expect(await readFile(file, 'utf8')).not.toContain(credential.token);
     await client.connect(new StdioClientTransport({ command: process.execPath, stderr: 'pipe',
       args: [join(process.cwd(), 'dist', 'cli.js'), 'mcp', '--client', 'codex', '--data-dir', data] }));
-    const created = await client.callTool({ name: 'room_create', arguments: { title: 'Vault', objective: 'Bridge reads the store', clientKey: 'create' } });
-    expect(created.isError).not.toBe(true);
+    const listed = await client.callTool({ name: 'room_list', arguments: {} });
+    expect(listed.isError).not.toBe(true);
   } finally {
     await client.close();
     await removeCredential(file);

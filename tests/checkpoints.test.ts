@@ -1,5 +1,5 @@
 import { beforeEach, afterEach, it, expect } from 'vitest';
-import { mkdtemp, mkdir, writeFile, readFile, readdir, rm } from 'node:fs/promises';
+import { mkdtemp, mkdir, writeFile, readdir, rm } from 'node:fs/promises';
 import { existsSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -69,7 +69,6 @@ async function claim() {
 async function turn(attempt: ToolArgs, step: (cwd: string) => Promise<void> = async () => {}) {
   work = step;
   const t = await call('turn_request', { roomId: room.id, seatId: seat.id, attemptId: attempt.id, prompt: 'Next step' });
-  await call('permission_grant', { requestId: t.permissionRequestId });
   await expect.poll(() => store().get<Turn>('turn', String(t.id))?.status).toBe('completed');
   await expect.poll(() => attemptOf(attempt.id).status).toBe('completed');
   return t;
@@ -109,83 +108,6 @@ it('records a checkpoint after each completed coding turn and shows what each tu
   const markdown = exportTranscript(await call<RoomExport>('room_export', { roomId: room.id }));
   expect(markdown).toContain('Checkpoint 2 of attempt');
   expect(markdown).toContain('unchanged; no checkpoint added.');
-});
-
-it('rolls an attempt back to a checkpoint, withdraws its queued turns and continues from the restored tree', async () => {
-  await start();
-  const attempt = await claim();
-  await turn(attempt, async (cwd) => writeFile(join(cwd, 'README.md'), 'One\n'));
-  await turn(attempt, async (cwd) => {
-    await writeFile(join(cwd, 'notes.txt'), 'Two\n');
-    await writeFile(join(cwd, 'debug.log'), 'kept across rollback\n');
-  });
-  const [one, two] = (await listing(attempt)).checkpoints;
-  const queued = await call('turn_request', { roomId: room.id, seatId: seat.id, attemptId: attempt.id, prompt: 'Written for checkpoint two' });
-
-  expect(await call('attempt_rollback', { roomId: room.id, attemptId: attempt.id, checkpoint: 1,
-    reason: 'Second turn went the wrong way', confirm: true })).toEqual({ attemptId: attempt.id, checkpoint: 1, treeDigest: one.treeDigest });
-  const path = String(attempt.path);
-  expect(await readFile(join(path, 'README.md'), 'utf8')).toBe('One\n');
-  expect(existsSync(join(path, 'notes.txt'))).toBe(false);
-  expect(await readFile(join(path, 'debug.log'), 'utf8')).toBe('kept across rollback\n');
-  expect(attemptOf(attempt.id)).toMatchObject({ status: 'completed', treeDigest: one.treeDigest, checkpointSeq: 1, rollbackSeq: 1 });
-  expect((await listing(attempt)).checkpoints[1]).toMatchObject({ seq: 2, status: 'kept', superseded: true });
-  expect(store().get<Turn>('turn', String(queued.id))).toMatchObject({ status: 'cancelled', error: 'Attempt rolled back before the turn started' });
-  expect(store().get<ToolArgs>('permission', String(queued.permissionRequestId))?.status).toBe('cancelled');
-  expect(events('turn.cancelled').map((e) => e.data)).toMatchObject([{ turnId: queued.id, reason: 'attempt_rolled_back' }]);
-  const [rolled] = events('attempt.rolled_back');
-  const data = { attemptId: attempt.id, taskId: 'change', generation: 1, checkpoint: 1, treeDigest: one.treeDigest,
-    previousTreeDigest: two.treeDigest, reason: 'Second turn went the wrong way' };
-  expect(rolled).toMatchObject({ actorId: 'owner',
-    data: { ...data, actionDigest: scopeDigest(data), policyVersion: store().get<ToolArgs>('room', String(room.id))?.policyVersion } });
-
-  const next = await turn(attempt, async (cwd) => {
-    await mkdir(join(cwd, 'src'));
-    await writeFile(join(cwd, 'src', 'x.ts'), 'export {};\n');
-  });
-  expect((await listing(attempt)).checkpoints[2]).toMatchObject({ seq: 3, parentSeq: 1, turnIds: [next.id] });
-  expect((await diff(attempt, 3)).files).toMatchObject([{ path: 'src/x.ts', change: 'added' }]);
-
-  await call('attempt_rollback', { roomId: room.id, attemptId: attempt.id, checkpoint: 0, reason: 'Start over', confirm: true });
-  expect(await readFile(join(path, 'README.md'), 'utf8')).toBe('Foundation\n');
-  expect(existsSync(join(path, 'src', 'x.ts'))).toBe(false);
-  expect(attemptOf(attempt.id)).toMatchObject({ treeDigest: attempt.effectiveBase, checkpointSeq: 0 });
-  expect(exportTranscript(await call<RoomExport>('room_export', { roomId: room.id })))
-    .toContain('rolled back to its starting point');
-});
-
-it('refuses a rollback without confirmation, before any turn, mid-turn, after hand edits or from another seat', async () => {
-  await start();
-  const attempt = await claim();
-  const rollback = (args: ToolArgs = {}, actor = owner) => call('attempt_rollback',
-    { roomId: room.id, attemptId: attempt.id, checkpoint: 0, reason: 'Inspected', confirm: true, ...args }, actor);
-  await expect(rollback()).rejects.toMatchObject({ code: 'rollback_refused' });
-  await turn(attempt, async (cwd) => writeFile(join(cwd, 'README.md'), 'One\n'));
-  await expect(rollback({ confirm: false })).rejects.toMatchObject({ code: 'rollback_refused' });
-  await expect(rollback({ checkpoint: 9 })).rejects.toMatchObject({ code: 'not_found' });
-
-  const other = await call('seat_add', { roomId: room.id, name: 'Other', product: 'cursor', mode: 'managed' });
-  const agent: Actor = { kind: 'agent', principalId: String(other.principalId), ownerId: 'owner' };
-  await expect(rollback({}, agent)).rejects.toMatchObject({ code: 'forbidden' });
-  await expect(read('checkpoint_list', { roomId: room.id, attemptId: attempt.id }, agent)).rejects.toMatchObject({ code: 'forbidden' });
-
-  let release!: () => void;
-  const gate = new Promise<void>((resolve) => { release = resolve; });
-  work = async () => gate;
-  const live = await call('turn_request', { roomId: room.id, seatId: seat.id, attemptId: attempt.id, prompt: 'Long step' });
-  await call('permission_grant', { requestId: live.permissionRequestId });
-  await expect.poll(() => attemptOf(attempt.id).status).toBe('running');
-  await expect(rollback()).rejects.toMatchObject({ code: 'rollback_refused' });
-  release();
-  await expect.poll(() => attemptOf(attempt.id).status).toBe('completed');
-
-  await writeFile(join(String(attempt.path), 'README.md'), 'Edited by hand\n');
-  await expect(rollback()).rejects.toMatchObject({ code: 'workspace_changed' });
-  expect(await readFile(join(String(attempt.path), 'README.md'), 'utf8')).toBe('Edited by hand\n');
-  const refused = await call('turn_request', { roomId: room.id, seatId: seat.id, attemptId: attempt.id, prompt: 'Continue' });
-  await call('permission_grant', { requestId: refused.permissionRequestId });
-  await expect.poll(() => store().get<Turn>('turn', String(refused.id))?.status).toBe('failed');
-  expect(store().get<Turn>('turn', String(refused.id))?.error).toMatch(/changed since its last checkpoint/);
 });
 
 it('prunes the oldest unprotected checkpoint at the storage budget and records a skip when nothing can go', async () => {

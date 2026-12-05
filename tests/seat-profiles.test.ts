@@ -11,7 +11,6 @@ import { ConveroomError, type Actor, type Core, type Room, type Seat, type SeatP
 const owner: Actor = { kind: 'human', principalId: 'owner', ownerId: 'owner' };
 let store: Store, core: Core, room: Room;
 const call = <T = ToolArgs>(name: string, args: ToolArgs, actor = owner) => core.dispatch(actor, name, args) as Promise<T>;
-const agentOf = (s: Seat): Actor => ({ kind: 'agent', principalId: s.principalId, ownerId: s.ownerId });
 beforeEach(async () => {
   store = createStore(':memory:');
   core = createCore(store);
@@ -31,24 +30,6 @@ it('keeps an owner-chosen model and effort on a managed seat and refuses one on 
     await expect(call('seat_add', { roomId: room.id, name: 'Bad', product: 'codex', mode: 'managed', profile })).rejects.toMatchObject({ code: 'invalid_argument' });
 });
 
-it('lets only the seat owner change or clear a profile, and records the change as an authority event', async () => {
-  const worker = await call<Seat>('seat_add', { roomId: room.id, name: 'Worker', product: 'codex', mode: 'managed' });
-  const updated = await call<Seat>('seat_profile_set', { roomId: room.id, seatId: worker.id, profile: { effort: 'max' } });
-  expect(updated.profile).toEqual({ effort: 'max' });
-  await expect(call('seat_profile_set', { roomId: room.id, seatId: worker.id, profile: { effort: 'low' } }, agentOf(worker)))
-    .rejects.toMatchObject({ code: 'human_required' });
-  const cleared = await call<Seat>('seat_profile_set', { roomId: room.id, seatId: worker.id, profile: {} });
-  expect(cleared.profile).toBeUndefined();
-  const changes = store.events(room.id, 0, 100).filter((e) => e.type === 'seat.profile');
-  expect(changes.map((e) => e.data)).toEqual([
-    expect.objectContaining({ seatId: worker.id, profile: { effort: 'max' }, previous: null, actionDigest: expect.any(String), policyVersion: 1 }),
-    expect.objectContaining({ seatId: worker.id, profile: null, previous: { effort: 'max' } }),
-  ]);
-  const reader = await call<Seat>('seat_add', { roomId: room.id, name: 'Reader', product: 'claude', mode: 'polling' });
-  await expect(call('seat_profile_set', { roomId: room.id, seatId: reader.id, profile: { effort: 'high' } }))
-    .rejects.toMatchObject({ code: 'profile_unsupported' });
-});
-
 it('freezes the profile into each turn request, so the owner approves the exact model and effort', async () => {
   const worker = await call<Seat>('seat_add', { roomId: room.id, name: 'Worker', product: 'codex', mode: 'managed', profile: { effort: 'high' } });
   await call('seat_consent', { roomId: room.id, seatId: worker.id, consent: true });
@@ -56,7 +37,8 @@ it('freezes the profile into each turn request, so the owner approves the exact 
   expect(turn.profile).toEqual({ effort: 'high' });
   const request = store.get<Permission>('permission', turn.permissionRequestId!)!;
   expect(request.scope.profile).toEqual({ effort: 'high' });
-  await call('seat_profile_set', { roomId: room.id, seatId: worker.id, profile: { effort: 'low' } });
+  // A profile is set when the room opens. Should a seat's record change later, a turn already asked keeps the one it was asked with.
+  store.put('seat', worker.id, { ...store.get<Seat>('seat', worker.id)!, profile: { effort: 'low' } });
   const queued = store.get<Turn>('turn', turn.id)!;
   expect(queued.profile).toEqual({ effort: 'high' });
   expect(scopeDigest(turnExecutionScope(queued, store))).toBe(request.scopeDigest);
@@ -88,7 +70,6 @@ async function managedRuntime(startSession: (profile?: SeatProfile) => Promise<u
   const seat = await dispatch<Seat>('seat_add', { roomId: r.id, name: 'Worker', product: 'codex', mode: 'managed', profile: { model: 'gpt-fixture', effort: 'max' } });
   await dispatch('seat_consent', { roomId: r.id, seatId: seat.id, consent: true });
   const turn = await dispatch<Turn>('turn_request', { roomId: r.id, seatId: seat.id, prompt: 'Answer' });
-  await dispatch('permission_grant', { requestId: turn.permissionRequestId });
   const current = () => runtime.core.store.get<Turn & ToolArgs>('turn', turn.id)!;
   return { runtime, r, seat, current, close: async () => { await runtime.stop(); await rm(dir, { recursive: true, force: true }); } };
 }

@@ -12,23 +12,20 @@ import type {
   ToolArgs,
   Turn,
 } from '../packages/shared/src/contracts.js';
+import { asLocalCopy } from './local-copy.js';
 const human: Actor = { kind: 'human', principalId: 'owner', ownerId: 'owner' };
 const agent: Actor = { kind: 'agent', principalId: 'agent-a', ownerId: 'owner' };
 let store: Store;
 let core: Core;
 const call = <T>(name: string, args: ToolArgs = {}, actor = human) =>
   core.dispatch(actor, name, args) as Promise<T>;
+// The owner makes the room. An agent is seated as its host through its connection, so the checks on a host seat can still be reached.
 async function room(actor = agent) {
-  return call<Room>(
-    'room_create',
-    {
-      title: 'Room',
-      objective: 'Review design',
-      workflow: 'discussion',
-      clientKey: crypto.randomUUID(),
-    },
-    actor,
-  );
+  const r = await call<Room>('room_create', { title: 'Room', objective: 'Review design', workflow: 'discussion', clientKey: crypto.randomUUID() });
+  if (actor.kind !== 'agent') return r;
+  store.put('bridge', 'fixture-' + actor.principalId, { ...actor, product: 'codex', createdAt: Date.now() });
+  await call('room_join', { roomId: r.id, name: 'Host', role: 'host' }, actor);
+  return call<Room>('room_get', { roomId: r.id });
 }
 async function seat(roomId: string, mode = 'managed', role = 'member') {
   return call<Seat>('seat_add', { roomId, product: 'codex', name: 'Reviewer', mode, role });
@@ -73,8 +70,9 @@ it('applies the discussion duration to ordinary rooms but not to a remote connec
   expect(await call('room_post', { roomId: local.id, text: 'Still bounded by messages' })).toMatchObject({ type: 'message' });
 });
 
+// An approval that waits for the owner is tested in the one room where he is still asked before his agent's turn starts.
 describe('room authority and interactions', () => {
-  it('creates a polling host for agents and deduplicates 100 create retries', async () => {
+  it('deduplicates 100 create retries', async () => {
     const args = {
       title: 'Room',
       objective: 'Review',
@@ -82,16 +80,11 @@ describe('room authority and interactions', () => {
       clientKey: 'create',
     };
     const rooms = await Promise.all(
-      Array.from({ length: 100 }, () => call<Room>('room_create', args, agent)),
+      Array.from({ length: 100 }, () => call<Room>('room_create', args)),
     );
     expect(new Set(rooms.map((r) => r.id)).size).toBe(1);
     expect(store.list('room')).toHaveLength(1);
-    expect(store.get<Seat>('seat', rooms[0].hostSeatId!)).toMatchObject({
-      mode: 'polling',
-      principalId: agent.principalId,
-      role: 'host',
-    });
-    await expect(call('room_create', { ...args, title: 'Different' }, agent)).rejects.toThrow(
+    await expect(call('room_create', { ...args, title: 'Different' })).rejects.toThrow(
       /different room_create call/,
     );
   });
@@ -158,12 +151,6 @@ describe('room authority and interactions', () => {
       messageId: post.id,
       responseId: response.id,
     });
-    await call(
-      'interaction_resolve',
-      { roomId: r.id, interactionId: interaction.id, reason: 'Accepted' },
-      agent,
-    );
-    expect(store.list<ToolArgs>('interaction')[0].status).toBe('resolved');
   });
   it('takes the ID of the message that asked a seat as its reply target, and says what replyToId takes when it names no request', async () => {
     const r = await room();
@@ -231,27 +218,8 @@ describe('room authority and interactions', () => {
     await expect(call<Seat>('seat_add', { roomId: r.id, product, mode: 'managed', name: 'Managed' })).resolves.toMatchObject({ product, mode: 'managed' });
     await expect(call<Seat>('seat_add', { roomId: r.id, product, mode: 'polling', name: 'Polling' })).resolves.toMatchObject({ product, mode: 'polling' });
   });
-  it('records an owner inspection of an uncertain turn without changing or rerunning it', async () => {
-    const r = await room(human);
-    const target = await seat(r.id);
-    await call('seat_consent', { roomId: r.id, seatId: target.id, consent: true });
-    const turn = await call<Turn>('turn_request', { roomId: r.id, seatId: target.id, prompt: 'Review' });
-    const inspect = (finding: unknown, actor = human, turnId = turn.id) => call<Turn & { inspection?: ToolArgs }>('turn_inspect',
-      { roomId: r.id, turnId, finding, note: 'Checked the workspace: no files changed' }, actor);
-    await expect(inspect('not_acted')).rejects.toMatchObject({ code: 'turn_state' });
-    store.put('turn', turn.id, { ...store.get<Turn>('turn', turn.id)!, status: 'uncertain' });
-    await expect(inspect('not_acted', { kind: 'agent', principalId: target.principalId, ownerId: human.ownerId })).rejects.toMatchObject({ code: 'human_required' });
-    await expect(inspect('maybe')).rejects.toMatchObject({ code: 'invalid_argument' });
-    const inspected = await inspect('not_acted');
-    expect(inspected).toMatchObject({ status: 'uncertain', inspection: { finding: 'not_acted', note: 'Checked the workspace: no files changed', by: human.principalId } });
-    expect(store.get<Turn>('turn', turn.id)).toMatchObject({ status: 'uncertain', inspection: { finding: 'not_acted' } });
-    const event = store.events(r.id).at(-1)!;
-    expect(event).toMatchObject({ type: 'turn.inspected', data: { turnId: turn.id, finding: 'not_acted' } });
-    expect(JSON.stringify(event)).not.toContain('no files changed');
-    expect(store.list<Turn>('turn', { roomId: r.id })).toHaveLength(1);
-  });
   it('requires consent and human grant bound to exact turn scope', async () => {
-    const r = await room();
+    const r = asLocalCopy(store, await room());
     const target = await seat(r.id);
     await expect(
       call('turn_request', { roomId: r.id, seatId: target.id, prompt: 'Review' }, agent),
@@ -316,7 +284,7 @@ describe('room authority and interactions', () => {
     ).rejects.toThrow(/pausing/i);
   });
   it('withdraws the approval request of a queued turn when it is cancelled', async () => {
-    const r = await room();
+    const r = asLocalCopy(store, await room());
     const s = await seat(r.id);
     await call('seat_consent', { roomId: r.id, seatId: s.id, consent: true });
     const t = await call<Turn>('turn_request', { roomId: r.id, seatId: s.id, prompt: 'Run' }, agent);
@@ -329,7 +297,7 @@ describe('room authority and interactions', () => {
     await expect(call('permission_grant', { requestId: t.permissionRequestId })).rejects.toThrow();
   });
   it('cancels a queued turn when its owner denies the approval, and one an earlier version left queued after a denial', async () => {
-    const r = await room();
+    const r = asLocalCopy(store, await room());
     const s = await seat(r.id);
     await call('seat_consent', { roomId: r.id, seatId: s.id, consent: true });
     const t = await call<Turn>('turn_request', { roomId: r.id, seatId: s.id, prompt: 'Run' }, agent);
@@ -351,7 +319,7 @@ describe('room authority and interactions', () => {
     ['withdrawn', (t) => call('turn_cancel', { roomId: t.roomId, turnId: t.id }), 'cancelled', 'cancelled'],
     ['expired', async () => vi.spyOn(Date, 'now').mockReturnValue(Date.now() + 3600001), 'queued', 'pending'],
   ])('refuses to deny an approval once it is %s, leaving the turn, the request and the audit as they were', async (_, resolve, turnStatus, requestStatus) => {
-    const r = await room();
+    const r = asLocalCopy(store, await room());
     const s = await seat(r.id);
     await call('seat_consent', { roomId: r.id, seatId: s.id, consent: true });
     const t = await call<Turn>('turn_request', { roomId: r.id, seatId: s.id, prompt: 'Run' }, agent);
@@ -363,7 +331,7 @@ describe('room authority and interactions', () => {
     expect(store.events(r.id, 0, 100)).toHaveLength(recorded);
   });
   it('preserves queued turns and approvals across pause and resume', async () => {
-    const r = await room();
+    const r = asLocalCopy(store, await room());
     const target = await seat(r.id);
     await call('seat_consent', { roomId: r.id, seatId: target.id, consent: true });
     const turn = await call<Turn>('turn_request', { roomId: r.id, seatId: target.id, prompt: 'Retain this work' });
@@ -378,29 +346,16 @@ describe('room authority and interactions', () => {
     await call('room_close', { roomId: r.id });
     expect(store.get<Turn>('turn', turn.id)?.status).toBe('cancelled');
   });
-  it('requires a human confirmation for host transfer', async () => {
-    const r = await room();
-    const s = await seat(r.id, 'polling');
-    const request = await call<ToolArgs>(
-      'host_transfer_request',
-      { roomId: r.id, seatId: s.id },
-      agent,
-    );
-    expect((await call<Room>('room_get', { roomId: r.id })).hostSeatId).toBe(r.hostSeatId);
-    await expect(
-      call('host_transfer_confirm', { roomId: r.id, requestId: request.id }, agent),
-    ).rejects.toThrow(/human/i);
-    await call('host_transfer_confirm', { roomId: r.id, requestId: request.id });
-    expect((await call<Room>('room_get', { roomId: r.id })).hostSeatId).toBe(s.id);
-  });
 });
-it('creates a room with the owner\'s chosen roster in one step, and refuses a roster from an agent or one that cannot be seated', async () => {
+it('creates a room with the owner\'s chosen roster in one step, and refuses a room from an agent or a roster that cannot be seated', async () => {
   const r = await call<Room>('room_create', { title: 'Roster', objective: 'Pick a storage engine',
     seats: [{ product: 'codex', mode: 'managed' }, { product: 'claude', mode: 'polling' }] });
   expect(store.list<Seat>('seat', { roomId: r.id }).map((s) => [s.name, s.product, s.mode, s.role])).toEqual([
     ['Codex', 'codex', 'managed', 'member'], ['Claude Code', 'claude', 'polling', 'member']]);
-  await expect(call('room_create', { title: 'Agent roster', objective: 'Add seats', seats: [{ product: 'codex', mode: 'managed' }] }, agent))
-    .rejects.toMatchObject({ code: 'human_required' });
+  // No agent makes a room, with a roster or without one.
+  for (const args of [{ seats: [{ product: 'codex', mode: 'managed' }] }, { goal: 'Decide it' }, {}])
+    await expect(call('room_create', { title: 'Agent room', objective: 'Made by an agent', ...args }, agent))
+      .rejects.toMatchObject({ code: 'human_required', message: 'Only the owner makes a room. From a chat, open one with room_open' });
   await expect(call('room_create', { title: 'Unseatable', objective: 'Unknown product', seats: [{ product: 'codex', mode: 'managed' }, { product: 'copilot', mode: 'managed' }] }))
     .rejects.toMatchObject({ code: 'invalid_product' });
   expect(store.list<Room>('room').map((room) => room.title)).toEqual(['Roster']);

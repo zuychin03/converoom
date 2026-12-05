@@ -3,7 +3,7 @@ import {
   ConveroomError as E, requiredString as str, ENDED_ROOMS,
   type Actor, type Core, type Store, type Room, type Seat, type Turn,
   type HumanMembership, type Invitation, type OwnerConsent, type ToolArgs, type Event,
-  type SharedArtefact,
+  type SharedArtefact, type Conductor, type ConductedView, type Plan, type RoomResult, type SkipReason,
 } from '../../shared/src/contracts.js';
 import { artefactMetadata } from './shared-artefacts.js';
 import { authority } from './audit.js';
@@ -15,6 +15,16 @@ import { scopeDigest, redactPublic, redactTransport } from '../../store/src/inde
 const lifetime = 600000;
 type Interaction = ToolArgs & { id: string; roomId: string; recipientId: string; messageId: string; status: string };
 export const membershipId = (roomId: string, ownerId: string) => scopeDigest([roomId, ownerId]);
+// A discussion room can be shared, and so can a conducted room with a project folder: its building stays on its owner's computer,
+// and a participant is sent the plan and the result, never the project. A hand-run coding room stays local.
+export const shareable = (r: Pick<Room, 'workflow' | 'flow'>) => r.workflow === 'discussion' || r.flow === 2;
+// P5: when the agent of another owner's seat last asked this Converoom for anything. The conductor leaves out a seat that is away.
+const SEEN_EVERY_MS = 10000;
+function noteSeen(store: Store, r: Room, a: Actor) {
+  const s = store.list<Seat>('seat', { roomId: r.id }).find((v) => v.ownerId === a.ownerId && v.principalId === a.principalId && v.status !== 'left');
+  if (s && Date.now() - (store.get<{ at: number }>('seat_seen', s.id)?.at ?? 0) >= SEEN_EVERY_MS)
+    store.put('seat_seen', s.id, { id: s.id, roomId: r.id, seatId: s.id, at: Date.now() });
+}
 export function activeMembership(store: Store, roomId: string, ownerId: string, principalId?: string) {
   const m = store.get<HumanMembership>('human_membership', membershipId(roomId, ownerId));
   return m?.status === 'active' && (!principalId || m.principalId === principalId) ? m : undefined;
@@ -81,7 +91,35 @@ const eventFields: Record<string, string[]> = {
   'directive.delivered': ['directiveId', 'seatId', 'state'],
   'turn.amended': ['turnId', 'continuationTurnId'],
   'interaction.reassigned': ['interactionId', 'newInteractionId', 'fromSeatId', 'toSeatId'],
+  // P5: a conducted room's course. A part's note, the reason for a stop and the owner's comments are left out: they can quote the project.
+  'discussion.round': ['round', 'turns'], 'plan.proposed': ['planId', 'version', 'kind', 'summary', 'parts', 'checks', 'autoApproveAt'],
+  'plan.approved': ['planId', 'version', 'timer'], 'plan.returned': ['planId', 'version'], 'part.status': ['partId', 'title', 'status'],
+  'result.ready': ['resultId', 'planId', 'kind', 'unresolved', 'branch'], 'result.changes_requested': ['planId'],
+  'conductor.blocked': ['stage'], 'conductor.retried': ['stage', 'partId'], 'conductor.skipped': ['seatId', 'name', 'reason', 'what', 'text'],
 };
+// P5: what a participant may know of a conducted room's course. See ConductedView.
+export function conductedView(store: Store, r: Room): ConductedView | undefined {
+  const con = r.flow === 2 ? store.get<Conductor>('conductor', r.id) : undefined;
+  if (!con) return undefined;
+  const plan = con.planId ? store.get<Plan>('plan', con.planId) : undefined;
+  const result = con.stage === 'done' ? store.list<RoomResult>('result', { roomId: r.id }).sort((a, b) => b.createdAt - a.createdAt)[0] : undefined;
+  const text = result?.answerSeq ? store.events(r.id, result.answerSeq - 1, 1)[0]?.data.text : undefined;
+  const seats = store.list<Seat>('seat', { roomId: r.id }).filter((s) => currentSeat(store, r, s)).slice(0, 50);
+  return {
+    stage: con.stage, stopped: !!con.blocked,
+    seats: seats.map((s) => ({ id: s.id, name: s.name, product: s.product, role: s.role, ownerId: s.ownerId })),
+    ...(plan ? { plan: { ...select(plan, ['id', 'version', 'status', 'kind', 'summary', 'createdAt', 'createdBySeatId', 'approvedAt', 'timer', 'autoApproveAt', 'heldAt']),
+      parts: plan.parts.map((p) => {
+        const state = con.parts[p.id];
+        return { ...p, ...(state ? { status: state.status, reworks: state.reworks, ...(state.unreviewed ? { unreviewed: true as const } : {}),
+          ...(state.seatId ? { builderSeatId: state.seatId } : {}), ...(state.reviewSeatId ? { reviewSeatId: state.reviewSeatId } : {}) } : {}) };
+      }), checks: plan.checks } as NonNullable<ConductedView['plan']> } : {}),
+    ...(result ? { result: { ...select(result, ['id', 'planId', 'kind', 'createdAt', 'unresolved', 'tested', 'checks', 'branch']),
+      ...(typeof text === 'string' ? { text: text.slice(0, 20000) } : {}) } as NonNullable<ConductedView['result']> } : {}),
+    skipped: store.list<{ seatId: string; reason: SkipReason; text: string; at: number }>('seat_skip', { roomId: r.id })
+      .filter((k) => seats.some((s) => s.id === k.seatId)).map((k) => ({ seatId: k.seatId, reason: k.reason, text: k.text, at: k.at })),
+  };
+}
 export const SHARED_BYTES = 524288;
 const jsonBytes = (v: unknown) => Buffer.byteLength(JSON.stringify(v));
 function bounded(v: ToolArgs, arrays: string[]): ToolArgs {
@@ -109,7 +147,7 @@ function publicEvent(event: Event): ToolArgs | undefined {
 }
 function sharedAccess(c: Core, a: Actor, id: string) {
   const r = c.requireRoom(a, id);
-  if (r.workflow !== 'discussion') throw new E('shared_workflow', 'Coding stays on the local control server', 403);
+  if (!shareable(r)) throw new E('shared_workflow', 'Coding stays on the local control server', 403);
   return r;
 }
 function sharedPage(c: Core, a: Actor, id: string, cursor: number, limit: number) {
@@ -143,8 +181,10 @@ export function sharedProjection(c: Core, a: Actor, id: string): ToolArgs {
       while (events.length > 100 || bytes > SHARED_BYTES) { events.shift(); bytes -= sizes.shift()!; omittedEvents++; }
     }
   }
+  const conducted = conductedView(c.store, r);
   return bounded(redactTransport({ room: { ...select(r, ['id', 'title', 'objective', 'ownerId', 'hostSeatId', 'lifecycle', 'phase', 'workflow', 'createdAt', 'policyVersion', 'seq']),
-      policy: select(r.policy, ['maxActiveTurns', 'maxRounds', 'maxMessages', 'maxDurationMs', 'maxMentionHops', 'maxPending', 'cooldownMs', 'maxTurnMs']) },
+      policy: select(r.policy, ['maxActiveTurns', 'maxRounds', 'maxMessages', 'maxDurationMs', 'maxMentionHops', 'maxPending', 'cooldownMs', 'maxTurnMs']),
+      ...(conducted ? { conducted } : {}) },
     members: c.store.list<HumanMembership>('human_membership', { roomId: id, status: ['active'] }).slice(0, 20)
       .map((m) => select(m, ['id', 'roomId', 'ownerId', 'displayName', 'role', 'status', 'generation'])),
     seats: seats.slice(0, 50).map(sharedSeat), events, cursor: r.seq, omitted: omittedEvents ? { events: omittedEvents } : {},
@@ -153,11 +193,17 @@ export function sharedProjection(c: Core, a: Actor, id: string): ToolArgs {
       .filter((t) => own.has(t.seatId)).slice(0, 100).map(sharedTurn),
     artefacts: c.store.list<SharedArtefact>('shared_artefact', { roomId: id }).slice(0, 100).map(artefactMetadata) }), ['events', 'turns', 'interactions', 'artefacts']);
 }
+// The turns asked so far of one owner's seats in a room, which that owner's consent counts.
+export const turnsAsked = (store: Store, roomId: string, ownerId: string) => {
+  const theirs = new Set(store.list<Seat>('seat', { roomId }).filter((s) => s.ownerId === ownerId).map((s) => s.id));
+  return store.list<Turn>('turn', { roomId }).filter((t) => theirs.has(t.seatId)).length;
+};
 export const SHARED_READS = new Set(['room_get', 'room_list', 'room_read', 'room_wait', 'room_inbox', 'room_usage', 'room_members', 'shared_artefact_get', 'shared_artefact_list',
   'session_context_list', 'session_context_get', 'thread_list']);
 export const SHARED_WRITES = new Set(['room_post', 'room_leave', 'turn_request', 'turn_claim', 'turn_complete', 'turn_cancel',
-  'room_set_agenda', 'room_propose_decision', 'interaction_resolve', 'host_transfer_request', 'room_pause', 'room_resume', 'room_close',
-  'shared_artefact_publish', 'owner_consent_update', 'session_context_import']);
+  'shared_artefact_publish', 'owner_consent_update', 'session_context_import',
+  // P5: the reviewer a conducted room's plan names gives its verdict; the daemon refuses any other seat.
+  'review_verdict']);
 export async function sharedCommand(c: Core, a: Actor, roomId: string, generation: number, name: string, x: ToolArgs) {
   const r = sharedAccess(c, a, roomId), m = activeMembership(c.store, roomId, a.ownerId, a.kind === 'human' ? a.principalId : undefined);
   if (!m || m.generation !== generation || (x.roomId && x.roomId !== roomId)) throw new E('shared_scope', 'Current room credential scope required', 403);
@@ -166,6 +212,7 @@ export async function sharedCommand(c: Core, a: Actor, roomId: string, generatio
     typeof x.clientKey !== 'string' || !x.clientKey || Buffer.byteLength(x.clientKey) > 256))
     throw new E('shared_version', 'Expected membership, policy and idempotency key required', 409);
   const args: ToolArgs = { ...x, roomId }; delete args.expectedGeneration; delete args.expectedPolicyVersion;
+  if (a.kind === 'agent') noteSeen(c.store, r, a);
   if (name === 'room_get') return sharedProjection(c, a, roomId).room;
   if (name === 'room_list') return [sharedProjection(c, a, roomId).room];
   if (name === 'room_members') return sharedProjection(c, a, roomId).members;
@@ -176,7 +223,10 @@ export async function sharedCommand(c: Core, a: Actor, roomId: string, generatio
     return bounded(redactTransport({ interactions: raw.interactions.filter((i) => own.has(String(i.recipientId))).slice(0, 100)
       .map((i) => select(i, ['id', 'roomId', 'senderId', 'recipientId', 'messageId', 'intent', 'status', 'hop', 'createdAt', 'turnId'])),
       turns: raw.turns.filter((t) => own.has(t.seatId)).slice(0, 100).map(sharedTurn),
-      room: sharedProjection(c, a, roomId).room, generation, ...((raw as ToolArgs).ownerDirectives ? { ownerDirectives: (raw as ToolArgs).ownerDirectives } : {}) }),
+      room: sharedProjection(c, a, roomId).room, generation, ...((raw as ToolArgs).ownerDirectives ? { ownerDirectives: (raw as ToolArgs).ownerDirectives } : {}),
+      // The caller's own standing consent as this Converoom holds it, with the turns already asked under it.
+      consents: c.store.list<OwnerConsent>('owner_consent', { roomId }).filter((k) => own.has(k.seatId)).map((k) => ({
+        ...select(k, ['seatId', 'status', 'allowedSenderOwnerIds', 'maxTurns', 'maxTurnMs', 'updatedAt']), used: turnsAsked(c.store, roomId, k.ownerId) })) }),
     ['interactions', 'turns']);
   }
   if (name === 'room_read' || name === 'room_wait') {
@@ -210,7 +260,6 @@ export async function sharedCommand(c: Core, a: Actor, roomId: string, generatio
   if (name.startsWith('turn_')) return redactTransport(sharedTurn(result as Turn));
   if (name === 'room_post') return publicEvent(result as Event);
   if (name.startsWith('room_')) return sharedProjection(c, a, roomId).room;
-  if (name === 'host_transfer_request') return { pendingLocalHumanApproval: true };
   return redactTransport(select(result as object, ['id', 'roomId', 'status', 'type', 'seq', 'at']));
 }
 export async function sharedExport(c: Core, a: Actor, roomId: string, generation: number, cursor: number) {
@@ -233,7 +282,7 @@ export function mountMembership(c: Core) {
   const admin = (a: Actor, x: ToolArgs) => {
     const id = str(x, 'roomId', 256); c.requireOwner(a, id);
     const r = c.requireRoom(a, id);
-    if (r.workflow !== 'discussion' || ENDED_ROOMS.includes(r.lifecycle)) throw new E('sharing', 'An available discussion room is required', 409);
+    if (!shareable(r) || ENDED_ROOMS.includes(r.lifecycle)) throw new E('sharing', 'An available discussion room is required', 409);
     return r;
   };
   const target = (r: Room, x: ToolArgs) => {
@@ -278,7 +327,7 @@ export function mountMembership(c: Core) {
     const hash = scopeDigest(str(x, 'code', 256));
     const invitation = store.list<Invitation>('invitation', { roomId: id, status: ['available'] })
       .find((i) => i.codeHash === hash && i.expiresAt > Date.now());
-    if (!r || r.workflow !== 'discussion' || ENDED_ROOMS.includes(r.lifecycle) || !invitation || invitation.recoverMemberId || r.ownerId === a.ownerId)
+    if (!r || !shareable(r) || ENDED_ROOMS.includes(r.lifecycle) || !invitation || invitation.recoverMemberId || r.ownerId === a.ownerId)
       throw new E('invitation', 'Invitation unavailable', 403);
     const memberId = membershipId(id, a.ownerId), old = store.get<HumanMembership>('human_membership', memberId);
     if (old && (old.status === 'active' || (old.status === 'pending' && Number(old.pendingExpiresAt) > Date.now())))

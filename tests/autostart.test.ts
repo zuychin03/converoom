@@ -4,7 +4,8 @@ import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { createRuntime } from '../apps/daemon/src/runtime.js';
-import { createServer, issueBridgeCredential } from '../apps/daemon/src/server.js';
+import { createServer, humanIdentity, issueBridgeCredential } from '../apps/daemon/src/server.js';
+import type { Actor } from '../packages/shared/src/contracts.js';
 import { consoleStart, runtimeCaller } from '../packages/mcp/src/runtime.js';
 
 let dir: string;
@@ -14,14 +15,14 @@ afterEach(() => rm(dir, { recursive: true, force: true }));
 // Stands in for `converoom start` in its own console: the runtime is reachable only once launched.
 async function installed() {
   const runtime = await createRuntime(dir, { noScheduler: true });
-  const { token } = issueBridgeCredential(runtime, 'codex');
+  const { token, principalId } = issueBridgeCredential(runtime, 'codex');
   let server: Awaited<ReturnType<typeof createServer>> | undefined, launches = 0;
   const launch = async () => {
     launches++;
     server = await createServer(runtime, { port: 0, controlToken: 'control-fixture' });
     await writeFile(join(dir, 'runtime.json'), JSON.stringify({ url: server.url, pid: process.pid, controlToken: 'control-fixture' }));
   };
-  return { runtime, token, launch, launches: () => launches, stop: async () => { await server?.close(); await runtime.stop(); } };
+  return { runtime, token, principalId, launch, launches: () => launches, stop: async () => { await server?.close(); await runtime.stop(); } };
 }
 
 it('refuses with runtime_unavailable and starts nothing when the product has not opted in', async () => {
@@ -42,13 +43,17 @@ it('refuses with runtime_unavailable and starts nothing when the product has not
 it('starts the runtime once for concurrent first calls from two bridges and forwards each call once', async () => {
   const f = await installed();
   try {
+    // A room of the owner's that the chat already sits in, so each first call has something to write.
+    const owner = humanIdentity(f.runtime), chat: Actor = { kind: 'agent', principalId: f.principalId, ownerId: owner.ownerId };
+    const room = await f.runtime.core.dispatch(owner, 'room_create', { title: 'Start once', objective: 'Each call arrives once' }) as { id: string };
+    await f.runtime.core.dispatch(chat, 'room_join', { roomId: room.id });
     const bridges = [0, 1].map(() => runtimeCaller({ dataDir: dir, client: 'codex', token: f.token, autoStart: { launch: f.launch } }));
-    const created = await Promise.all(bridges.flatMap((call, b) => [0, 1].map((n) =>
-      call('room_create', { title: `Room ${b}${n}`, objective: 'Start once', product: 'codex', clientKey: `create-${b}${n}` }))));
+    const posted = await Promise.all(bridges.flatMap((call, b) => [0, 1].map((n) =>
+      call('room_post', { roomId: room.id, text: `Post ${b}${n}`, clientKey: `post-${b}${n}` }))));
     expect(f.launches()).toBe(1);
-    expect(created.map((c) => c.response.ok)).toEqual([true, true, true, true]);
-    expect(f.runtime.core.store.list('room')).toHaveLength(4);
-    expect(JSON.stringify(created.map((c) => c.value))).not.toContain('control-fixture');
+    expect(posted.map((c) => c.response.ok)).toEqual([true, true, true, true]);
+    expect(f.runtime.core.store.events(room.id).filter((e) => e.type === 'message')).toHaveLength(4);
+    expect(JSON.stringify(posted.map((c) => c.value))).not.toContain('control-fixture');
     expect(existsSync(join(dir, 'autostart.lock'))).toBe(false);
   } finally { await f.stop(); }
 });

@@ -15,10 +15,10 @@ export const collections = [
   'reviews',
   'candidates',
   'resources',
-  'members', 'invitations', 'ownerConsents', 'remoteConnections', 'remoteProposals', 'sharedArtefacts', 'interruptedCommands', 'roundRobins', 'templates', 'checkpoints', 'settings', 'contexts', 'contextRequests', 'threads', 'pins', 'threadSummaries', 'directives',
-  'attachments', 'pushBridges', 'toolRules',
+  'members', 'invitations', 'ownerConsents', 'remoteConnections', 'remoteProposals', 'sharedArtefacts', 'interruptedCommands', 'roundRobins', 'checkpoints', 'settings', 'contexts', 'contextRequests', 'threads', 'pins', 'threadSummaries', 'directives',
+  'attachments', 'pushBridges', 'toolRules', 'plans', 'conductors', 'results', 'preferences', 'teams', 'seatSkips',
 ] as const;
-export type Snapshot = { [K in (typeof collections)[number]]: RecordData[] } & { discovery: RecordData | null };
+export type Snapshot = { [K in (typeof collections)[number]]: RecordData[] } & { discovery: RecordData | null; about: RecordData | null };
 export class ApiError extends Error {
   constructor(
     message: string,
@@ -46,6 +46,7 @@ export function parseSnapshot(value: unknown): Snapshot {
       }),
     ),
     discovery: isRecord(value.discovery) ? value.discovery : null,
+    about: isRecord(value.about) ? value.about : null,
   } as Snapshot;
 }
 type Transport = (url: string, init?: RequestInit) => Promise<Response>;

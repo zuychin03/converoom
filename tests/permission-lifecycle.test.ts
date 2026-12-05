@@ -27,7 +27,6 @@ it.each(['timeout', 'cancel', 'grant', 'deny'] as const)(
       const seat = await call('seat_add', { roomId: room.id, product: 'codex', mode: 'managed', name: 'Fixture' });
       await call('seat_consent', { roomId: room.id, seatId: seat.id, consent: true });
       const turn = await call('turn_request', { roomId: room.id, seatId: seat.id, prompt: 'Request a fixture tool' });
-      await call('permission_grant', { requestId: turn.permissionRequestId });
       await expect.poll(() => runtime.core.store.list<Permission>('permission').find((p) => p.action === 'vendor_tool')).toBeDefined();
       const request = runtime.core.store.list<Permission>('permission').find((p) => p.action === 'vendor_tool')!;
       expect(request.expiresAt).toBe(now + 120000);

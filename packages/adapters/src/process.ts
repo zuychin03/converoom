@@ -1,4 +1,5 @@
-import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process';
+import { execFile, spawn, type ChildProcessWithoutNullStreams } from 'node:child_process';
+import { AsyncLocalStorage } from 'node:async_hooks';
 import { access, readFile, realpath } from 'node:fs/promises';
 import { delimiter, join, extname, relative } from 'node:path';
 import { constants, existsSync } from 'node:fs';
@@ -69,6 +70,47 @@ export function supervisorPath(): string {
     throw new ConveroomError('supervisor_missing', 'Windows supervisor prebuild missing; repair the runtime installation');
   return helper;
 }
+// A process Converoom started, held through its own child handle, which a reused pid cannot stand in for. On Windows it is the
+// supervisor: its job object ends every process under it when it exits. Elsewhere it leads a process group of its own.
+// `exited` is true once nothing of it is left.
+export interface Launched {
+  pid: number;
+  at: number;
+  exited(): boolean;
+  kill(): void;
+}
+const launches = new AsyncLocalStorage<(started: Launched) => void>();
+// Runs `fn` so that every process launched inside it, also later from its callbacks, is reported to `seen` as it starts.
+export const watchLaunches = <T>(seen: (started: Launched) => void, fn: () => T): T => launches.run(seen, fn);
+const absent = (pid: number) => {
+  try {
+    process.kill(pid, 0);
+    return false;
+  } catch (e) {
+    return (e as NodeJS.ErrnoException).code === 'ESRCH';
+  }
+};
+// When the operating system says the process with this pid was created, or nothing when it cannot be read.
+export function processStartedAt(pid: number): Promise<number | undefined> {
+  const [command, args] = process.platform === 'win32'
+    ? ['powershell.exe', ['-NoProfile', '-NonInteractive', '-Command',
+      `[DateTimeOffset]::new((Get-Process -Id ${Math.trunc(pid)} -ErrorAction Stop).StartTime).ToUnixTimeMilliseconds()`]] as const
+    : ['ps', ['-o', 'lstart=', '-p', String(Math.trunc(pid))]] as const;
+  return new Promise((resolve) => execFile(command, [...args], { timeout: 15000, windowsHide: true, env: { ...process.env, LC_ALL: 'C' } }, (error, stdout) => {
+    const text = String(stdout).trim(), at = error || !text ? NaN : process.platform === 'win32' ? Number(text) : Date.parse(text);
+    resolve(Number.isFinite(at) ? at : undefined);
+  }));
+}
+// A clock set back between the two readings must not turn a process of ours into a stranger.
+const REUSE_SLACK_MS = 5000;
+// Whether the process that had this pid at `at` is gone, with everything under it. A pid that is in use again does not fool it:
+// the process holding it now is the old one only if it existed by then. "Not proved" is the answer in every doubt.
+export async function processGone(pid: number, at: number, startedAt: (pid: number) => Promise<number | undefined> = processStartedAt): Promise<boolean> {
+  if (!Number.isSafeInteger(pid) || pid <= 0) return false;
+  if (absent(pid)) return process.platform === 'win32' || absent(-pid);
+  const created = await startedAt(pid);
+  return created !== undefined && created > at + REUSE_SLACK_MS;
+}
 export function launch(
   command: string,
   args: string[],
@@ -90,7 +132,7 @@ export function launch(
     target = helper;
     argv = ['--parent', String(process.pid), native, ...args];
   }
-  return spawn(target, argv, {
+  const child = spawn(target, argv, {
     cwd,
     env: {
       ...process.env,
@@ -110,6 +152,17 @@ export function launch(
     shell: false,
     detached: process.platform !== 'win32',
   });
+  const seen = launches.getStore(), pid = child.pid;
+  if (seen && pid) {
+    const ended = () => child.exitCode !== null || child.signalCode !== null;
+    seen({ pid, at: Date.now(), exited: () => ended() && (process.platform === 'win32' || absent(-pid)),
+      kill: () => {
+        if (process.platform === 'win32' || !ended()) child.kill('SIGKILL');
+        // The group outlives its leader while any member runs, and its number is not given out again until then.
+        if (process.platform !== 'win32' && !absent(-pid)) try { process.kill(-pid, 'SIGKILL'); } catch { /* It ended meanwhile. */ }
+      } });
+  }
+  return child;
 }
 export async function run(
   command: string,

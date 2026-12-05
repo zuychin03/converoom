@@ -467,16 +467,13 @@ it('keeps a participant agent context import on its own machine until its owner 
     args: { roomId: room.id, slug: 'b-notes' } }, localAgent)).toMatchObject({ excerpt: 'Private B conversation' });
   const declined = await request('B private');
   await call(participant, 'remote_context_decide', { requestId: declined.requestId, approve: false }, localB);
-  await call(participant, 'remote_context_share', { connectionId: polling.id, title: 'B direct', summary: 'Shared by B', excerpt: 'B chose this' }, localB);
-  expect(host.core.store.list<ToolArgs>('session_context').map((c) => c.slug).sort()).toEqual(['b-direct', 'b-notes']);
+  expect(host.core.store.list<ToolArgs>('session_context').map((c) => c.slug)).toEqual(['b-notes']);
   expect(participant.core.store.list<ToolArgs>('authority_audit').map((r) => r.type)).toEqual(expect.arrayContaining(['context.approved', 'context.declined']));
 });
-it('gives shared participants the pinned and summary layers through room_read', async () => {
-  await call(host, 'context_pin', { roomId: room.id, text: 'Public invariant', clientKey: 'pin' });
+it('gives shared participants the room objective through room_read, in the shape that also held pins and summaries', async () => {
   const page = await sharedCommand(host.core, { kind: 'agent', principalId: seat.principalId, ownerId: seat.ownerId }, room.id, member.generation,
     'room_read', { roomId: room.id, cursor: 0, limit: 5 }) as ToolArgs;
-  expect(page.layers).toMatchObject({ objective: 'Participant-local authority', pins: [{ text: 'Public invariant' }], summaries: [] });
-  expect((page.events as ToolArgs[]).some((e) => e.type === 'context.pinned')).toBe(true);
+  expect(page.layers).toEqual({ objective: 'Participant-local authority', pins: [], summaries: [] });
 });
 it('delivers the room owner\'s directive to a participant\'s agent on its shared room read', async () => {
   const d = await call(host, 'room_barge_in', { roomId: room.id, text: 'Summarise before you answer', mode: 'inject_mid_turn', seatIds: [seat.id] }) as ToolArgs;
@@ -487,18 +484,4 @@ it('delivers the room owner\'s directive to a participant\'s agent on its shared
   const again = await sharedCommand(host.core, agent, room.id, member.generation, 'room_read', { roomId: room.id, cursor: 0, limit: 5 }) as ToolArgs;
   expect(again.ownerDirectives).toBeUndefined();
   expect(host.core.store.get<ToolArgs>('directive', String(d.id))).toMatchObject({ status: 'done' });
-});
-it('reassigns a request to a participant\'s seat only while that owner consents to the room owner', async () => {
-  const local = await call(host, 'seat_add', { roomId: room.id, product: 'cursor', mode: 'polling', name: 'Local' }) as Seat;
-  const ask = async () => {
-    const message = await call(host, 'room_post', { roomId: room.id, text: 'Can you review?', mentions: [{ seatId: local.id, intent: 'review' }] }) as Event;
-    return host.core.store.list<ToolArgs>('interaction').find((i) => i.messageId === message.id)!;
-  };
-  const first = await ask();
-  const moved = await call(host, 'interaction_reassign', { roomId: room.id, interactionId: first.id, toSeatId: seat.id, reason: 'Local is offline' }) as ToolArgs;
-  expect(moved).toMatchObject({ recipientId: seat.id, reassignedFrom: first.id });
-  await call(host, 'owner_consent_update', { roomId: room.id, seatId: seat.id, allowedSenderOwnerIds: ['someone-else'], maxTurns: 3, maxTurnMs: 60000 }, remoteB);
-  const second = await ask();
-  await expect(call(host, 'interaction_reassign', { roomId: room.id, interactionId: second.id, toSeatId: seat.id, reason: 'Local is offline' }))
-    .rejects.toMatchObject({ code: 'consent' });
 });

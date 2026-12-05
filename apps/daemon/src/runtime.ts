@@ -6,18 +6,19 @@ import { existsSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { randomUUID } from 'node:crypto';
 import {
-  createStore,
   allRoomEvents,
   scopeDigest,
   redactPublic,
   redactTransport,
 } from '../../../packages/store/src/index.js';
+import { STORE_FILE, openStore } from '../../../packages/store/src/open.js';
 import {
   advanceTurnPolicies,
   cancelTurn,
   createCore,
   exhaustBudgets,
   expirePollingTurns,
+  visitingTurn,
   RESULT_EXPIRY_BATCH,
   RESULT_RETENTION_MS,
   roomTimeExhausted,
@@ -32,29 +33,28 @@ import {
   type Attempt,
 } from '../../../packages/workspace/src/index.js';
 import { attemptTree } from '../../../packages/workspace/src/checkpoints.js';
-import { prepareImport, storeContext } from '../../../packages/core/src/contexts.js';
 import { contextPacket } from '../../../packages/core/src/threads.js';
-import { applyDirectives, holdAmendment, turnDirectives, type Directive } from '../../../packages/core/src/directives.js';
-import { CODEX_THREAD_READ_VERIFIED, codexThreadExcerpt, codexThreads } from '../../../packages/adapters/src/codex-read.js';
-import {
-  startManaged,
-  probeProduct,
-  type ManagedSession,
-} from '../../../packages/adapters/src/index.js';
-import { canonicalRoot } from '../../../packages/adapters/src/process.js';
+import { applyDirectives, turnDirectives } from '../../../packages/core/src/directives.js';
+import { startManaged, type ManagedSession } from '../../../packages/adapters/src/index.js';
+import { canonicalRoot, processGone, watchLaunches, type Launched } from '../../../packages/adapters/src/process.js';
 import { managedBridge } from '../../../packages/mcp/src/managed.js';
+import { PLAN_TIMER_IS_THE_OWNERS } from '../../../packages/mcp/src/tools.js';
+import { mountBuild } from './conductor.js';
+import { openSystemFolder, pickSystemFolder } from './folders.js';
 import { mountParticipant, type RemoteTransportFactory } from '../../../packages/remote/src/client.js';
 import { currentTurnAuthority } from '../../../packages/core/src/membership.js';
 import { authority, installationAuthority } from '../../../packages/core/src/audit.js';
 import { isConnected, latestDiscovery, markConnected, runDiscovery } from '../../cli/src/discovery.js';
 import { connectProduct } from '../../cli/src/connect.js';
-import { issueBridgeCredential, revokeBridgeCredential } from './bridges.js';
+import { issueBridgeCredential, ownerIdentity, revokeBridgeCredential } from './bridges.js';
 import type { FetchLike } from '@modelcontextprotocol/sdk/shared/transport.js';
 import {
   ConveroomError,
+  ENDED_ROOMS,
   requiredString,
   type Runtime,
   type Actor,
+  type Conductor,
   type Seat,
   type Turn,
   type Room,
@@ -76,20 +76,42 @@ export interface RuntimeOptions {
   remoteTransport?: RemoteTransportFactory;
   remoteFetch?: FetchLike;
   checkpointBudget?: number;
-  // Test override for CODEX_THREAD_READ_VERIFIED.
-  codexThreadRead?: boolean;
+  // The operating system's folder chooser and file manager. A test supplies its own, so no window opens.
+  pickFolder?: () => Promise<string | undefined>;
+  openFolder?: (path: string) => Promise<void>;
 }
+// A chooser the owner walked away from is closed, so the next one can open.
+const PICK_LIMIT_MS = 300000;
+// This run of the daemon. A turn carries it from its dispatch, so a later run can tell whether the daemon that started the turn's
+// processes is gone. On Windows each of those processes sits under a supervisor that ends it when its daemon does.
+const BOOT = { pid: process.pid, id: randomUUID(), at: Date.now() };
+// How often turns without a confirmed stop are looked for, how soon one left by an earlier run is checked again (each time twice as
+// long after, up to the limit, since a check can start a system command), and how long an adapter has to settle its prompt once every
+// process of the turn has ended.
+const STOP_SCAN_MS = 2000, STOP_RECHECK_MS = 5000, STOP_RECHECK_LIMIT_MS = 300000, SETTLE_MS = 2000;
+type Held = { session?: ManagedSession; launched: Launched[] };
+// P4: how many rooms that agents opened may be open at once. Each starts agents on the owner's plans without his click.
+const CHAT_ROOMS = 3;
 export async function createRuntime(
   dataDir: string,
   options: RuntimeOptions = {},
 ): Promise<Runtime> {
   await mkdir(dataDir, { recursive: true, mode: 0o700 });
-  const store = createStore(join(dataDir, 'converoom.sqlite')),
+  const store = openStore(dataDir),
     core = createCore(store),
     workspace = mountWorkspace(core, dataDir, { checkpointBudget: options.checkpointBudget }),
-    participant = mountParticipant(core, dataDir, options.remoteTransport, options.remoteFetch);
-  const active = new Map<string, { session?: ManagedSession; turn: Turn; cancelAt?: number; deadline?: () => number; endedAt?: number }>(),
+    participant = mountParticipant(core, dataDir, options.remoteTransport, options.remoteFetch),
+    build = mountBuild(core, workspace);
+  const active = new Map<string, Held & { turn: Turn; cancelAt?: number; deadline?: () => number; endedAt?: number;
+      // Ends the run where it waits for its agent, the run itself, whether its prompt was sent, whether its ending confirmed
+      // the stop, and since when every process of the turn has been gone while the run had not returned.
+      abort?: (e: Error) => void; run?: Promise<void>; promptSent?: boolean; confirmed?: boolean; goneAt?: number }>(),
     executions = new Set<Promise<void>>();
+  // Turns that ended in this run of the daemon without their agent's stop being confirmed, with the processes started for each.
+  const lingering = new Map<string, Held>();
+  // Turns an earlier run of the daemon left that way, with when each was last checked and how long until the next check.
+  const leftovers = new Map<string, { at: number; wait: number }>(), examining = new Set<string>();
+  let stopsScannedAt = 0;
   let stopped = false,
     ticking = false,
     resultsExpiredAt = Date.now(),
@@ -164,8 +186,99 @@ export async function createRuntime(
     });
     return false;
   };
+  // A turn that passed its dispatch and ended uncertain, with nothing on record that its agent has stopped.
+  const unconfirmed = (t: Turn) => t.status === 'uncertain' && !!t.dispatchBoundaryAt && !t.sessionStoppedAt && !t.stopConfirmed &&
+    store.get<Seat>('seat', t.seatId)?.mode === 'managed' && (!t.attemptId || !workspace.stopped(t.attemptId));
+  const setStopState = (turnId: string, state: NonNullable<Turn['stopState']>) => {
+    const t = store.get<Turn>('turn', turnId);
+    if (t && t.stopState !== state && !t.stopConfirmed) store.put('turn', t.id, { ...t, stopState: state });
+  };
+  // Records a stop that was not confirmed when the turn ended. From here the copy can be kept or released and the room can go on,
+  // as after a stop confirmed in time. `by` is the runtime for what it proved, and the room owner for what he states.
+  const confirmStop = (turnId: string, how: 'exited' | 'gone' | 'owner', by: Pick<Actor, 'principalId'> = { principalId: 'runtime' }) => store.transaction(() => {
+    const t = store.get<Turn>('turn', turnId);
+    if (!t || !(t.stopState || unconfirmed(t))) return undefined;
+    const now = Date.now(), { stopState: _state, ...rest } = t;
+    const next: Turn = { ...rest, sessionStoppedAt: now, stopConfirmed: { at: now, how, by: by.principalId } };
+    store.put('turn', t.id, next);
+    const at = t.attemptId ? store.get<Attempt>('attempt', t.attemptId) : undefined;
+    if (at && !store.list<Turn>('turn', { roomId: t.roomId, status: ['uncertain'] }).some((v) => v.id !== t.id && v.attemptId === at.id && v.stopState))
+      store.put('attempt', at.id, { ...at, processStoppedAt: now });
+    const seat = store.get<Seat>('seat', t.seatId);
+    if (seat && ['degraded', 'busy'].includes(seat.status) && ![...active.values()].some((v) => v.turn.seatId === seat.id))
+      store.put('seat', seat.id, { ...seat, status: 'idle' });
+    authority(store, by, store.get<Room>('room', t.roomId)!, 'turn.stop_confirmed', { turnId: t.id, seatId: t.seatId,
+      ...(t.attemptId ? { attemptId: t.attemptId } : {}), how, ...(how === 'owner' ? { statement: true } : {}) });
+    lingering.delete(t.id);
+    leftovers.delete(t.id);
+    settlePause(store, t.roomId);
+    return next;
+  });
+  // Whether the daemon that ran a turn is gone. It is when this process has its pid under another identity, or when no process
+  // has that pid, or the one that has it was created after that daemon wrote its identity down.
+  const daemonGone = async (boot: NonNullable<Turn['boot']>) => boot.id !== BOOT.id && (boot.pid === process.pid || await processGone(boot.pid, boot.at));
+  // A turn from an earlier run. On Windows the end of its daemon ended its processes. Otherwise each process written down for it
+  // must be gone; with none written down, nothing is proved.
+  const examine = async (turnId: string) => {
+    examining.add(turnId);
+    try {
+      const t = store.get<Turn>('turn', turnId), workers = t?.workers ?? [];
+      if (!t?.stopState || !t.boot) return void leftovers.delete(turnId);
+      const gone = (process.platform === 'win32' && await daemonGone(t.boot)) ||
+        (workers.length > 0 && (await Promise.all(workers.map((w) => processGone(w.pid, w.at)))).every(Boolean));
+      if (stopped) return;
+      if (gone) confirmStop(turnId, 'gone');
+      else setStopState(turnId, 'unknown');
+    } catch {
+      setStopState(turnId, 'unknown');
+    } finally {
+      examining.delete(turnId);
+      const checked = leftovers.get(turnId);
+      if (checked) leftovers.set(turnId, { at: Date.now(), wait: checked.at ? Math.min(checked.wait * 2, STOP_RECHECK_LIMIT_MS) : STOP_RECHECK_MS });
+    }
+  };
+  const watchStops = () => {
+    const now = Date.now();
+    for (const [turnId, held] of lingering) {
+      if (held.launched.length && held.launched.every((p) => p.exited())) confirmStop(turnId, 'exited');
+      else setStopState(turnId, held.launched.some((p) => !p.exited()) ? 'alive' : 'unknown');
+    }
+    // An adapter settles its prompt when its agent's process ends. One that has not, with every process of the turn gone, is ended
+    // here, so the run records what it finds and a paused room is not left waiting for it.
+    for (const entry of active.values()) {
+      if (!entry.promptSent || !entry.launched.length || !entry.launched.every((p) => p.exited())) delete entry.goneAt;
+      else if (now - (entry.goneAt ??= now) > SETTLE_MS) entry.abort?.(new ConveroomError('vendor_disconnected', 'Native process disconnected'));
+    }
+    if (now - stopsScannedAt >= STOP_SCAN_MS) {
+      stopsScannedAt = now;
+      // Open rooms, and any room with a copy that is still locked: its paths stay reserved whatever became of the room.
+      const rooms = new Set([...store.list<Room>('room').filter((r) => !ENDED_ROOMS.includes(r.lifecycle)).map((r) => r.id),
+        ...store.list<Attempt>('attempt', { status: ['quarantined', 'uncertain'] }).map((at) => at.roomId)]);
+      for (const roomId of rooms)
+        for (const t of store.list<Turn>('turn', { roomId, status: ['uncertain'] })) {
+          if (active.has(t.id) || lingering.has(t.id)) continue;
+          if (!t.stopState) {
+            if (!unconfirmed(t)) continue;
+            // A record with no daemon written on it is from before these were kept, and only its owner's word can settle it.
+            store.put('turn', t.id, { ...t, stopState: t.boot ? 'checking' : 'unknown' });
+          }
+          if (t.boot && !leftovers.has(t.id)) leftovers.set(t.id, { at: 0, wait: 0 });
+        }
+    }
+    for (const [turnId, checked] of leftovers) if (!examining.has(turnId) && now - checked.at >= checked.wait) void examine(turnId);
+  };
   const execute = async (t: Turn, s: Seat) => {
     const entry = active.get(t.id)!;
+    const halted = new Promise<never>((_, reject) => { entry.abort = reject; });
+    halted.catch(() => {});
+    // Each process an adapter starts for the turn is known here as it starts, and written on the turn.
+    const seen = (started: Launched) => {
+      entry.launched.push(started);
+      try {
+        const current = store.get<Turn>('turn', t.id);
+        if (current) store.put('turn', t.id, { ...current, workers: entry.launched.filter((p) => !p.exited()).slice(-32).map(({ pid, at }) => ({ pid, at })) });
+      } catch { /* The store closes when the daemon stops, which ends the process too. */ }
+    };
     let attempt: Attempt | undefined;
     let bridge: Awaited<ReturnType<typeof managedBridge>> | undefined;
     let nativeStartupBegan = false, promptSent = false, startupStopped = false, attemptRan = false;
@@ -212,16 +325,22 @@ export async function createRuntime(
         (t.requestedBy && store.get('revoked', t.requestedBy)))
         throw new ConveroomError('local_admission', 'Local execution approval changed before native startup', 409);
       nativeStartupBegan = true;
-      const session = await (options.startSession ?? startManaged)(
+      const server = bridge.server, env = attempt ? attemptEnvironment(attempt.id) : {};
+      const starting = watchLaunches(seen, () => (options.startSession ?? startManaged)(
         s.product,
         cwd,
         (scope) => permission(t, s, cwd, scope),
-        attempt ? attemptEnvironment(attempt.id) : {},
+        env,
         !attempt,
-        bridge.server,
+        server,
         t.profile,
         typeof store.get<Room>('room', t.roomId)?.projectDir === 'string' ? [store.get<Room>('room', t.roomId)!.projectDir!] : [],
-      );
+      ));
+      const session = await Promise.race([starting, halted]).catch((e: unknown) => {
+        // A session that arrives after the turn was stopped is closed at once.
+        void starting.then((late) => late.close().catch(() => false), () => {});
+        throw e;
+      });
       entry.session = session;
       const admittedAttempt = attempt ? store.get<Attempt>('attempt', attempt.id) : undefined;
       if (
@@ -287,9 +406,10 @@ export async function createRuntime(
       const begun = Date.now(), first = begun + max;
       entry.deadline = () => t.remoteProposalId || t.maxTurnMs !== undefined ? first : Math.max(first, begun + turnMs(t));
       let timer: NodeJS.Timeout | undefined;
-      promptSent = true;
+      promptSent = entry.promptSent = true;
       const answer = await Promise.race([
-        session.prompt(prompt),
+        watchLaunches(seen, () => session.prompt(prompt)),
+        halted,
         new Promise<never>((_, reject) => {
           // Read again when it is reached: the owner may have raised the room's turn limit meanwhile.
           const arm = () => {
@@ -362,8 +482,8 @@ export async function createRuntime(
       });
       emit(t, 'turn.' + status, { turnId: t.id, error: message, failure, ...(unpublished ? { answerRetained: true } : {}) });
       // A turn refused before its agent started in the clone locks the attempt. One that ran is settled below, where its work
-      // is kept once its process stop is confirmed, as an amended turn's attempt is kept for the continuation.
-      if (attempt && !attemptRan && !(status === 'cancelled' && current.amendDirectiveId)) {
+      // is kept once its process stop is confirmed.
+      if (attempt && !attemptRan) {
         store.put('attempt', attempt.id, {
           ...store.get<Attempt>('attempt', attempt.id)!,
           status: 'quarantined',
@@ -374,13 +494,16 @@ export async function createRuntime(
       let credentialCleanupFailed = false;
       try { await bridge?.revoke(); } catch { credentialCleanupFailed = true; }
       const confirmed = entry.session ? await entry.session.close().catch(() => false) : !nativeStartupBegan || startupStopped;
-      if (entry.session && confirmed) store.put('turn', t.id, { ...store.get<Turn>('turn', t.id)!, sessionStoppedAt: Date.now() });
+      entry.confirmed = confirmed;
+      // A turn that ended uncertain before any agent was started has nothing left running either.
+      if (confirmed && (entry.session || store.get<Turn>('turn', t.id)?.status === 'uncertain'))
+        store.put('turn', t.id, { ...store.get<Turn>('turn', t.id)!, sessionStoppedAt: Date.now() });
       const seat = store.get<Seat>('seat', s.id)!;
       store.put('seat', s.id, { ...seat, status: seat.status === 'left' ? 'left' : confirmed ? 'idle' : 'degraded' });
       if (attempt && confirmed) {
         const current = store.get<Attempt>('attempt', attempt.id)!;
         const ended = store.get<Turn>('turn', t.id);
-        const completed = ended?.status === 'completed' || (ended?.status === 'cancelled' && !!ended.amendDirectiveId);
+        const completed = ended?.status === 'completed';
         // A turn that ran and then failed, was cancelled or reached its limit keeps what it changed. Its process has stopped,
         // so nothing else writes to the clone: the work is saved as a checkpoint and the attempt stays open.
         const kept = !completed && attemptRan && current.status === 'running';
@@ -414,27 +537,13 @@ export async function createRuntime(
           });
           await workspace.revoke(attempt.id);
         }
+        // The run has returned, so every process it started is known. The tick asks them again until all have ended.
+        lingering.set(t.id, { session: entry.session, launched: entry.launched });
+        setStopState(t.id, entry.launched.some((p) => !p.exited()) ? 'alive' : entry.launched.length ? 'checking' : 'unknown');
       }
       if (credentialCleanupFailed)
         emit(t, 'bridge.cleanup_needed', { turnId: t.id, repair: 'Inspect the inactive bridge credential file' });
-      const amended = store.get<Turn>('turn', t.id)!;
-      if (amended.amendDirectiveId) await continueAmendment(amended, confirmed && amended.status === 'cancelled');
       active.delete(t.id);
-    }
-  };
-  // FR-65: an amendment rolls back and continues only after the vendor confirmed the cancel and the worker stop was recorded.
-  const continueAmendment = async (t: Turn, confirmedStop: boolean) => {
-    const d = store.get<Directive>('directive', t.amendDirectiveId!);
-    if (!d || d.status !== 'active' || d.mode !== 'interrupt_and_amend') return;
-    if (!confirmedStop) return holdAmendment(store, d.id, 'The interrupted turn did not confirm its stop; inspect it before anything runs');
-    const owner: Actor = { kind: 'human', principalId: d.createdBy, ownerId: d.ownerId };
-    try {
-      if (d.rollback !== undefined && t.attemptId)
-        await core.dispatch(owner, 'attempt_rollback', { roomId: t.roomId, attemptId: t.attemptId, checkpoint: d.rollback, confirm: true,
-          reason: 'The owner amended the interrupted turn and rolled back what it changed', clientKey: 'amend-rollback:' + d.id });
-      await core.dispatch(owner, 'turn_amend_continue', { directiveId: d.id, clientKey: 'amend:' + d.id });
-    } catch (e) {
-      holdAmendment(store, d.id, 'The continuation could not start: ' + redactPublic(e instanceof Error ? e.message : 'unknown error'));
     }
   };
   const tick = async () => {
@@ -442,10 +551,14 @@ export async function createRuntime(
     ticking = true;
     try {
       store.transaction(() => expirePollingTurns(store));
+      watchStops();
       for (const r of store.list<Room>('room')) {
         if (roomTimeExhausted(r) && !r.exhaustedBudgets?.includes('time')) exhaustBudgets(store, r.id);
         settlePause(store, r.id);
         advanceTurnPolicies(store, r.id);
+        core.conductor.advance(r.id);
+        core.conductor.tell(r.id, runtime.url);
+        build.drive(r.id);
       }
       if (Date.now() - resultsExpiredAt >= 3600000) {
         resultsExpiredAt = Date.now();
@@ -522,10 +635,12 @@ export async function createRuntime(
             store.get<ToolArgs>('task', t.roomId + ':' + attempt.taskId)?.generation !== attempt.generation)
             continue;
         }
+        // A turn a conducted room asked of another owner's seat runs on that owner's computer, and takes none of this one's capacity.
         const polling = store.list<Turn>('turn', { status: ['running', 'cancelling'] }).filter((v) =>
-          store.get<Seat>('seat', v.seatId)?.mode === 'polling');
+          store.get<Seat>('seat', v.seatId)?.mode === 'polling' && !visitingTurn(store, v));
         if (
-          active.size + polling.length >= 2 ||
+          // A conducted room runs its whole team at once in a discussion round; other rooms keep two turns across the runtime.
+          active.size + polling.length >= (room.flow === 2 ? 5 : 2) ||
           [...active.values()].filter((v) => v.turn.roomId === room.id).length +
             polling.filter((v) => v.roomId === room.id).length >= Number(room.policy.maxActiveTurns) ||
           [...active.values()].some((v) => v.turn.seatId === seat.id)
@@ -537,10 +652,11 @@ export async function createRuntime(
           .reduce((last, v) => Math.max(last, Number(v.completedAt)), 0);
         if (Date.now() - previous < Number(room.policy.cooldownMs)) continue;
         if (stopped) break;
-        store.put('turn', t.id, { ...t, status: 'dispatching', dispatchBoundaryAt: Date.now() });
+        store.put('turn', t.id, { ...t, status: 'dispatching', dispatchBoundaryAt: Date.now(), boot: BOOT });
         emit(t, 'turn.dispatching', { turnId: t.id });
-        active.set(t.id, { turn: t });
-        const execution = execute(t, seat);
+        const entry: NonNullable<ReturnType<typeof active.get>> = { turn: t, launched: [] };
+        active.set(t.id, entry);
+        const execution = entry.run = execute(t, seat);
         executions.add(execution);
         void execution.finally(() => executions.delete(execution));
       }
@@ -553,27 +669,6 @@ export async function createRuntime(
     core.requireOwner(a);
   };
   // FR-62: a scan launches each installed vendor briefly, so it runs only when the owner asks; agents read the latest result.
-  // FR-63: reading Codex history is on only while CODEX_THREAD_READ_VERIFIED records a passing live check.
-  const codexReadDir = async () => {
-    if (!(options.codexThreadRead ?? CODEX_THREAD_READ_VERIFIED))
-      throw new ConveroomError('not_verified', 'Importing Codex threads stays off until a live check confirms Codex reads them without resuming the session', 409);
-    const cwd = join(dataDir, 'sessions', 'codex-read');
-    await mkdir(cwd, { recursive: true });
-    return cwd;
-  };
-  core.register('session_context_codex_threads', async (a) => {
-    humanOwner(a, 'read Codex threads');
-    return { threads: await codexThreads(await codexReadDir()) };
-  });
-  core.register('session_context_import_codex', async (a, x) => {
-    humanOwner(a, 'import Codex threads');
-    const room = core.requireRoom(a, requiredString(x, 'roomId'));
-    core.requireOwner(a, room.id);
-    const thread = await codexThreadExcerpt(requiredString(x, 'threadId', 256), await codexReadDir());
-    if (!thread.excerpt) throw new ConveroomError('context', 'That Codex thread has no messages to import');
-    return storeContext(store, a, room, prepareImport({ title: x.title ?? thread.title, summary: x.summary, excerpt: thread.excerpt,
-      product: 'codex', sessionRef: thread.threadId }), 'codex_thread');
-  });
   core.register('adapter_discover', async (a, x) => {
     if (x.refresh === true) humanOwner(a, 'run discovery');
     return { discovery: x.refresh === true ? await runDiscovery(dataDir) : latestDiscovery(dataDir) };
@@ -581,6 +676,98 @@ export async function createRuntime(
   // Each vendor's own updater, started only by the owner's click, one agent after another. An agent with a turn in progress is left alone:
   // replacing its program under a running session could break the turn.
   // The folder a room's agents may read, such as the project under discussion. Only the owner names it, for a room on this computer.
+  // V2: one command opens a conducted room. The folder is registered first, so one that cannot be used is refused before any agent starts.
+  type Member = { product?: unknown; name?: unknown; model?: unknown; effort?: unknown; lead?: unknown };
+  const teamSeats = (team: unknown) => {
+    if (!Array.isArray(team) || team.some((m) => !m || typeof m !== 'object'))
+      throw new ConveroomError('invalid_argument', 'Choose the agents for the team');
+    return (team as Member[]).map((m) => ({ product: m.product, mode: 'managed', role: m.lead === true ? 'host' : 'member',
+      ...(typeof m.name === 'string' && m.name.trim() ? { name: m.name } : {}),
+      ...(m.model || m.effort ? { profile: { ...(m.model ? { model: m.model } : {}), ...(m.effort ? { effort: m.effort } : {}) } } : {}) }));
+  };
+  const projectFolder = (x: ToolArgs) => {
+    const folder = typeof x.projectDir === 'string' && x.projectDir.trim() ? x.projectDir.trim() : undefined;
+    if (folder && !isAbsolute(folder)) throw new ConveroomError('project_folder', 'Give the full path of the project folder');
+    return folder;
+  };
+  // The room is created in one go once its folder is registered: `before` runs with nothing awaited between it and the room's creation,
+  // and `seated` right after, before the runtime's next tick can start the discussion.
+  const openRoom = async (by: Actor, x: ToolArgs, seats: ToolArgs[], folder: string | undefined, before = () => {}, seated: (room: Room) => Promise<void> = async () => {}) => {
+    const goal = requiredString(x, 'goal', 8000);
+    const repo = folder ? await core.dispatch(by, 'repo_register', { path: folder, clientKey: 'room-open:' + randomUUID() }) as { id: string } : undefined;
+    before();
+    const room = await core.dispatch(by, 'room_create', { goal, seats, workflow: repo ? 'coding' : 'discussion',
+      ...(typeof x.title === 'string' && x.title.trim() ? { title: x.title } : {}),
+      ...(x.planTimerMs === undefined || x.planTimerMs === null ? {} : { planTimerMs: x.planTimerMs }), ...(repo ? { repoId: repo.id } : {}) }) as Room;
+    await seated(room);
+    if (folder) await core.dispatch(by, 'room_project_set', { roomId: room.id, path: folder });
+    return store.get<Room>('room', room.id)!;
+  };
+  // P4: an agent in the owner's own chat opens a conducted room. Converoom starts every agent of the team itself, the lead included, and
+  // the chat takes an observer's seat: it reads, hears when the owner is needed, and can approve nothing. The room is created as the
+  // installation's owner, whose identity the store keeps, so its conductor acts as him exactly as in a room he opened himself.
+  const chatAnswer = (room: Room, con: Conductor) => ({
+    roomId: room.id, title: room.title, seatId: con.opener!.seatId,
+    ...(runtime.url ? { appUrl: runtime.url + '/?room=' + encodeURIComponent(room.id) } : {}),
+    team: store.list<Seat>('seat', { roomId: room.id }).filter((s) => s.mode === 'managed' && s.role !== 'observer' && s.status !== 'left')
+      .map((s) => ({ seatId: s.id, name: s.name, product: s.product, ...s.profile, ...(s.id === room.hostSeatId ? { lead: true } : {}) })),
+    note: 'The agents now discuss the goal and the lead writes a plan. The plan then waits for the owner\'s approval in Converoom, which only the owner can give.',
+  });
+  const openFromChat = async (a: Actor, x: ToolArgs) => {
+    const me = ownerIdentity(store);
+    const lines = store.list<Actor & { product?: string; scope?: unknown; remoteConnectionId?: string }>('bridge').filter((b) => b.principalId === a.principalId);
+    const product = lines[0]?.product;
+    if (!product || !isProduct(product) || a.ownerId !== me.ownerId ||
+      lines.some((b) => b.kind !== 'agent' || b.ownerId !== me.ownerId || b.scope || b.remoteConnectionId))
+      throw new ConveroomError('forbidden', 'Only an agent the owner connected to this Converoom can open a room, and only from its own chat', 403);
+    requiredString(x, 'goal', 8000);
+    // A room opened from a chat always waits for the owner: a timer would let the agent that opened it approve its own room's plan.
+    if (x.planTimerMs !== undefined) throw new ConveroomError('human_required', PLAN_TIMER_IS_THE_OWNERS, 403);
+    const key = requiredString(x, 'clientKey', 256), opened = () => store.list<Conductor>('conductor').filter((c) => c.opener);
+    const again = opened().find((c) => c.opener!.principalId === a.principalId && c.opener!.key === key);
+    if (again) return chatAnswer(store.get<Room>('room', again.roomId)!, again);
+    const guard = () => {
+      if (opened().filter((c) => !ENDED_ROOMS.includes(store.get<Room>('room', c.roomId)?.lifecycle ?? 'completed')).length >= CHAT_ROOMS)
+        throw new ConveroomError('room_limit', `${CHAT_ROOMS} rooms that agents opened are still open. Ask the owner to close one in Converoom, then open this room again`, 409);
+    };
+    guard();
+    // With no team named: the team of the owner's newest room, or else the agents the last check found ready.
+    let members: Member[];
+    if (x.team !== undefined) {
+      if (!Array.isArray(x.team) || x.team.some((m) => !m || typeof m !== 'object'))
+        throw new ConveroomError('invalid_argument', 'team is a list of two to five agents, each with a product');
+      members = (x.team as Member[]).map((m) => ({ ...m, lead: m.lead === true }));
+    } else {
+      const last = store.list<Room>('room').filter((r) => r.flow === 2 && r.ownerId === me.ownerId).sort((p, q) => q.createdAt - p.createdAt)[0];
+      const seats = last ? store.list<Seat>('seat', { roomId: last.id })
+        .filter((s) => s.ownerId === me.ownerId && s.mode === 'managed' && s.role !== 'observer' && s.status !== 'left') : [];
+      members = seats.length ? seats.map((s) => ({ product: s.product, ...s.profile }))
+        : (latestDiscovery(dataDir)?.harnesses ?? []).filter((h) => h.status === 'ready_managed').map((h) => ({ product: h.product }));
+    }
+    // Converoom starts the lead itself, as an agent of the chat's own product, unless the chat names another lead.
+    if (!members.some((m) => m.lead)) {
+      const mine = members.find((m) => m.product === product);
+      if (mine) mine.lead = true;
+      else members = [{ product, lead: true }, ...members];
+      if (x.team === undefined) members = [members.find((m) => m.lead)!, ...members.filter((m) => !m.lead)].slice(0, 5);
+    }
+    if (members.length < 2 || members.length > 5)
+      throw new ConveroomError('invalid_argument', x.team === undefined
+        ? 'A room needs two to five agents, and Converoom knows of no second agent that is ready. Name a team, or ask the owner to check the agents in Converoom\'s Settings'
+        : 'A room needs two to five agents, counting the lead that Converoom adds for your chat when the team names none');
+    const room = await openRoom(me, x, teamSeats(members), projectFolder(x), guard, async (made) => {
+      const seat = await core.dispatch(a, 'room_join', { roomId: made.id, role: 'observer', name: PRODUCT_PROFILES[product].label + ' chat' }) as Seat;
+      store.put<Conductor>('conductor', made.id, { ...store.get<Conductor>('conductor', made.id)!, opener: { seatId: seat.id, principalId: a.principalId, key, told: [] } });
+      authority(store, a, store.get<Room>('room', made.id)!, 'room.opened_from_chat', { seatId: seat.id, product, team: members.map((m) => m.product) });
+    });
+    return chatAnswer(room, store.get<Conductor>('conductor', room.id)!);
+  };
+  core.register('room_open', async (a, x) => {
+    if (a.kind === 'agent') return openFromChat(a, x);
+    humanOwner(a, 'open a room');
+    requiredString(x, 'goal', 8000);
+    return openRoom(a, x, teamSeats(x.team), projectFolder(x));
+  });
   core.register('room_project_set', async (a, x) => {
     if (a.kind !== 'human') throw new ConveroomError('human_required', 'Only the owner can set a room\'s project folder', 403);
     const room = core.requireRoom(a, requiredString(x, 'roomId'));
@@ -599,6 +786,32 @@ export async function createRuntime(
     store.put('room', room.id, next);
     authority(store, a, next, 'room.project', projectDir ? { path: projectDir } : { cleared: true });
     return next;
+  });
+  // The new-room form's Choose folder: the chooser opens on this computer, where the owner is. One at a time.
+  let chooser: AbortController | undefined;
+  core.register('folder_pick', async (a) => {
+    humanOwner(a, 'choose a folder');
+    if (chooser) throw new ConveroomError('chooser_open', 'A folder chooser is already open on this computer. Choose or cancel there first', 409);
+    const open = chooser = new AbortController(), timer = setTimeout(() => open.abort(), PICK_LIMIT_MS);
+    try {
+      const pick: (signal: AbortSignal) => Promise<string | undefined> = options.pickFolder ?? pickSystemFolder;
+      const path = await Promise.race([pick(open.signal),
+        new Promise<undefined>((done) => open.signal.addEventListener('abort', () => done(undefined), { once: true }))]);
+      return path ? { path } : { cancelled: true };
+    } finally {
+      clearTimeout(timer);
+      chooser = undefined;
+    }
+  });
+  core.register('room_folder_open', async (a, x) => {
+    if (a.kind !== 'human') throw new ConveroomError('human_required', 'Only the owner can open a room\'s project folder', 403);
+    const room = core.requireRoom(a, requiredString(x, 'roomId'));
+    core.requireOwner(a, room.id);
+    if (!room.projectDir) throw new ConveroomError('project_folder', 'This room has no project folder', 409);
+    if (!(await stat(room.projectDir).then((entry) => entry.isDirectory(), () => false)))
+      throw new ConveroomError('project_folder', 'The project folder is no longer at ' + room.projectDir, 404);
+    await (options.openFolder ?? openSystemFolder)(room.projectDir);
+    return { opened: true };
   });
   let updating = false;
   core.register('adapter_update', async (a, x) => {
@@ -665,12 +878,6 @@ export async function createRuntime(
     await markConnected(dataDir, discovery, [...result.connected, ...result.alreadyConnected]);
     return result;
   });
-  core.register('adapter_status', async (a) => {
-    core.requireOwner(a);
-    return Promise.all(
-      PRODUCT_IDS.map((p) => probeProduct(p, dataDir)),
-    );
-  });
   core.register('room_export', (a, x) => {
     const roomId = String(x.roomId);
     core.requireOwner(a, roomId);
@@ -712,7 +919,7 @@ export async function createRuntime(
     core.requireOwner(a);
     const path = String(x.path);
     await mkdir(path, { recursive: false, mode: 0o700 });
-    await store.backup(join(path, 'converoom.sqlite'));
+    await store.backup(join(path, STORE_FILE));
     await cp(join(dataDir, 'artefacts'), join(path, 'artefacts'), { recursive: true }).catch(
       (e) => {
         if (e.code !== 'ENOENT') throw e;
@@ -730,19 +937,55 @@ export async function createRuntime(
     return { saved: true, privateContent: true, path };
   });
   core.register('managed_stop', async (a, x) => {
-    const roomId = String(x.roomId);
+    const roomId = String(x.roomId), turnId = String(x.turnId);
     core.requireOwner(a, roomId);
-    const entry = active.get(String(x.turnId));
-    if (!entry)
-      throw new ConveroomError(
-        'outside_control',
-        'No runtime-owned worker to stop. External polling agents are outside process control',
-      );
-    await entry.session?.cancel().catch(() => {});
-    const confirmed = await entry.session?.close();
-    const t = store.get<Turn>('turn', entry.turn.id)!;
-    store.put('turn', t.id, { ...t, status: confirmed ? 'cancelled' : 'uncertain' });
-    return { confirmed: !!confirmed, status: confirmed ? 'cancelled' : 'uncertain' };
+    const t = store.get<Turn>('turn', turnId), entry = t?.roomId === roomId ? active.get(turnId) : undefined, held = t?.roomId === roomId ? lingering.get(turnId) : undefined;
+    if (entry) {
+      // The run ends here even if its agent never answers. Its own ending closes the session and records whether the stop is confirmed.
+      const current = store.get<Turn>('turn', turnId)!;
+      if (['dispatching', 'running'].includes(current.status)) store.put('turn', turnId, { ...current, status: 'cancelling', cancelRequestedAt: Date.now() });
+      await entry.session?.cancel().catch(() => {});
+      entry.abort?.(new ConveroomError('cancelled', 'Stopped by the owner'));
+      await entry.run?.catch(() => {});
+      return { confirmed: entry.confirmed === true, status: store.get<Turn>('turn', turnId)!.status };
+    }
+    // A started turn that no run of this daemon holds cannot arise from the runs themselves. Should a record say so anyway, there is
+    // no agent to stop or to wait for: the turn ends uncertain, and its stop is proved or confirmed like any other.
+    if (t?.roomId === roomId && ['dispatching', 'running', 'cancelling'].includes(t.status) && store.get<Seat>('seat', t.seatId)?.mode === 'managed') {
+      store.put('turn', t.id, { ...t, status: 'uncertain', stopState: t.boot ? 'checking' : 'unknown',
+        error: 'No agent of this Converoom runs the turn, and its stop was not confirmed' });
+      emit(t, 'turn.uncertain', { turnId: t.id });
+      return { confirmed: false, status: 'uncertain' };
+    }
+    // The turn ended without a confirmed stop, and a process Converoom started for it still runs. It is ended through its own
+    // handle, so nothing else that has taken its pid can be hit.
+    if (!held?.launched.some((p) => !p.exited()))
+      throw new ConveroomError('outside_control', 'No runtime-owned worker to stop. ' + (t?.roomId === roomId && (t.stopState || unconfirmed(t))
+        ? 'Converoom holds no process of this turn. If nothing of it still runs on this computer, confirm that it has stopped'
+        : 'External polling agents are outside process control'));
+    await held.session?.close().catch(() => false);
+    for (const p of held.launched) if (!p.exited()) p.kill();
+    for (const until = Date.now() + 5000; Date.now() < until && !held.launched.every((p) => p.exited());) await new Promise((r) => setTimeout(r, 50));
+    const confirmed = held.launched.every((p) => p.exited());
+    if (confirmed) confirmStop(turnId, 'exited');
+    return { confirmed, status: store.get<Turn>('turn', turnId)!.status };
+  });
+  // The room owner states that he checked and nothing of the turn still runs. It is his word, recorded as such, for what Converoom
+  // cannot prove. While Converoom holds the turn's agent, managed_stop is the way.
+  core.register('stop_confirm', (a, x) => {
+    if (a.kind !== 'human') throw new ConveroomError('human_required', 'Only the room owner confirms that an agent has stopped', 403);
+    const roomId = requiredString(x, 'roomId', 256), turnId = requiredString(x, 'turnId', 256);
+    core.requireOwner(a, roomId);
+    if (x.confirm !== true) throw new ConveroomError('invalid_argument', 'Confirm that you checked: nothing of this turn still runs on this computer');
+    const t = store.get<Turn>('turn', turnId);
+    if (!t || t.roomId !== roomId) throw new ConveroomError('turn', 'Turn not found', 404);
+    if (active.has(turnId) || ['dispatching', 'running', 'cancelling'].includes(t.status))
+      throw new ConveroomError('worker_active', 'Converoom still holds this turn\'s agent. Stop the agent first', 409);
+    if (lingering.get(turnId)?.launched.some((p) => !p.exited()))
+      throw new ConveroomError('worker_active', 'Converoom can see this turn\'s agent still running. Stop the agent; if that fails, end its process yourself and Converoom will record it', 409);
+    const confirmed = confirmStop(turnId, 'owner', a);
+    if (!confirmed) throw new ConveroomError('stop_confirmed', 'Nothing of this turn waits for a confirmation', 409);
+    return confirmed;
   });
   const timer = options.noScheduler
     ? undefined
@@ -760,6 +1003,9 @@ export async function createRuntime(
         stopped = true;
         clearInterval(timer);
         clearInterval(remoteTimer);
+        chooser?.abort();
+        // What is still running of a turn that ended without a confirmed stop ends with the daemon.
+        for (const held of lingering.values()) for (const p of held.launched) if (!p.exited()) p.kill();
         await participant.close();
         for (const e of active.values()) {
           const t = store.get<Turn>('turn', e.turn.id)!;

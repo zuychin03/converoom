@@ -1,22 +1,35 @@
+import { createHash } from 'node:crypto';
 import { mkdtemp, mkdir, writeFile, rm, readFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { createServer as createHttpServer, request as proxyRequest } from 'node:http';
 import { createServer as createTlsServer, Agent, request as tlsRequest } from 'node:https';
 import { createRuntime } from '../apps/daemon/src/runtime.js';
-import { createServer, humanIdentity } from '../apps/daemon/src/server.js';
+import { createServer, humanIdentity, issueBridgeCredential } from '../apps/daemon/src/server.js';
 import { createSharedServer } from '../apps/daemon/src/shared-server.js';
-import { ENDED_ROOMS, type Actor, type Room, type Seat, type ToolArgs, type Turn } from '../packages/shared/src/contracts.js';
+import { ENDED_ROOMS, type Actor, type Conductor, type Room, type Seat, type ToolArgs, type Turn } from '../packages/shared/src/contracts.js';
 import { run } from '../packages/adapters/src/process.js';
-import { attemptTree, checkpointStore } from '../packages/workspace/src/checkpoints.js';
-import type { Snapshot } from '../packages/workspace/src/content.js';
 import type { Attempt } from '../packages/workspace/src/index.js';
-// The browser flows click through each approval, so their rooms ask for every turn and tool.
-process.env.CONVEROOM_APPROVALS = 'ask';
 const dir = await mkdtemp(join(tmpdir(), 'converoom-browser-'));
 // A UI built elsewhere can be served, so the flows can run without replacing the build a running Converoom serves.
 const uiDir = process.env.CONVEROOM_E2E_UI_DIR ?? join(process.cwd(), 'dist', 'ui');
-const runtime = await createRuntime(dir, { noScheduler: true });
+// A Git project and a plain folder for the new-room form. The folder chooser and the file manager are stood in for, so a
+// flow never opens a window on the machine that runs it.
+async function project(files: Record<string, string>) {
+  const path = join(dir, 'project-' + crypto.randomUUID());
+  await mkdir(path);
+  await run('git', ['init'], path);
+  await run('git', ['config', 'core.autocrlf', 'false'], path);
+  for (const [file, text] of Object.entries(files)) await writeFile(join(path, file), text);
+  await run('git', ['add', '.'], path);
+  await run('git', ['-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.invalid', 'commit', '-m', 'Fixture'], path);
+  return path;
+}
+const picked = await project({ 'README.md': 'Picked project\n' }), plain = join(dir, 'plain-folder'), openedFolders: string[] = [];
+// A Git project the engine refuses for another rule: it tracks a file that usually holds secrets.
+const secret = await project({ 'README.md': 'Project with a tracked secret\n', '.env': 'TOKEN=fixture\n' });
+await mkdir(plain);
+const runtime = await createRuntime(dir, { noScheduler: true, pickFolder: async () => picked, openFolder: async (path) => { openedFolders.push(path); } });
 let terminalCode = '';
 const server = await createServer(runtime, {
   port: 43317,
@@ -51,26 +64,6 @@ const participant = await createRuntime(join(dir, 'participant'), { remoteFetch:
     prompt: async () => 'Public browser fixture answer', cancel: async () => {}, close: async () => true }; } });
 const participantServer = await createServer(participant, { port: 43320, pairingCode: 'participant-fixture-pair', controlToken: 'participant-fixture-control',
   onPairingCode: (code) => { participantCode = code; }, uiDir });
-// A coding room with one task claimed on a fresh repository holding these files.
-async function claimedAttempt(title: string, files: Record<string, string>, extraScope: string[]) {
-  const owner = humanIdentity(runtime);
-  const call = (name: string, args: ToolArgs) => runtime.core.dispatch(owner, name, { ...args, clientKey: crypto.randomUUID() }) as Promise<ToolArgs>;
-  const donor = join(dir, 'donor-' + crypto.randomUUID()), scopePaths = [...Object.keys(files), ...extraScope];
-  await mkdir(donor);
-  await run('git', ['init'], donor);
-  await run('git', ['config', 'core.autocrlf', 'false'], donor);
-  for (const [path, text] of Object.entries(files)) await writeFile(join(donor, path), text);
-  await run('git', ['add', '.'], donor);
-  await run('git', ['-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.invalid', 'commit', '-m', 'Fixture'], donor);
-  const room = await call('room_create', { title, objective: 'Iterate on one attempt', workflow: 'coding' });
-  const seat = await call('seat_add', { roomId: room.id, name: 'Worker', product: 'codex', mode: 'managed' });
-  const repo = await call('repo_register', { path: donor });
-  const profile = await call('profile_register', { name: 'Fixture checks', scopePaths, generatedPaths: [],
-    commands: [{ executable: process.execPath, args: ['-e', 'process.exit(0)'], timeoutMs: 5000 }] });
-  await call('task_plan', { roomId: room.id, repoId: repo.id, tasks: [{ id: 'iterate', title: 'Iterate on the readme', acceptance: 'Reviewed',
-    scopePaths, dependsOn: [], profileId: profile.id }] });
-  return { room, call, attempt: await call('task_claim', { roomId: room.id, taskId: 'iterate', seatId: seat.id }) };
-}
 async function body(request: AsyncIterable<Buffer>) {
   const chunks: Buffer[] = [];
   for await (const chunk of request) chunks.push(chunk);
@@ -79,236 +72,333 @@ async function body(request: AsyncIterable<Buffer>) {
 const fixtureControl = createHttpServer(async (request, response) => {
   const requestUrl = new URL(request.url ?? '/', 'http://127.0.0.1');
   if (requestUrl.pathname === '/native-count') { response.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify({ nativeStarts })); return; }
-  // The UI opens the latest unclosed room on load, so a room left by a failed flow would change the next flow's first screen.
-  if (request.method === 'POST' && requestUrl.pathname === '/reset') {
-    for (const room of runtime.core.store.list<Room>('room').filter((r) => !ENDED_ROOMS.includes(r.lifecycle)))
-      await runtime.core.dispatch(humanIdentity(runtime), 'room_close', { roomId: room.id });
-    await rm(join(dir, 'discovery.json'), { force: true });
-    runtime.core.store.remove('setting', 'export_author');
-    response.writeHead(204).end();
-    return;
-  }
-  // A recorded result, so the flow never launches real vendor programs.
-  if (request.method === 'POST' && requestUrl.pathname === '/discovery') {
-    const harness = (product: string, status: string, registered: boolean, detail: string, signIn = 'not_checked') =>
-      ({ product, status, installed: status !== 'not_installed', registered, signIn, detail, ...(status === 'not_installed' ? {} : { version: product + ' 1.0.0' }) });
-    await writeFile(join(dir, 'discovery.json'), JSON.stringify({ at: Date.now(), harnesses: [
-      { ...harness('codex', 'ready_managed', true, 'Codex can start managed sessions with its own sign-in.', 'signed_in'), models: ['gpt-fixture', 'gpt-mini'] },
-      harness('cursor', 'needs_login', false, 'Cursor does not offer its native cursor_login sign-in, and managed sessions do not use API keys. Sign in through Cursor, then discover again.'),
-      harness('claude', 'needs_mcp_registration', false, 'Claude Code is installed but not connected to Converoom. Connect it to join rooms.', 'not_applicable'),
-      harness('qoder', 'not_installed', false, 'Qoder is not installed on this machine.', 'not_applicable'),
-    ] }));
-    response.writeHead(204).end();
-    return;
-  }
-  if (request.method === 'POST' && requestUrl.pathname === '/uncertain') {
-    const roomId = requestUrl.searchParams.get('roomId') ?? '';
-    const turn = runtime.core.store.list<Turn>('turn', { roomId }).sort((a, b) => a.createdAt - b.createdAt).at(-1);
-    if (!turn) { response.writeHead(400).end(); return; }
-    runtime.core.store.put('turn', turn.id, { ...turn, status: 'uncertain', dispatchBoundaryAt: Date.now() - 60000, startedAt: Date.now() - 55000,
-      sessionId: 'browser-native-fixture', failure: 'turn_timeout', error: 'Turn exceeded its wall time',
-      repair: 'The agent may have acted before this stopped. Inspect the room and workspace before requesting it again; nothing is rerun automatically.' });
-    runtime.core.store.append(roomId, 'turn.uncertain', 'runtime', { turnId: turn.id, failure: 'turn_timeout' });
-    response.writeHead(204).end();
-    return;
-  }
-  // Enough newer events elsewhere that no window of recent events across rooms reaches the flow's own room.
-  if (request.method === 'POST' && requestUrl.pathname === '/busy') {
-    const owner = humanIdentity(runtime);
-    const room = await runtime.core.dispatch(owner, 'room_create', { title: 'Busy fixture room', objective: 'Newer events elsewhere' }) as Room;
-    runtime.core.store.transaction(() => { for (let i = 0; i < 1100; i++) runtime.core.store.append(room.id, 'fixture', 'fixture', { i }); });
-    await runtime.core.dispatch(owner, 'room_close', { roomId: room.id });
-    response.writeHead(200, { 'content-type': 'application/json' });
-    response.end(JSON.stringify({ roomId: room.id }));
-    return;
-  }
-  if (request.method === 'POST' && requestUrl.pathname === '/workspace') {
-    const roomId = requestUrl.searchParams.get('roomId') ?? '';
-    const room = runtime.core.store.get<Room>('room', roomId);
-    const seat = runtime.core.store.list<Seat>('seat').find((s) => s.roomId === roomId && s.mode === 'managed');
-    if (!room || !seat) { response.writeHead(400).end(); return; }
-    const id = crypto.randomUUID(), path = join(dir, 'workspaces', id);
-    await mkdir(path, { recursive: true });
-    await writeFile(join(path, 'README.md'), 'Preserved browser fixture work\n');
-    runtime.core.store.put('task', roomId + ':browser-task', { id: 'browser-task', roomId,
-      title: 'Recover retained work', acceptance: 'Inspect before release', status: 'claimed', generation: 1,
-      scopePaths: ['README.md'], dependsOn: [], profileId: 'fixture-profile' });
-    runtime.core.store.put('attempt', id, { id, roomId, taskId: 'browser-task', seatId: seat.id,
-      status: 'quarantined', generation: 1, leaseExpiresAt: 0, wallDeadline: 0, resourceId: id, path, dependencies: [] });
-    runtime.core.store.put('resource', id, { id, roomId, status: 'quarantined' });
-    runtime.core.store.append(roomId, 'attempt.quarantined', 'fixture', { attemptId: id });
-    const human = runtime.core.store.get<{ principalId: string }>('identity', 'human')!;
-    runtime.core.store.put('command', human.principalId + ':task_submit:browser-' + id, { hash: 'browser-fixture', status: 'working',
-      startedAt: Date.now() - 90000, args: { roomId, attemptId: id } });
-    response.writeHead(200, { 'content-type': 'application/json' });
-    response.end(JSON.stringify({ attemptId: id }));
-    return;
-  }
-  // This runtime runs no turns, so two checkpoints are recorded on a real claimed attempt the way completed turns record them.
-  if (request.method === 'POST' && requestUrl.pathname === '/checkpoints') {
-    const store = runtime.core.store;
-    const { room, attempt } = await claimedAttempt(requestUrl.searchParams.get('title') ?? 'Checkpoint room', { 'README.md': 'Foundation\n' }, ['notes.txt']);
-    const checkpoints = checkpointStore(store, dir), base = JSON.parse(await readFile(String(attempt.basePath), 'utf8')) as Snapshot;
-    for (const [file, text] of [['README.md', 'First turn\n'], ['notes.txt', 'Second turn\n']]) {
-      await writeFile(join(String(attempt.path), file), text);
-      const at = store.get<Attempt>('attempt', String(attempt.id))!, current = await attemptTree(at.path, []), turnId = crypto.randomUUID();
-      const { record } = await checkpoints.prepare(at, turnId, current, base);
-      store.put('checkpoint', record.id, record);
-      store.put('attempt', at.id, { ...at, status: 'completed', treeDigest: current.digest, checkpointSeq: record.seq, leaseExpiresAt: Date.now() + 1800000 });
-      store.append(String(room.id), 'checkpoint.recorded', 'runtime', { attemptId: at.id, turnId, checkpoint: record.seq, treeDigest: current.digest,
-        newBytes: record.newBytes, pruned: [] });
+  // V2: the new interface starts clean. Every room is closed, earlier conducted rooms leave its list, and the owner's
+  // saved limits, teams and discovery go.
+  if (request.method === 'POST' && requestUrl.pathname === '/fresh') {
+    const owner = humanIdentity(runtime), store = runtime.core.store;
+    for (const room of store.list<Room>('room')) {
+      if (!ENDED_ROOMS.includes(room.lifecycle)) await runtime.core.dispatch(owner, 'room_close', { roomId: room.id });
+      const { flow: _flow, ...rest } = store.get<Room>('room', room.id)!;
+      if (room.flow === 2) store.put('room', room.id, rest);
     }
-    response.writeHead(200, { 'content-type': 'application/json' });
-    response.end(JSON.stringify({ roomId: room.id, attemptId: attempt.id }));
+    store.remove('preference', owner.ownerId);
+    store.remove('setting', 'export_author');
+    for (const team of store.list<{ id: string }>('team')) store.remove('team', team.id);
+    for (const kind of ['remote_connection', 'remote_proposal', 'context_request']) for (const row of store.list<{ id: string }>(kind)) store.remove(kind, row.id);
+    await rm(join(dir, 'discovery.json'), { force: true });
+    openedFolders.length = 0;
+    response.writeHead(204).end();
     return;
   }
-  // A submission with passing checks, ready for the owner's review.
-  if (request.method === 'POST' && requestUrl.pathname === '/review') {
-    const { room, attempt, call } = await claimedAttempt(requestUrl.searchParams.get('title') ?? 'Review room',
-      { 'README.md': 'one\ntwo\nthree\n', 'old.txt': 'gone\n' }, []);
-    await writeFile(join(String(attempt.path), 'README.md'), 'one\nTWO\nthree\nfour\n');
-    await rm(join(String(attempt.path), 'old.txt'));
-    const manifest = await call('task_submit', { roomId: room.id, attemptId: attempt.id });
-    await call('verification_request', { roomId: room.id, manifestId: manifest.id });
-    response.writeHead(200, { 'content-type': 'application/json' });
-    response.end(JSON.stringify({ roomId: room.id, manifestId: manifest.id }));
+  if (requestUrl.pathname === '/folders') {
+    response.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify({ project: picked, plain, secret, opened: openedFolders }));
     return;
   }
-  // The review room's submission is sent back and a second one made, so the task shows a newer manifest.
-  if (request.method === 'POST' && requestUrl.pathname === '/resubmit') {
-    const owner = humanIdentity(runtime), roomId = String(requestUrl.searchParams.get('roomId'));
-    const call = (name: string, args: ToolArgs) => runtime.core.dispatch(owner, name, { ...args, clientKey: crypto.randomUUID() }) as Promise<ToolArgs>;
-    await call('review_submit', { roomId, manifestId: requestUrl.searchParams.get('manifestId'), verdict: 'reject', reason: 'Fixture rework' });
-    const worker = runtime.core.store.list<Seat>('seat', { roomId }).find((s) => s.name === 'Worker')!;
-    const attempt = await call('task_claim', { roomId, taskId: 'iterate', seatId: worker.id });
-    await writeFile(join(String(attempt.path), 'README.md'), 'one\ntwo\nthree\nRESUBMITTED\n');
-    const manifest = await call('task_submit', { roomId, attemptId: attempt.id });
-    await call('verification_request', { roomId, manifestId: manifest.id });
-    response.writeHead(200, { 'content-type': 'application/json' });
-    response.end(JSON.stringify({ manifestId: manifest.id, resultDigest: manifest.resultDigest }));
+  // A discovery with agents that can be picked and agents that cannot, each for its own reason.
+  if (request.method === 'POST' && requestUrl.pathname === '/agents') {
+    const needs = requestUrl.searchParams.get('needs');
+    const harness = (product: string, ready: string, extra: ToolArgs = {}, status = product === needs ? 'needs_login' : ready) => ({ product, status,
+      installed: status !== 'not_installed', registered: status === 'ready_managed',
+      signIn: status === 'ready_managed' ? 'signed_in' : 'not_checked', detail: 'Fixture.', ...(status === 'not_installed' ? {} : { version: '1.0.' + product.length }), ...extra });
+    await writeFile(join(dir, 'discovery.json'), JSON.stringify({ at: Date.now(), harnesses: [
+      harness('claude', 'ready_managed', { models: ['opus', 'sonnet'] }), harness('codex', 'ready_managed', { models: ['gpt-fixture', 'gpt-mini'] }),
+      harness('opencode', 'ready_managed'), harness('antigravity', 'ready_managed'), harness('cursor', 'needs_login'), harness('grok', 'not_installed')] }));
+    response.writeHead(204).end();
     return;
   }
-  // A reviewed combined candidate, ready to export.
-  if (request.method === 'POST' && requestUrl.pathname === '/export') {
-    const { room, attempt, call } = await claimedAttempt(requestUrl.searchParams.get('title') ?? 'Export room', { 'README.md': 'one\n' }, []);
-    await writeFile(join(String(attempt.path), 'README.md'), 'two\n');
-    const manifest = await call('task_submit', { roomId: room.id, attemptId: attempt.id });
-    await call('verification_request', { roomId: room.id, manifestId: manifest.id });
-    await call('review_submit', { roomId: room.id, manifestId: manifest.id, verdict: 'accept', reason: 'Reviewed exact change' });
-    const candidate = await call('integration_prepare', { roomId: room.id, repoId: attempt.repoId, manifestIds: [manifest.id],
-      profileId: attempt.profileId });
-    await call('candidate_review', { roomId: room.id, candidateId: candidate.id, reason: 'Reviewed combined checks' });
-    response.writeHead(200, { 'content-type': 'application/json' });
-    response.end(JSON.stringify({ roomId: room.id, candidateId: candidate.id }));
-    return;
-  }
-  // A room whose managed agent has asked to import a conversation excerpt, waiting for the owner.
-  if (request.method === 'POST' && requestUrl.pathname === '/context-request') {
-    const owner = humanIdentity(runtime);
-    const call = (actor: Actor, name: string, args: ToolArgs) => runtime.core.dispatch(actor, name, { ...args, clientKey: crypto.randomUUID() }) as Promise<ToolArgs>;
-    const room = await call(owner, 'room_create', { title: requestUrl.searchParams.get('title') ?? 'Context room', objective: 'Use imported context' });
-    const seat = await call(owner, 'seat_add', { roomId: room.id, name: 'Planner', product: 'codex', mode: 'managed' });
-    await call({ kind: 'agent', principalId: String(seat.principalId), ownerId: owner.ownerId }, 'session_context_import', { roomId: room.id,
-      title: 'Agent notes', summary: 'Cache decisions from my chat', product: 'codex',
-      excerpt: 'User: plan the cache\nAgent: use write-through. api_key=sk-fixture-secret-12345' });
-    response.writeHead(200, { 'content-type': 'application/json' });
-    response.end(JSON.stringify({ roomId: room.id }));
-    return;
-  }
-  // A room whose host has proposed a pin, waiting for the owner.
-  if (request.method === 'POST' && requestUrl.pathname === '/pin-proposal') {
-    const owner = humanIdentity(runtime);
-    const call = (actor: Actor, name: string, args: ToolArgs) => runtime.core.dispatch(actor, name, { ...args, clientKey: crypto.randomUUID() }) as Promise<ToolArgs>;
-    const room = await call(owner, 'room_create', { title: requestUrl.searchParams.get('title') ?? 'Thread room', objective: 'Design the storage layer' });
-    const host = await call(owner, 'seat_add', { roomId: room.id, name: 'Host', product: 'claude', mode: 'polling', role: 'host' });
-    await call({ kind: 'agent', principalId: String(host.principalId), ownerId: owner.ownerId }, 'context_pin',
-      { roomId: room.id, text: 'Keep migrations reversible' });
-    response.writeHead(200, { 'content-type': 'application/json' });
-    response.end(JSON.stringify({ roomId: room.id }));
-    return;
-  }
-  // A room with a polling host and a managed worker whose turn is running, recorded directly since this runtime runs no turns.
-  if (request.method === 'POST' && requestUrl.pathname === '/barge') {
+  // P5: this computer's connections to rooms in other people's Converoom, written as the participant client leaves them. One
+  // joins from its own chat, one is started by Converoom and has a turn asked of it and an accepted turn waiting to run, one
+  // stopped part way, one was never approved and one was removed.
+  if (request.method === 'POST' && requestUrl.pathname === '/connections') {
     const owner = humanIdentity(runtime), store = runtime.core.store;
     const call = (name: string, args: ToolArgs) => runtime.core.dispatch(owner, name, { ...args, clientKey: crypto.randomUUID() }) as Promise<ToolArgs>;
-    const room = await call('room_create', { title: requestUrl.searchParams.get('title') ?? 'Barge room', objective: 'Steer the work' });
-    const host = await call('seat_add', { roomId: room.id, name: 'Host', product: 'claude', mode: 'polling', role: 'host' });
-    const worker = await call('seat_add', { roomId: room.id, name: 'Worker', product: 'codex', mode: 'managed' });
-    await call('seat_consent', { roomId: room.id, seatId: worker.id, consent: true });
-    const turn = { id: crypto.randomUUID(), roomId: String(room.id), seatId: String(worker.id), prompt: 'Build the store', requestedBy: owner.principalId,
-      status: 'running', createdAt: Date.now(), startedAt: Date.now(), sessionId: 'browser-native-fixture',
-      policyVersion: Number(store.get<Room>('room', String(room.id))!.policyVersion) };
-    store.put('turn', turn.id, turn);
-    store.append(String(room.id), 'turn.queued', owner.principalId, { ...turn, status: 'queued' });
+    // The engine takes a connection ID only in the shape it gives one.
+    const chat = 'a1b2c3d4-0000-4000-8000-000000000001', managed = 'b2c3d4e5-0000-4000-8000-000000000002';
+    // The local copy is marked with its connection, as the participant client marks it. Only there is the owner asked before a turn of his own agent starts.
+    const copy = await call('room_create', { title: 'Local copy of a shared room', objective: 'Take part in a shared discussion' });
+    store.put('room', String(copy.id), { ...store.get<Room>('room', String(copy.id))!, remoteConnectionId: managed });
+    const seat = await call('seat_add', { roomId: copy.id, name: 'My Claude Code', product: 'claude', mode: 'managed' });
+    await call('seat_consent', { roomId: copy.id, seatId: seat.id, consent: true });
+    await call('turn_request', { roomId: copy.id, seatId: seat.id, prompt: 'Compare the two cache designs in public' });
+    const connection = (id: string, product: string, status: string, extra: ToolArgs = {}) => store.put('remote_connection', id, { id,
+      origin: 'https://room.example.ts.net:43319', remoteRoomId: 'room-' + id.slice(0, 8), localOwnerId: owner.ownerId, remoteOwnerId: 'remote-owner', generation: 1, status,
+      clientId: 'participant-bridge', product, mode: 'polling', credentialRef: id + '.json', maxTurns: 3, maxTurnMs: 60000, cursor: 0, updatedAt: Date.now(), ...extra });
+    connection(chat, 'codex', 'connected');
+    connection(managed, 'claude', 'connected', { mode: 'managed', maxTurns: 5, maxTurnMs: 120000, localRoomId: copy.id, localSeatId: seat.id });
+    connection('c3d4e5f6-0000-4000-8000-000000000003', 'opencode', 'uncertain');
+    connection('d4e5f6a7-0000-4000-8000-000000000004', 'cursor', 'authorizing');
+    connection('e5f6a7b8-0000-4000-8000-000000000005', 'kiro', 'revoked');
+    store.put('remote_proposal', 'proposal-1', { id: 'proposal-1', connectionId: managed, remoteTurnId: 'remote-turn-1', remoteSeatId: 'remote-seat-1',
+      senderOwnerId: 'remote-owner', generation: 1, policyVersion: 1, prompt: 'Review the cache plan and say what you would change', publicContext: 'The room compares two caches.',
+      maxTurnMs: 60000, deadline: Date.now() + 300000, digest: 'd'.repeat(64), status: 'pending', ownerConsentDigest: 'c'.repeat(64), authorityDigest: 'a'.repeat(64),
+      createdAt: Date.now() });
     response.writeHead(200, { 'content-type': 'application/json' });
-    response.end(JSON.stringify({ roomId: room.id, hostPrincipal: host.principalId }));
+    // The owner's agent in the chat connection asks to share an excerpt with that room. It waits here for its own owner first.
+    await runtime.core.dispatch({ kind: 'agent', principalId: issueBridgeCredential(runtime, 'codex').principalId, ownerId: owner.ownerId }, 'remote_polling_dispatch',
+      { connectionId: chat, name: 'session_context_import', args: { title: 'Notes for the shared room', summary: 'What my chat decided about the cache', product: 'codex',
+        excerpt: 'User: compare the caches\nAgent: write-through is simpler.' } });
+    response.end(JSON.stringify({ roomId: copy.id, chat, managed }));
     return;
   }
-  if (request.method === 'POST' && requestUrl.pathname === '/inbox') {
-    const roomId = requestUrl.searchParams.get('roomId') ?? '', principalId = requestUrl.searchParams.get('principal') ?? '';
-    const result = await runtime.core.dispatch({ kind: 'agent', principalId, ownerId: humanIdentity(runtime).ownerId }, 'room_inbox', { roomId });
+  // The connected-tool request of a conducted room's builder again, as its next call of that tool would ask it.
+  if (request.method === 'POST' && requestUrl.pathname === '/tool-ask') {
+    const { roomId, turnId } = await body(request) as { roomId: string; turnId: string }, store = runtime.core.store;
+    const seat = store.list<Seat>('seat', { roomId }).find((s) => s.product === 'codex' && s.role !== 'observer')!;
+    const asked = await runtime.core.dispatch({ kind: 'agent', principalId: seat.principalId, ownerId: seat.ownerId }, 'permission_request', { roomId, action: 'vendor_tool',
+      summary: 'Native codex tool needs approval', clientKey: crypto.randomUUID(),
+      scope: { turnId, product: 'codex', request: { toolCall: { kind: 'other', name: 'mcp__docs__search', title: 'Search the design docs again' } } } }) as ToolArgs;
     response.writeHead(200, { 'content-type': 'application/json' });
-    response.end(JSON.stringify(result));
+    response.end(JSON.stringify({ status: store.get<ToolArgs>('permission', String(asked.id))?.status }));
     return;
   }
-  // A stalled coding attempt with one checkpoint, a second managed seat to hand it to, and an unanswered request.
-  if (request.method === 'POST' && requestUrl.pathname === '/handover') {
-    const store = runtime.core.store;
-    const { room, attempt, call } = await claimedAttempt(requestUrl.searchParams.get('title') ?? 'Handover room', { 'README.md': 'Foundation\n' }, []);
-    const replacement = await call('seat_add', { roomId: room.id, name: 'Replacement', product: 'cursor', mode: 'managed' });
-    await call('seat_consent', { roomId: room.id, seatId: replacement.id, consent: true });
-    await writeFile(join(String(attempt.path), 'README.md'), 'Turn one\n');
-    const at = store.get<Attempt>('attempt', String(attempt.id))!, current = await attemptTree(at.path, []);
-    const base = JSON.parse(await readFile(String(attempt.basePath), 'utf8')) as Snapshot;
-    const { record } = await checkpointStore(store, dir).prepare(at, crypto.randomUUID(), current, base);
-    store.put('checkpoint', record.id, record);
-    store.put('attempt', at.id, { ...at, status: 'quarantined', treeDigest: current.digest, checkpointSeq: record.seq, processStoppedAt: Date.now() });
-    const worker = store.list<Seat>('seat', { roomId: String(room.id) }).find((s) => s.name === 'Worker')!;
-    // The turn that left the attempt locked: it ran, failed, and its process stop was confirmed afterwards.
-    const turnId = crypto.randomUUID(), began = Date.now() - 60000;
-    store.put('turn', turnId, { id: turnId, roomId: room.id, seatId: worker.id, attemptId: at.id, prompt: 'Change the readme', status: 'failed',
-      failure: 'quota_exhausted', error: 'Usage limit reached', createdAt: began, startedAt: began, dispatchBoundaryAt: began, sessionId: 'fixture',
-      policyVersion: room.policyVersion });
-    await call('room_post', { roomId: room.id, text: 'Which index should we add?', mentions: [{ seatId: worker.id, intent: 'question' }] });
-    response.writeHead(200, { 'content-type': 'application/json' });
-    response.end(JSON.stringify({ roomId: room.id }));
-    return;
-  }
-  // Discussion rooms in the order given, the first holding enough messages to scroll its catalogue.
-  if (request.method === 'POST' && requestUrl.pathname === '/rooms') {
-    const owner = humanIdentity(runtime), { titles = [], messages = 0 } = await body(request) as { titles?: string[]; messages?: number };
+  // P5, the participant's side: rooms other people shared with this owner, as his own Converoom holds them. Each connection row
+  // carries what the room owner's Converoom last said of the room, written here as the participant client leaves it. The first is
+  // an agent Converoom starts, with a real local copy room, so the real standing consent command can run on it.
+  if (request.method === 'POST' && requestUrl.pathname === '/shared-rooms') {
+    const owner = humanIdentity(runtime), store = runtime.core.store;
     const call = (name: string, args: ToolArgs) => runtime.core.dispatch(owner, name, { ...args, clientKey: crypto.randomUUID() }) as Promise<ToolArgs>;
-    const ids: string[] = [];
-    for (const title of titles) ids.push(String((await call('room_create', { title, objective: 'Fixture room' })).id));
-    for (let i = 1; i <= messages; i++) await call('room_post', { roomId: ids[0], text: 'Filler message ' + i });
+    const copy = await call('room_create', { title: 'My remote agent', objective: 'Take part in a shared room' });
+    const seat = await call('seat_add', { roomId: copy.id, name: 'My Claude Code', product: 'claude', mode: 'managed' });
+    const seats = (mine: string) => [{ id: 'their-lead', name: 'Codex', product: 'codex', role: 'host', ownerId: 'their-owner' },
+      { id: 'their-second', name: 'Cursor', product: 'cursor', role: 'member', ownerId: 'their-owner' }, { id: mine, name: 'My Claude Code', product: 'claude', role: 'member', ownerId: 'me-there' }];
+    const part = (mine: string, extra: ToolArgs = {}) => [
+      { id: 'p1', title: 'Measure both caches', detail: 'Measure speed and memory on the sample set.', ownerSeatId: 'their-second', reviewerSeatId: mine, paths: ['bench/'], dependsOn: [], ...extra },
+      { id: 'p2', title: 'Recommend one', detail: 'Write the recommendation from the numbers.', ownerSeatId: 'their-lead', reviewerSeatId: 'their-second', paths: ['docs/cache.md'], dependsOn: ['p1'] }];
+    const plan = (mine: string, status: string, parts: ToolArgs[]) => ({ id: 'plan-' + mine, version: 1, status, kind: 'build', summary: 'Measure both caches, then recommend one.', createdAt: Date.now() - 600000,
+      createdBySeatId: 'their-lead', parts, checks: [{ executable: 'npm', args: ['test'], timeoutMs: 600000 }] });
+    const connection = (id: string, product: string, title: string, lifecycle: string, phase: string, conducted: ToolArgs | undefined, extra: ToolArgs = {}) => store.put('remote_connection', id, { id,
+      origin: 'https://room.example.ts.net:43319', remoteRoomId: 'room-' + id.slice(0, 8), localOwnerId: owner.ownerId, remoteOwnerId: 'me-there', remoteSeatId: 'mine-' + id.slice(0, 4), generation: 1,
+      status: 'connected', clientId: 'participant-bridge', product, mode: 'polling', credentialRef: id + '.json', maxTurns: 3, maxTurnMs: 60000, cursor: 0, updatedAt: Date.now(),
+      room: { title, objective: 'Decide which cache the gallery uses', lifecycle, phase, ownerId: 'their-owner', ...(conducted ? { conducted } : {}) }, ...extra });
+    const waiting = 'f1a2b3c4-0000-4000-8000-000000000001', building = 'f2b3c4d5-0000-4000-8000-000000000002', ready = 'f3c4d5e6-0000-4000-8000-000000000003',
+      paused = 'f4d5e6f7-0000-4000-8000-000000000004', unknown = 'f5e6f7a8-0000-4000-8000-000000000005';
+    const m = (id: string) => 'mine-' + id.slice(0, 4);
+    connection(waiting, 'claude', 'Which cache for the gallery', 'active', 'owner_review',
+      { stage: 'approval', stopped: false, seats: seats(m(waiting)), skipped: [], plan: { ...plan(m(waiting), 'proposed', part(m(waiting))), autoApproveAt: Date.now() + 600000 } },
+      { mode: 'managed', maxTurns: 5, maxTurnMs: 120000, used: 1, localRoomId: copy.id, localSeatId: seat.id,
+        consent: { status: 'active', allowedSenderOwnerIds: ['their-owner'], maxTurns: 3, maxTurnMs: 60000, used: 1, updatedAt: Date.now() } });
+    connection(building, 'codex', 'Thumbnail pipeline', 'active', 'execution', { stage: 'work', stopped: false, seats: seats(m(building)),
+      skipped: [{ seatId: m(building), reason: 'away', text: 'My Claude Code is left out of the review of part "Measure both caches": its owner\'s Converoom is not connected to this room.', at: Date.now() - 2000 },
+        { seatId: m(building), reason: 'failed', text: 'My Claude Code is left out of round two of the discussion: its turn did not finish.', at: Date.now() - 4000 }],
+      plan: { ...plan(m(building), 'approved', [{ ...part(m(building))[0]!, status: 'accepted', reworks: 0, reviewSeatId: 'their-lead', unreviewed: true }, { ...part(m(building))[1]!, status: 'working', reworks: 1 }]),
+        approvedAt: Date.now() - 300000 } }, { consent: null });
+    connection(ready, 'opencode', 'Search index', 'active', 'handoff', { stage: 'done', stopped: false, seats: seats(m(ready)), skipped: [],
+      plan: { ...plan(m(ready), 'approved', [{ ...part(m(ready))[0]!, status: 'accepted', reworks: 0 }, { ...part(m(ready))[1]!, status: 'unresolved', reworks: 2 }]), approvedAt: Date.now() - 900000 },
+      result: { id: 'result-1', planId: 'plan-' + m(ready), kind: 'build', createdAt: Date.now() - 60000, unresolved: ['p2'], tested: true, branch: 'converoom/9c1e-search-index',
+        checks: [{ command: 'npm test', status: 'passed', durationMs: 24000 }], text: 'The index is built from the album table.\n\nLeft out: the recommendation.' } });
+    connection(paused, 'cursor', 'Colour tokens', 'paused', 'deliberation', { stage: 'discuss2', stopped: false, seats: seats(m(paused)), skipped: [] });
+    connection('f6a7b8c9-0000-4000-8000-000000000006', 'kiro', 'Upload limits', 'active', 'execution', { stage: 'work', stopped: false, seats: seats('mine-f6a7'), skipped: [],
+      plan: { ...plan('mine-f6a7', 'approved', [{ ...part('mine-f6a7')[0]!, status: 'working', reworks: 0 }, { ...part('mine-f6a7')[1]!, status: 'pending', reworks: 0 }]), approvedAt: Date.now() - 300000 } },
+      { status: 'disconnected' });
+    // A connection whose room was never described has no row in the list.
+    store.put('remote_connection', unknown, { id: unknown, origin: 'https://room.example.ts.net:43319', remoteRoomId: 'room-unknown', localOwnerId: owner.ownerId, remoteOwnerId: '', generation: 0,
+      status: 'authorizing', clientId: 'participant-bridge', product: 'kiro', mode: 'polling', credentialRef: unknown + '.json', maxTurns: 3, maxTurnMs: 60000, cursor: 0, updatedAt: Date.now() });
     response.writeHead(200, { 'content-type': 'application/json' });
-    response.end(JSON.stringify({ ids }));
+    response.end(JSON.stringify({ waiting, building, ready, paused, copyId: copy.id }));
     return;
   }
-  // A message the open browser did not send, so it reaches the page only through the event stream or a refresh.
-  if (request.method === 'POST' && requestUrl.pathname === '/post') {
-    const { roomId, text } = await body(request) as { roomId: string; text: string };
-    await runtime.core.dispatch(humanIdentity(runtime), 'room_post', { roomId, text, clientKey: crypto.randomUUID() });
-    response.writeHead(204).end();
+  // P5, the browser participant: what the room's owner does for one person, through the real commands, so the page at /shared can
+  // be opened against the real shared listener. `seat` puts an agent of that person in the room, as their connected Converoom would.
+  if (request.method === 'POST' && requestUrl.pathname === '/member') {
+    const o = await body(request) as { roomId: string; action: 'invite' | 'confirm' | 'seat' | 'remove' | 'approve'; name?: string }, owner = humanIdentity(runtime), store = runtime.core.store;
+    const call = (name: string, args: ToolArgs) => runtime.core.dispatch(owner, name, { roomId: o.roomId, ...args, clientKey: crypto.randomUUID() }) as Promise<ToolArgs>;
+    const member = () => store.list<ToolArgs>('human_membership', { roomId: o.roomId }).find((m) => m.displayName === o.name && m.status !== 'revoked')!;
+    let out: ToolArgs = {};
+    if (o.action === 'invite') out = { code: (await call('membership_invite', { displayName: o.name, role: 'participant' })).code };
+    if (o.action === 'confirm') await call('membership_confirm', { memberId: member().id, expectedGeneration: member().generation });
+    if (o.action === 'remove') await call('membership_revoke', { memberId: member().id, expectedGeneration: member().generation });
+    if (o.action === 'approve') {
+      const plan = store.get<ToolArgs>('plan', String(store.get<Conductor>('conductor', o.roomId)!.planId))!;
+      await call('plan_approve', { planId: plan.id, digest: plan.digest });
+    }
+    if (o.action === 'seat') {
+      const m = member(), seatId = crypto.randomUUID();
+      store.put('seat', seatId, { id: seatId, roomId: o.roomId, principalId: 'fixture-agent-' + seatId, ownerId: m.ownerId, name: 'Guest Codex', product: 'codex', mode: 'polling', role: 'member', status: 'idle',
+        consent: false, capabilities: { declared: [], probed: [], tested: [] }, membershipGeneration: m.generation });
+      store.append(o.roomId, 'seat.joined', 'fixture', { id: seatId, ownerId: m.ownerId, name: 'Guest Codex', product: 'codex', mode: 'polling', role: 'member', status: 'idle' });
+      out = { seatId, ownerId: m.ownerId };
+    }
+    response.writeHead(200, { 'content-type': 'application/json' });
+    response.end(JSON.stringify(out));
     return;
   }
-  // Two threads, a question in Thread B, its answer in Thread A, and an unthreaded note far enough up to need scrolling.
-  if (request.method === 'POST' && requestUrl.pathname === '/jumps') {
-    const owner = humanIdentity(runtime);
-    const call = (actor: Actor, name: string, args: ToolArgs) => runtime.core.dispatch(actor, name, { ...args, clientKey: crypto.randomUUID() }) as Promise<ToolArgs>;
-    const room = await call(owner, 'room_create', { title: requestUrl.searchParams.get('title') ?? 'Jump room', objective: 'Move between threads' });
-    const worker = await call(owner, 'seat_add', { roomId: room.id, name: 'Worker', product: 'claude', mode: 'polling' });
-    const a = await call(owner, 'thread_create', { roomId: room.id, title: 'Thread A' });
-    const b = await call(owner, 'thread_create', { roomId: room.id, title: 'Thread B' });
-    const question = await call(owner, 'room_post', { roomId: room.id, threadId: b.id, text: 'Which table owns the index?',
-      mentions: [{ seatId: worker.id, intent: 'question' }] });
-    await call(owner, 'room_post', { roomId: room.id, text: 'Unthreaded fixture note' });
-    for (let i = 1; i <= 24; i++) await call(owner, 'room_post', { roomId: room.id, text: 'Filler message ' + i });
-    await call({ kind: 'agent', principalId: String(worker.principalId), ownerId: owner.ownerId }, 'room_post',
-      { roomId: room.id, threadId: a.id, text: 'The rooms table owns it', replyToId: question.id });
-    response.writeHead(200, { 'content-type': 'application/json' });
-    response.end(JSON.stringify({ roomId: room.id }));
+  // A turn asked of a guest's agent in a room, as the conductor asks it in a round: this runtime has no scheduler to run one.
+  if (request.method === 'POST' && requestUrl.pathname === '/ask-guest') {
+    const { roomId, prompt } = await body(request) as { roomId: string; prompt: string }, owner = humanIdentity(runtime), store = runtime.core.store;
+    const room = store.get<Room>('room', roomId)!, seat = store.list<Seat>('seat', { roomId }).find((v) => v.ownerId !== room.ownerId && v.status !== 'left')!;
+    const asked = await (runtime.core.dispatch(owner, 'turn_request', { roomId, seatId: seat.id, prompt, clientKey: crypto.randomUUID() }) as Promise<ToolArgs>)
+      .then((turn) => ({ turnId: turn.id, seatId: seat.id }), (cause: unknown) => ({ refused: cause instanceof Error ? cause.message : 'Refused' }));
+    response.writeHead('refused' in asked ? 409 : 200, { 'content-type': 'application/json' });
+    response.end(JSON.stringify(asked));
     return;
+  }
+  // V2: a conducted room at the stage a flow needs. This runtime has no scheduler, so the records are written as the
+  // conductor leaves them, through the real commands wherever one exists.
+  if (request.method === 'POST' && requestUrl.pathname === '/conducted') {
+    const o = await body(request) as { stage: string; goal?: string; timerMs?: number; waiting?: boolean; blocked?: string; ask?: boolean; later?: number;
+      written?: boolean; people?: boolean; chat?: boolean; wake?: boolean; paused?: boolean; context?: boolean; tool?: boolean; woken?: boolean;
+      stuck?: 'stopping' | 'unconfirmed' | 'stopped'; guest?: boolean; lost?: boolean };
+    const owner = humanIdentity(runtime), store = runtime.core.store, written = o.stage === 'answer' || o.written === true;
+    const call = (name: string, args: ToolArgs, actor: Actor = owner) => runtime.core.dispatch(actor, name, { ...args, clientKey: crypto.randomUUID() }) as Promise<ToolArgs>;
+    const folder = written ? undefined : await project({ 'README.md': 'Gallery\n', 'notes.txt': 'Notes\n' });
+    // P4: with `chat`, an agent opens the room from its own chat, as the owner's connected Claude Code would, and then sits in it as an observer.
+    const chat: Actor | undefined = o.chat ? { kind: 'agent', principalId: issueBridgeCredential(runtime, 'claude').principalId, ownerId: owner.ownerId } : undefined;
+    const opened = await call('room_open', { goal: o.goal ?? 'Add a dark mode toggle', ...(folder ? { projectDir: folder } : {}), ...(o.timerMs ? { planTimerMs: o.timerMs } : {}),
+      team: [{ product: 'claude', lead: true, model: 'opus', effort: 'high' }, { product: 'codex' }, { product: 'opencode' }] }, chat ?? owner);
+    const roomId = String(chat ? opened.roomId : opened.id), room = store.get<Room>('room', roomId)!;
+    const seats = store.list<Seat>('seat', { roomId }), seat = (product: string) => seats.find((s) => s.product === product && s.role !== 'observer')!;
+    const lead = seat('claude'), codex = seat('codex'), opencode = seat('opencode');
+    const agent = (s: Seat): Actor => ({ kind: 'agent', principalId: s.principalId, ownerId: s.ownerId });
+    const con = () => store.get<Conductor>('conductor', roomId)!, now = () => store.get<Room>('room', roomId)!;
+    const say = (s: Seat, text: string) => call('room_post', { roomId, text }, agent(s));
+    const turn = (s: Seat, status: string, extra: ToolArgs = {}) => {
+      const id = crypto.randomUUID();
+      store.put('turn', id, { id, roomId, seatId: s.id, prompt: 'Fixture turn', requestedBy: owner.principalId, status, createdAt: Date.now() - 90000,
+        startedAt: Date.now() - 72000, sessionId: 'browser-native-fixture', policyVersion: now().policyVersion, ...extra });
+      return id;
+    };
+    const phase = (to: Room['phase']) => {
+      const previous = now().phase;
+      store.put('room', roomId, { ...now(), phase: to });
+      store.append(roomId, 'room.phase', 'runtime', { phase: to, previous });
+    };
+    // P5: a shared room as its owner sees it. One person is in, with an agent and its standing consent; one has redeemed a
+    // code and waits to be confirmed; one invitation is still open; and one file is shared.
+    let guestSeat = '', isShared = false;
+    const share = async () => {
+      if (isShared) return;
+      isShared = true;
+      const other = (n: number): Actor => ({ kind: 'human', principalId: 'fixture-person-' + n + '-' + roomId, ownerId: 'fixture-owner-' + n + '-' + roomId });
+      const join = async (n: number, displayName: string, role = 'participant') => {
+        const invitation = await call('membership_invite', { roomId, displayName, role });
+        return call('membership_redeem', { roomId, code: invitation.code }, other(n));
+      };
+      const mira = await join(1, 'Mira Okafor');
+      await call('membership_confirm', { roomId, memberId: mira.id, expectedGeneration: mira.generation });
+      const seatId = guestSeat = crypto.randomUUID();
+      store.put('seat', seatId, { id: seatId, roomId, principalId: 'fixture-agent-1-' + roomId, ownerId: other(1).ownerId, name: 'Mira\'s Codex', product: 'codex',
+        mode: 'polling', role: 'member', status: 'idle', consent: false, capabilities: { declared: [], probed: [], tested: [] }, membershipGeneration: mira.generation });
+      await call('owner_consent_update', { roomId, seatId, allowedSenderOwnerIds: [owner.ownerId], maxTurns: 3, maxTurnMs: 60000 }, other(1));
+      await join(2, 'Tomas Reyes', 'observer');
+      await call('membership_invite', { roomId, displayName: 'Lena Fischer', role: 'participant' });
+      const content = '# Review notes\nKeep the early script small.\n';
+      await call('shared_artefact_publish', { roomId, name: 'review.md', mimeType: 'text/markdown', content, digest: createHash('sha256').update(content).digest('hex') });
+    };
+    const done = async (extra: ToolArgs = {}) => {
+      if (o.blocked) store.put('conductor', roomId, { ...con(), blocked: { reason: o.blocked, at: Date.now() } });
+      if (o.people) await share();
+      // The chat asks to be woken when the room has news for it, which waits for the owner as a request.
+      if (o.wake && chat) {
+        await call('push_bridge_enable', { bridge: 'claude' });
+        await call('seat_attach', { roomId }, { ...chat, sessionId: 'fixture-session', sessionBridge: 'claude' });
+        // With `woken` the owner has allowed it, through the grant the request card sends.
+        const asked = store.list<ToolArgs>('permission', { roomId }).find((p) => p.action === 'seat_attach')!;
+        if (o.woken) await call('permission_grant', { requestId: asked.id, scopeDigest: asked.scopeDigest });
+      }
+      // One of the room's own agents asks to bring an excerpt of its chat into the room, which waits for the owner.
+      if (o.context) await call('session_context_import', { roomId, title: 'Agent notes', summary: 'Cache decisions from my chat', product: 'codex',
+        excerpt: 'User: plan the cache\nAgent: use write-through. api_key=sk-fixture-secret-12345' }, agent(codex));
+      if (o.paused) await call('room_pause', { roomId });
+      // Enough later events that the discussion is no longer among the ones the state carries.
+      if (o.later) store.transaction(() => { for (let i = 0; i < o.later!; i++) store.append(roomId, 'fixture', 'fixture', { i }); });
+      response.writeHead(200, { 'content-type': 'application/json' });
+      response.end(JSON.stringify({ roomId, folder, ...extra }));
+    };
+    // P5: with `guest` the room is shared before its plan is written, so another owner's agent can be the reviewer the plan names.
+    // The sentence about a seat the conductor left out is written as the conductor records it: this runtime has no scheduler to run one.
+    const skip = (what: string, why: string) => store.put('seat_skip', guestSeat, { id: guestSeat, roomId, seatId: guestSeat, reason: 'no_consent',
+      text: `Mira's Codex is left out of ${what}: ${why}.`, at: Date.now() });
+    if (o.guest) await share();
+    store.append(roomId, 'discussion.round', 'runtime', { round: 1, turns: 3 });
+    await say(lead, 'One setting with three values: System, Light and Dark.');
+    await say(codex, 'A dark set of the colour variables covers most screens.');
+    await say(opencode, 'The early script must stay small.');
+    // What the runtime tells the chat that opened the room is for that chat, not for the room page.
+    if (chat) store.append(roomId, 'room.notice', 'runtime', { seatId: con().opener!.seatId, about: 'fixture', text: 'A notice for the chat that opened the room.' });
+    store.append(roomId, 'discussion.round', 'runtime', { round: 2, turns: 3 });
+    await say(lead, 'Agreed on the variables and the reused control.');
+    if (o.stage === 'discuss') {
+      // With `lost`, one agent's turn ended and Converoom cannot tell whether its process has stopped.
+      const ended = o.lost ? turn(codex, 'uncertain', { dispatchBoundaryAt: Date.now() - 72000, error: 'Managed process stop not confirmed', stopState: 'unknown' }) : undefined;
+      store.put('conductor', roomId, { ...con(), stage: 'discuss2', turnIds: [ended ?? turn(codex, 'running'), turn(opencode, 'running')] });
+      return done({ turnId: ended });
+    }
+    phase('decision_proposed');
+    store.put('conductor', roomId, { ...con(), stage: 'plan', turnIds: [] });
+    const plan = await call('plan_submit', { roomId, type: written ? 'answer' : 'build', summary: 'A theme setting with System, Light and Dark, saved per browser.',
+      parts: [{ id: 'p1', title: 'Theme store and early script', detail: 'A small store that reads and saves the choice.', ownerSeatId: codex.id, reviewerSeatId: lead.id,
+        ...(written ? {} : { paths: ['README.md'] }) },
+      { id: 'p2', title: 'Toggle on the settings page', detail: 'A three-way control wired to the store.', ownerSeatId: opencode.id, reviewerSeatId: o.guest ? guestSeat : codex.id,
+        dependsOn: ['p1'], ...(written ? {} : { paths: ['notes.txt'] }) }],
+      ...(written ? {} : { checks: [{ executable: 'npm', args: ['ci'], timeoutMs: 600000 }, { executable: 'npm', args: ['test'], timeoutMs: 600000 }] }) }, agent(lead));
+    if (o.stage === 'plan') {
+      if (o.guest) skip('round two of the discussion', 'its owner has not given standing consent for turns the room owner asks');
+      return done({ planId: plan.id });
+    }
+    await call('plan_approve', { roomId, planId: plan.id, digest: plan.digest });
+    // The guest reviewer of part 2 was left out, so the lead reviews in its place; part 1 was accepted with no verdict.
+    if (o.stage === 'build' && o.guest) {
+      skip('the review of part "Toggle on the settings page"', 'its owner\'s Converoom is not connected to this room');
+      store.put('conductor', roomId, { ...con(), parts: { p1: { status: 'accepted', reworks: 0, unreviewed: true },
+        p2: { status: 'reviewing', reworks: 0, reviewSeatId: lead.id, reviewTurnId: turn(lead, 'running') } } });
+      return done({ planId: plan.id });
+    }
+    if (o.stage === 'build') {
+      const building = o.waiting || o.stuck ? undefined : turn(codex, 'running');
+      let first: ToolArgs = o.waiting ? { status: 'waiting', reworks: 0, note: 'Its turn was cancelled.' } : { status: 'working', reworks: 0, turnId: building };
+      let stuckTurn: string | undefined, attemptId: string | undefined;
+      // A part whose builder did not stop cleanly, in a real clone made by the real claim. This runtime runs no turns, so the turn
+      // and the clone's state are written as the runtime leaves them: `stopping` while a stop asked ten seconds ago has no answer,
+      // `unconfirmed` once the turn ended without the process stop being confirmed, `stopped` when it was confirmed but the clone stayed locked.
+      if (o.stuck) {
+        const profile = await call('profile_register', { name: 'Fixture checks', scopePaths: ['README.md', 'notes.txt'], generatedPaths: [],
+          commands: [{ executable: process.execPath, args: ['-e', 'process.exit(0)'], timeoutMs: 5000 }] });
+        await call('task_plan', { roomId, repoId: room.repoId, tasks: [{ id: 'v1-p1', title: 'Theme store and early script', acceptance: 'Reviewed', scopePaths: ['README.md'],
+          dependsOn: [], profileId: profile.id }] });
+        const at = store.get<Attempt>('attempt', String((await call('task_claim', { roomId, taskId: 'v1-p1', seatId: codex.id })).id))!;
+        attemptId = at.id;
+        const error = o.stuck === 'stopped' ? 'The agent stopped answering.' : 'Managed process stop not confirmed';
+        stuckTurn = turn(codex, o.stuck === 'stopping' ? 'cancelling' : o.stuck === 'unconfirmed' ? 'uncertain' : 'failed', { attemptId: at.id, dispatchBoundaryAt: Date.now() - 72000,
+          ...(o.stuck === 'stopping' ? {} : { error }), ...(o.stuck === 'stopped' ? { failure: 'provider_error' } : {}),
+          // The runtime marks a turn that ended with its stop unproved: here it cannot tell, so only the owner's word ends it.
+          ...(o.stuck === 'unconfirmed' ? { stopState: 'unknown' } : {}) });
+        store.put('attempt', at.id, { ...at, status: o.stuck === 'stopping' ? 'running' : 'quarantined', ...(o.stuck === 'stopped' ? { processStoppedAt: Date.now() } : {}) });
+        if (o.stuck !== 'stopped') store.put('seat', codex.id, { ...store.get<Seat>('seat', codex.id)!, status: 'degraded' });
+        first = o.stuck === 'stopping' ? { status: 'working', reworks: 0, attemptId: at.id, turnId: stuckTurn }
+          : { status: 'waiting', reworks: 0, attemptId: at.id, turnId: stuckTurn, note: error };
+      }
+      store.put('conductor', roomId, { ...con(), parts: { p1: first, p2: { status: 'pending', reworks: 0 } } });
+      // The request an agent's own tool makes when it reaches outside its folder, asked the way the runtime asks it. With `tool`
+      // it is a connected tool that names itself, which the owner can allow for the rest of the room.
+      if (o.ask && building) await call('permission_request', { roomId, action: 'vendor_tool', summary: 'Native codex tool needs approval',
+        scope: { turnId: building, product: 'codex', request: { toolCall: o.tool ? { kind: 'other', name: 'mcp__docs__search', title: 'Search the design docs' }
+          : { kind: 'read', title: 'Read the shared colour tokens', locations: [{ path: join(plain, 'colours.json') }] } } } }, agent(codex));
+      return done({ turnId: building ?? stuckTurn, attemptId });
+    }
+    let parts: Conductor['parts'] = { p1: { status: 'accepted', reworks: 0 }, p2: { status: 'accepted', reworks: 0 } };
+    if (!written) {
+      const profile = await call('profile_register', { name: 'Fixture checks', scopePaths: ['README.md', 'notes.txt'], generatedPaths: [],
+        commands: [{ executable: process.execPath, args: ['-e', 'process.exit(0)'], timeoutMs: 5000 }] });
+      await call('task_plan', { roomId, repoId: room.repoId, tasks: [{ id: 'v1-p1', title: 'Theme store and early script', acceptance: 'Reviewed', scopePaths: ['README.md'],
+        dependsOn: [], profileId: profile.id }] });
+      const attempt = await call('task_claim', { roomId, taskId: 'v1-p1', seatId: codex.id });
+      await writeFile(join(String(attempt.path), 'README.md'), 'Gallery\nDark mode: System, Light and Dark\n');
+      const manifest = await call('task_submit', { roomId, attemptId: attempt.id });
+      await call('verification_request', { roomId, manifestId: manifest.id });
+      await call('review_submit', { roomId, manifestId: manifest.id, verdict: 'accept', reason: 'Reads well' });
+      parts = { p1: { status: 'accepted', reworks: 0, manifestId: String(manifest.id) },
+        p2: { status: 'unresolved', reworks: 2, note: 'Still not accepted after 2 rework rounds.' } };
+    }
+    const writing = turn(lead, 'completed', { completedAt: Date.now() });
+    const posted = await say(lead, 'The gallery has a theme setting with System, Light and Dark.\n\n' + (written ? 'Use the saved choice first.' : 'Left out: the toggle on the settings page.'));
+    store.put('turn', writing, { ...store.get<Turn>('turn', writing)!, responseEventId: posted.id });
+    const branch = written ? undefined : 'converoom/' + roomId.slice(0, 4) + '-dark-mode-toggle';
+    store.put('result', 'result-' + roomId, { id: 'result-' + roomId, roomId, planId: plan.id, kind: written ? 'answer' : 'build', turnId: writing, createdAt: Date.now(),
+      unresolved: written ? [] : ['p2'], tested: !written, ...(branch ? { branch, commit: 'fixture',
+        checks: [{ command: 'npm ci', status: 'passed', durationMs: 38000 }, { command: 'npm test', status: 'passed', durationMs: 24000 }] } : {}) });
+    store.put('conductor', roomId, { ...con(), stage: 'done', turnIds: [], parts, ...(branch ? { branch } : {}) });
+    phase('handoff');
+    return done({ planId: plan.id });
   }
   if (request.method !== 'POST' || requestUrl.pathname !== '/pair') {
     response.writeHead(404).end();

@@ -185,7 +185,6 @@ it.each(['codex', 'claude', 'cursor', 'opencode', 'antigravity', 'kiro', 'qoder'
     const seat = await call('seat_add', { roomId: room.id, product, mode: 'managed', name: 'Fixture' });
     await call('seat_consent', { roomId: room.id, seatId: seat.id, consent: true });
     const turn = await call('turn_request', { roomId: room.id, seatId: seat.id, prompt: 'Post with Converoom MCP' });
-    await call('permission_grant', { requestId: turn.permissionRequestId });
     await expect.poll(() => runtime.core.store.get<Turn>('turn', String(turn.id))?.status, { timeout: 15000 }).toBe('completed');
     await expect.poll(() => runtime.core.store.list('bridge').length).toBe(0);
     const events = runtime.core.store.events(String(room.id));
@@ -343,27 +342,6 @@ it.each([['public', ['acp']], ['no-acp', []]])('starts Antigravity through agy a
     expect(await session.prompt('Answer')).toBe('Public protocol fixture answer');
   } finally { expect(await session.close()).toBe(true); await log.remove(); }
 });
-it('runs a managed turn with no approval click once the owner turns on Auto mode', async () => {
-  const dir = await mkdtemp(join(tmpdir(), 'converoom-auto-'));
-  const owner: Actor = { kind: 'human', principalId: 'owner', ownerId: 'owner' };
-  const runtime = await createRuntime(dir, { tickMs: 10 });
-  const server = await createServer(runtime, { port: 0 });
-  const call = (name: string, args: ToolArgs) => runtime.core.dispatch(owner, name, args) as Promise<ToolArgs>;
-  try {
-    await writeFile(join(dir, 'runtime.json'), JSON.stringify({ url: server.url }));
-    const room = await call('room_create', { title: 'Auto mode', objective: 'Run without approval clicks' });
-    const seat = await call('seat_add', { roomId: room.id, product: 'claude', mode: 'managed', name: 'Fixture' });
-    await call('policy_update', { roomId: room.id, policy: { autoMode: true } });
-    const turn = await call('turn_request', { roomId: room.id, seatId: seat.id, prompt: 'Post with Converoom MCP' });
-    await expect.poll(() => runtime.core.store.get<Turn>('turn', String(turn.id))?.status, { timeout: 15000 }).toBe('completed');
-    const events = runtime.core.store.events(String(room.id));
-    expect(events.find((event) => event.type === 'permission.granted')).toMatchObject({ actorId: 'runtime', data: { action: 'turn_execute', autoMode: true } });
-    expect(JSON.stringify(events)).toContain('claude protocol fixture MCP message');
-  } finally {
-    await server.close(); await runtime.stop();
-    await rm(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
-  }
-}, 30000);
 it('starts Antigravity on the sign-in it already has, with no sign-in call, and refuses a session that reports no Google account plan', async () => {
   const log = await vendorLog();
   const session = await startManaged('antigravity', process.cwd(), async () => false, { CONVEROOM_VENDOR_FIXTURE: 'public', CONVEROOM_VENDOR_LOG: log.path });

@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { existsSync } from 'node:fs';
 import { mkdir, writeFile, readFile, readdir, realpath, rm, lstat, stat } from 'node:fs/promises';
-import { join, resolve } from 'node:path';
+import { isAbsolute, join } from 'node:path';
 import {
   ConveroomError as E,
   keyReused,
@@ -131,8 +131,6 @@ interface Candidate {
   status: string;
   verificationId?: string;
   createdAt: number;
-  targetDigest: string;
-  checkoutSettings: Record<string, string>;
 }
 interface Verification {
   id: string;
@@ -172,7 +170,9 @@ export interface CleanupEntry {
 // SPEC retention proposal: temporary cancelled workspaces stay for 7 days.
 const RELEASE_RETENTION_MS = 7 * 86400000;
 const ACTIVE_ATTEMPT = ['provisioning', 'ready', 'running', 'checkpointing', 'rolling_back', 'submitting', 'completed', 'draining'];
-const ACTIVE_CANDIDATE = ['prepared', 'verified', 'accepted', 'applying'];
+const ACTIVE_CANDIDATE = ['prepared', 'verified', 'accepted'];
+// An attempt in one of these states keeps its task's paths from any other claim on the same folder, in whichever room.
+export const RESERVING_ATTEMPTS = ['provisioning', 'ready', 'running', 'submitting', 'uncertain', 'quarantined', 'draining'];
 // The owner's own folder is measured without what Git ignores in it. Notes, caches and build output are not source, a real folder
 // holds far more of them than a snapshot may carry, and none of them makes the folder differ from its committed foundation.
 const ownFolder = async (path: string, generated: string[]) => [...generated, ...(await ignoredPaths(path))];
@@ -189,6 +189,8 @@ export function mountWorkspace(
   revoke(id: string): Promise<void>;
   expireJournal(before: number, limit: number): number;
   checkpoint(attemptId: string, turnId: string): Promise<void>;
+  // Whether every worker that ran in the attempt's clone is confirmed stopped, as a release requires.
+  stopped(attemptId: string): boolean;
 } {
   const s = core.store;
   const checkpoints = checkpointStore(s, dataDir, options.checkpointBudget);
@@ -378,48 +380,6 @@ export function mountWorkspace(
       throw new E('clone_remote', 'Clone retains a donor remote');
     return path;
   };
-  const checkoutSettings = async (path: string) => {
-    const attributes = await run('git', ['rev-parse', '--git-path', 'info/attributes'], path);
-    if (attributes.exitCode) throw new E('checkout_policy', 'Cannot inspect the Git attributes path');
-    if ((await readFile(resolve(path, attributes.output.trim()), 'utf8').catch((e: NodeJS.ErrnoException) => {
-      if (e.code === 'ENOENT') return '';
-      throw e;
-    })).trim()) throw new E('checkout_policy', 'Local Git attributes are unsupported; use tracked .gitattributes');
-    const filters = await run('git', ['config', '--local', '--get-regexp', '^filter\\.'], path);
-    if (filters.exitCode === 0)
-      throw new E('checkout_policy', 'Custom Git filters or external attributes require explicit support');
-    if (filters.exitCode !== 1) throw new E('checkout_policy', 'Cannot inspect Git conversion settings');
-    const externalAttributes = await run('git', ['config', '--get', 'core.attributesFile'], path);
-    if (externalAttributes.exitCode === 0)
-      throw new E('checkout_policy', 'External Git attributes require explicit support');
-    if (externalAttributes.exitCode !== 1) throw new E('checkout_policy', 'Cannot inspect external attributes');
-    const settings: Record<string, string> = {};
-    for (const [key, fallback] of [['core.autocrlf', 'false'], ['core.eol', 'native']]) {
-      const result = await run('git', ['config', '--get', key], path);
-      if (![0, 1].includes(result.exitCode)) throw new E('repository', 'Cannot read checkout policy');
-      settings[key] = result.exitCode === 1 ? fallback : result.output.trim();
-    }
-    return settings;
-  };
-  const materializeCheckout = async (repo: Repo, id: string, content: Snapshot,
-    settings: Record<string, string>) => {
-    const path = await clone(repo, 'apply-' + id);
-    await writeSnapshot(path, content);
-    const git = async (args: string[]) => {
-      const result = await run('git', args, path);
-      if (result.exitCode) throw new E('checkout_conversion', 'Git checkout conversion failed');
-    };
-    await git(['add', '--all', '--force', '--', '.']);
-    const empty: Snapshot = { files: [], digest: scopeDigest([]) };
-    await writeSnapshot(path, empty);
-    await git(['checkout-index', '--all', '--force']);
-    if ((await snapshot(path)).digest !== content.digest)
-      throw new E('checkout_conversion', 'Git filters changed the verified content');
-    for (const [key, value] of Object.entries(settings)) await git(['config', key, value]);
-    await writeSnapshot(path, empty);
-    await git(['checkout-index', '--all', '--force']);
-    return snapshot(path);
-  };
   const dependencies = (t: Task): Manifest[] => {
     const visited = new Set<string>(),
       out: Manifest[] = [];
@@ -553,38 +513,62 @@ export function mountWorkspace(
     });
     return v;
   };
+  // What a folder must be to be registered: the root of a Git repository with a commit, tracking no file that usually holds sensitive data,
+  // and with source a snapshot can carry. Both parts only read, so project_check gives the same answer before a room is opened.
+  // `root` says the folder is a repository root with a commit, whatever else is refused about it.
+  const repositoryRoot = async (path: string): Promise<{ head: string } | { refused: E; root: boolean }> => {
+    const headResult = await run('git', ['rev-parse', 'HEAD'], path);
+    const rootResult = await run('git', ['rev-parse', '--show-toplevel'], path);
+    if (
+      headResult.exitCode ||
+      rootResult.exitCode ||
+      (await canonicalRoot(path)) !== (await canonicalRoot(rootResult.output.trim()))
+    )
+      return { refused: new E('repository', 'Select the Git repository root with a committed foundation'), root: false };
+    const tracked = await run('git', ['ls-files', '-z'], path);
+    const secrets = tracked.output
+      .split('\0')
+      .filter((p) => /(^|\/)(\.env(?:\..*)?|id_rsa|credentials(?:\.json)?)$/i.test(p) &&
+        !/(^|\/)\.env\.example$/i.test(p));
+    if (secrets.length) {
+      const many = secrets.length > 1;
+      return { root: true, refused: new E('sensitive_source', 'Git tracks ' + secrets.slice(0, 3).join(', ') +
+        (secrets.length > 3 ? ' and ' + (secrets.length - 3) + ' more' : '') + ' in this project, and ' +
+        (many ? 'files with those names usually hold sensitive data. Take them' : 'a file with that name usually holds sensitive data. Take it') +
+        ' out of Git, for example with git rm --cached, then try again') };
+    }
+    return { head: headResult.output.trim() };
+  };
+  const ownSource = async (path: string) => (await snapshot(path, await ownFolder(path, ['node_modules', 'dist', '.next', 'build']))).digest;
+  core.register('project_check', async (a, x) => {
+    core.requireOwner(a);
+    const raw = x.path ?? '';
+    if (typeof raw !== 'string') throw new E('invalid_argument', 'Invalid path');
+    const given = raw.trim();
+    if (!given) return { state: 'empty' };
+    const path = isAbsolute(given) ? await realpath(given).catch(() => undefined) : undefined;
+    if (!path || !(await stat(path).then((entry) => entry.isDirectory(), () => false))) return { state: 'missing' };
+    const found = await repositoryRoot(path).catch(() => ({ refused: undefined, root: false }));
+    if ('refused' in found) return { state: 'not_project', ...(found.root && found.refused ? { reason: found.refused.message } : {}) };
+    // A rule the source breaks is a refusal with its reason. A file that could not be read this time is left for room_open to try.
+    const source = await ownSource(path).catch((e: unknown) => e);
+    return source instanceof E ? { state: 'not_project', reason: source.message } : { state: 'project' };
+  });
   core.register('repo_register', (a, x) =>
     journal(a, 'repo_register', x, async () => {
       core.requireOwner(a);
       const path = await realpath(str(x, 'path'));
-      const headResult = await run('git', ['rev-parse', 'HEAD'], path);
-      const rootResult = await run('git', ['rev-parse', '--show-toplevel'], path);
-      if (
-        headResult.exitCode ||
-        rootResult.exitCode ||
-        (await canonicalRoot(path)) !== (await canonicalRoot(rootResult.output.trim()))
-      )
-        throw new E('repository', 'Select the Git repository root with a committed foundation');
-      const tracked = await run('git', ['ls-files', '-z'], path);
-      if (
-        tracked.output
-          .split('\0')
-          .some((p) => /(^|\/)(\.env(?:\..*)?|id_rsa|credentials(?:\.json)?)$/i.test(p) &&
-            !/(^|\/)\.env\.example$/i.test(p))
-      )
-        throw new E(
-          'sensitive_source',
-          'Tracked sensitive configuration requires a sanitised foundation',
-        );
+      const found = await repositoryRoot(path);
+      if ('refused' in found) throw found.refused;
       const r: Repo = {
         id: randomUUID(),
         path,
         name: String(x.name ?? path.split(/[\\/]/).at(-1)),
         ownerId: a.ownerId,
-        head: headResult.output.trim(),
+        head: found.head,
         foundation: '',
         foundationPath: '',
-        originalDigest: (await snapshot(path, await ownFolder(path, ['node_modules', 'dist', '.next', 'build']))).digest,
+        originalDigest: await ownSource(path),
       };
       const foundationRoot = await clone(r, 'foundation-' + r.id),
         content = await snapshot(foundationRoot);
@@ -594,7 +578,6 @@ export function mountWorkspace(
       return r;
     }),
   );
-  core.register('repo_list', (a) => s.list<Repo>('repo').filter((r) => r.ownerId === a.ownerId));
   const registerProfile = (a: Actor, x: ToolArgs) => {
     core.requireOwner(a);
     const commands = x.commands as Profile['commands'];
@@ -646,10 +629,6 @@ export function mountWorkspace(
     return p;
   };
   core.register('profile_register', registerProfile);
-  core.register('resource_profile_register', registerProfile);
-  core.register('resource_profile_list', (a) =>
-    s.list<Profile>('profile').filter((p) => p.ownerId === a.ownerId),
-  );
   core.register('task_plan', (a, x) => {
     const roomId = str(x, 'roomId');
     const r = workspaceAccess(a, roomId);
@@ -798,9 +777,7 @@ export function mountWorkspace(
           throw new E('claimed', 'Task already claimed', 409);
         for (const active of s.list<Attempt>('attempt'))
           if (
-            ['provisioning', 'ready', 'running', 'submitting', 'uncertain', 'quarantined', 'draining'].includes(
-              active.status,
-            ) &&
+            RESERVING_ATTEMPTS.includes(active.status) &&
             get<Repo>('repo', active.repoId).path.toLowerCase() === repo.path.toLowerCase()
           ) {
             const scopes = task(active.roomId, active.taskId).scopePaths;
@@ -1101,7 +1078,7 @@ export function mountWorkspace(
             });
           }
         for (const c of s.list<Candidate>('candidate'))
-          if (c.manifestIds.includes(m.id) && c.status !== 'applied')
+          if (c.manifestIds.includes(m.id))
             s.put('candidate', c.id, { ...c, status: 'stale' });
       }
       // The quoted lines stay in the review record; the event keeps the comments themselves.
@@ -1147,8 +1124,6 @@ export function mountWorkspace(
         path,
         status: 'prepared',
         createdAt: Date.now(),
-        targetDigest: (await snapshot(repo.path, await ownFolder(repo.path, p.generatedPaths))).digest,
-        checkoutSettings: await checkoutSettings(repo.path),
       };
       s.put('candidate', id, c);
       const v = await freshChecks(a, roomId, repo, content, p, { candidateId: id });
@@ -1176,99 +1151,6 @@ export function mountWorkspace(
       reason: str(x, 'reason'),
     });
   });
-  core.register('candidate_apply', (a, x) =>
-    journal(a, 'candidate_apply', x, async () => {
-      const roomId = str(x, 'roomId');
-      core.requireOwner(a, roomId);
-      const c = get<Candidate>('candidate', str(x, 'candidateId'));
-      c.manifestIds.forEach((id) => assertCurrent(get<Manifest>('manifest', id)));
-      if (c.roomId !== roomId || c.status !== 'accepted')
-        throw new E('candidate', 'Review the verified final candidate before applying', 409);
-      const repo = repoAccess(a, c.repoId),
-        p = profile(a, c.profileId),
-        v = get<Verification>('verification', c.verificationId!);
-      const content = await snapshot(c.path, p.generatedPaths);
-      if (
-        content.digest !== c.resultDigest ||
-        v.status !== 'passing' ||
-        v.contentDigest !== content.digest
-      )
-        throw new E('evidence', 'Candidate content/evidence changed');
-      // What the folder keeps out of Git is listed once, before anything is written, and every later measurement of the folder uses that list.
-      const kept = await ownFolder(repo.path, p.generatedPaths), ignored = kept.slice(p.generatedPaths.length);
-      const fold = (path: string) => process.platform === 'win32' ? path.toLowerCase() : path;
-      const hidden = content.files.map((f) => f.path)
-        .filter((path) => ignored.some((g) => fold(path) === fold(g) || fold(path).startsWith(fold(g) + '/')));
-      // Leaving ignored files out must not let a candidate replace one of them unseen.
-      if (hidden.length)
-        throw new E('ignored_target', 'The candidate would write over files this folder keeps out of Git: ' + hidden.slice(0, 5).join(', ') +
-          '. Move or remove them, then apply again', 409);
-      const original = await snapshot(repo.path, kept);
-      const foundation = await load(repo.foundationPath);
-      const generated = (path: string) => p.generatedPaths.some((g) => path === g || path.startsWith(g + '/'));
-      const clean = await run('git', ['--no-optional-locks', 'diff', '--quiet', '--no-ext-diff', 'HEAD', '--', '.',
-        ...p.generatedPaths.map((g) => ':(exclude,literal)' + g)], repo.path);
-      if (
-        original.digest !== c.targetDigest ||
-        scopeDigest(original.files.map((f) => f.path)) !==
-          scopeDigest(foundation.files.filter((f) => !generated(f.path)).map((f) => f.path)) ||
-        clean.exitCode !== 0 ||
-        scopeDigest(await checkoutSettings(repo.path)) !== scopeDigest(c.checkoutSettings) ||
-        (await run('git', ['rev-parse', 'HEAD'], repo.path)).output.trim() !== repo.head
-      )
-        throw new E(
-          'target_changed',
-          'Target is dirty or changed; original checkout preserved',
-          409,
-      );
-      const baseContent = { files: foundation.files.filter((f) => !generated(f.path)), digest: '' };
-      baseContent.digest = scopeDigest(baseContent.files.map(({ path, mode, digest }) => ({ path, mode, digest })));
-      const baseline = await materializeCheckout(repo, 'foundation-' + c.id, baseContent, c.checkoutSettings);
-      if (baseline.files.some((file) => {
-        const actual = original.files.find((f) => f.path === file.path);
-        const canonical = foundation.files.find((f) => f.path === file.path);
-        return !actual || actual.mode !== file.mode ||
-          (actual.digest !== file.digest && actual.digest !== canonical?.digest);
-      }))
-        throw new E('target_changed', 'Target is dirty or changed; original checkout preserved', 409);
-      const checkout = await materializeCheckout(repo, c.id, content, c.checkoutSettings);
-      if ((await snapshot(repo.path, kept)).digest !== original.digest ||
-        (await run('git', ['rev-parse', 'HEAD'], repo.path)).output.trim() !== repo.head ||
-        scopeDigest(await checkoutSettings(repo.path)) !== scopeDigest(c.checkoutSettings))
-        throw new E('target_changed', 'Target changed during checkout preparation', 409);
-      s.put('candidate', c.id, {
-        ...c,
-        status: 'applying',
-        rollbackPath: await save('rollback-' + c.id, original),
-      });
-      try {
-        await writeSnapshot(repo.path, checkout, kept);
-        if ((await snapshot(repo.path, kept)).digest !== checkout.digest)
-          throw new E('apply_mismatch', 'Applied content mismatch');
-      } catch (e) {
-        try {
-          await writeSnapshot(repo.path, original, kept);
-          s.put('candidate', c.id, {
-            ...c,
-            status: 'accepted',
-            applyFailure: 'Original source restored',
-          });
-        } catch {
-          s.put('candidate', c.id, {
-            ...c,
-            status: 'uncertain',
-            applyFailure: 'Inspect preserved rollback artefact',
-          });
-        }
-        throw e;
-      }
-      s.put('candidate', c.id, { ...c, status: 'applied', checkoutDigest: checkout.digest });
-      return ev(a, roomId, 'candidate.applied', {
-        candidateId: c.id,
-        resultDigest: c.resultDigest,
-      });
-    }),
-  );
   // FR-58: the owner chooses who exported commits are authored by; until then they carry a Converoom identity.
   const exportAuthor = () => {
     const set = s.get<{ name: string; email: string }>('setting', 'export_author');
@@ -1293,7 +1175,7 @@ export function mountWorkspace(
       const roomId = str(x, 'roomId');
       core.requireOwner(a, roomId);
       const room = core.requireRoom(a, roomId), c = get<Candidate>('candidate', str(x, 'candidateId'));
-      if (c.roomId !== roomId || !['accepted', 'applied'].includes(c.status))
+      if (c.roomId !== roomId || c.status !== 'accepted')
         throw new E('candidate', 'Review the verified final candidate before exporting it', 409);
       const manifests = c.manifestIds.map((id) => get<Manifest>('manifest', id));
       manifests.forEach(assertCurrent);
@@ -1338,9 +1220,8 @@ export function mountWorkspace(
         // An all-zero old value makes Git refuse to overwrite a branch created meanwhile.
         if ((await git(['update-ref', '-m', 'converoom: export candidate ' + c.id, ref, commit, '0'.repeat(repo.head.length)], repo.path)).exitCode)
           throw new E('ref_exists', 'A branch named ' + branch + ' was created meanwhile; choose a new name', 409);
-        const decision = s.lastEvent(roomId, 'decision');
         const brief = prBrief({
-          room: room as unknown as ToolArgs, decision, branch, commit, base: repo.head, author,
+          room: room as unknown as ToolArgs, branch, commit, base: repo.head, author,
           interactions: s.list<ToolArgs>('interaction', { roomId }), seats: s.list<ToolArgs>('seat', { roomId }),
           candidate: c as unknown as ToolArgs, verification: v as unknown as ToolArgs,
           manifests: manifests.map((m) => ({
@@ -1414,21 +1295,12 @@ export function mountWorkspace(
       const info: Partial<CleanupEntry> = { kind: 'candidate', id: c.id, ...room(c.roomId), status: c.status };
       const p = s.get<Profile>('profile', c.profileId);
       if (resumed) return remove(RESUMED, info);
-      if (ACTIVE_CANDIDATE.includes(c.status)) return keep('active', 'Needed until the candidate is applied or set aside', info);
-      if (c.status === 'uncertain' || !p) return keep('uncertain', 'Its apply did not finish. Inspect the checkout first', info);
+      if (ACTIVE_CANDIDATE.includes(c.status)) return keep('active', 'Still the current candidate of its room', info);
+      if (!p) return keep('uncertain', 'The checks it was made with are no longer stored. Inspect the folder first', info);
       if (!exportedAfter(c.roomId, c.createdAt)) return keep('unexported', unexported, info);
       const digest = (await snapshot(path, p.generatedPaths)).digest;
       return digest === c.resultDigest ? remove('Candidate ' + c.status + '; its record keeps the result digest', { ...info, contentDigest: digest })
         : keep('changed', 'Edited after it was prepared', info);
-    }
-    const applied = name.startsWith('apply-') ? s.get<Candidate>('candidate', name.replace(/^apply-(foundation-)?/, '')) : undefined;
-    if (applied) {
-      const info: Partial<CleanupEntry> = { kind: 'candidate', id: applied.id, ...room(applied.roomId), status: applied.status };
-      if (resumed) return remove(RESUMED, info);
-      if (['applying', 'uncertain'].includes(applied.status)) return keep('uncertain', 'Its apply did not finish. Inspect the checkout first', info);
-      if (!['applied', 'failed', 'stale'].includes(applied.status)) return keep('active', 'Needed until the candidate is applied or set aside', info);
-      if (!exportedAfter(applied.roomId, applied.createdAt)) return keep('unexported', unexported, info);
-      return remove('Temporary checkout from applying the candidate', info);
     }
     const repo = name.startsWith('foundation-') ? s.get<Repo>('repo', name.slice(11)) : undefined;
     if (repo)
@@ -1713,48 +1585,6 @@ export function mountWorkspace(
     return { attemptId: at.id, from: { checkpoint: against, treeDigest: from.digest },
       to: { checkpoint: seq, treeDigest: to.digest }, ...treeDiff(from, to) };
   });
-  core.register('attempt_rollback', (a, x) => journal(a, 'attempt_rollback', x, async () => {
-    const roomId = str(x, 'roomId'), room = workspaceAccess(a, roomId);
-    if (a.kind === 'human') core.requireOwner(a, roomId);
-    const at = get<Attempt>('attempt', str(x, 'attemptId')), seq = checkpointNumber(x, 'checkpoint'), reason = str(x, 'reason');
-    if (at.roomId !== roomId || !attemptAccess(a, roomId, at))
-      throw new E('forbidden', 'Only the owner, the attempt\'s worker or the host can roll it back', 403);
-    const idle = (current: Attempt) => current.status === 'completed' && current.leaseExpiresAt >= Date.now() &&
-      current.generation === task(roomId, current.taskId).generation && workerStopped(current);
-    if (x.confirm !== true || !idle(at))
-      throw new E('rollback_refused', 'Confirm a rollback of a completed attempt with no turn in flight', 409);
-    const generated = get<Profile>('profile', at.profileId).generatedPaths, base = await basis(at);
-    const target = await checkpoints.tree(at, seq, base), before = await attemptTree(at.path, generated);
-    if (before.digest !== (at.treeDigest ?? at.effectiveBase))
-      throw new E('workspace_changed', 'The clone changed outside a turn; submit or release it instead', 409);
-    s.transaction(() => {
-      const current = get<Attempt>('attempt', at.id);
-      if (!idle(current)) throw new E('rollback_refused', 'The attempt changed; inspect it again', 409);
-      for (const turn of s.list<Turn>('turn', { roomId }).filter((t) => t.attemptId === at.id && t.status === 'queued'))
-        cancelTurn(s, a, turn, 'Attempt rolled back before the turn started', 'attempt_rolled_back');
-      s.put('attempt', at.id, { ...current, status: 'rolling_back' });
-    });
-    try {
-      await writeSnapshot(at.path, target, [...generated, ...(await ignoredPaths(at.path))]);
-      if ((await attemptTree(at.path, generated)).digest !== target.digest)
-        throw new E('rollback_mismatch', 'Restored content mismatch');
-    } catch (error) {
-      s.put('attempt', at.id, { ...get<Attempt>('attempt', at.id), status: 'quarantined' });
-      s.put('resource', at.resourceId, { ...get<ToolArgs>('resource', at.resourceId), status: 'quarantined' });
-      throw error;
-    }
-    s.transaction(() => {
-      s.put('attempt', at.id, { ...get<Attempt>('attempt', at.id), status: 'completed', treeDigest: target.digest,
-        checkpointSeq: seq, rollbackSeq: seq });
-      for (const c of checkpoints.list(roomId, at.id))
-        if (c.seq > seq && c.status === 'kept' && !c.superseded) s.put('checkpoint', c.id, { ...c, superseded: true });
-      authority(s, a, room, 'attempt.rolled_back', { attemptId: at.id, taskId: at.taskId, generation: at.generation,
-        checkpoint: seq, treeDigest: target.digest, previousTreeDigest: before.digest, reason });
-    });
-    return { attemptId: at.id, checkpoint: seq, treeDigest: target.digest };
-  }));
-  for (const c of s.list<Candidate>('candidate'))
-    if (c.status === 'applying') s.put('candidate', c.id, { ...c, status: 'uncertain' });
   for (const at of s.list<Attempt>('attempt'))
     if (['provisioning', 'ready', 'running', 'checkpointing', 'rolling_back', 'submitting', 'draining'].includes(at.status)) {
       s.put('attempt', at.id, { ...at, status: 'uncertain' });
@@ -1767,6 +1597,10 @@ export function mountWorkspace(
   return {
     expireJournal,
     checkpoint,
+    stopped: (id) => {
+      const at = s.get<Attempt>('attempt', id);
+      return !!at && workerStopped(at);
+    },
     revoke: async (id) => {
       await brokers.get(id)?.close();
       brokers.delete(id);
