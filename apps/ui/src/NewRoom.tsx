@@ -3,14 +3,15 @@ import { Folder, Plus, Settings as SettingsIcon, X } from 'lucide-react';
 import { isRecord, string, type Snapshot } from './api.js';
 import { Chev, ErrorNotice, State, useConfirm, type Run } from './components.js';
 import {
-  EFFORT_LABELS, FOLDER_LINES, TIMERS, agentChoices, modelChoices, openArgs, productLabel, readyProducts, savedTeam, seatSummary, teamArgs, teamNote,
-  type Draft, type TeamSeat,
+  EFFORT_LABELS, FOLDER_LINES, READ_LINES, RESULTS, TIMERS, agentChoices, badFolder as refused, modelChoices, openArgs, productLabel, readyProducts, savedTeam, seatSummary,
+  teamArgs, teamNote, type Draft, type TeamSeat,
 } from './conduct.js';
 import { Hint } from './Tip.js';
 
-const BAD_FOLDER = ['not_project', 'missing'];
+const FOLDER_ABOUT = { build: 'The Git project the team builds in. The work arrives as a new local branch, and your working folder is not changed.',
+  read: 'A folder the agents may read, such as the project under discussion. It need not be a Git project. Their turns start in read-only mode where the agent has one, but Converoom does not judge their shell commands.' };
 
-// V2: goal, folder, team and plan approval: four inputs to a running room. What is entered lives in the shell, so it
+// V2: goal, result, folder, team and plan approval: the inputs to a running room. What is entered lives in the shell, so it
 // survives every way out of the form until Start room or Cancel.
 export function NewRoom({ state, draft, change, first, back, cancel, last, run, read, opened, toSettings }: {
   state: Snapshot;
@@ -49,9 +50,11 @@ export function NewRoom({ state, draft, change, first, back, cancel, last, run, 
   const choices = agentChoices(discovery), ready = readyProducts(discovery), note = teamNote(discovery);
   const presets = [...(last ? [{ id: 'last', name: 'Last used team', ...last }] : []),
     ...state.teams.map((t) => ({ id: string(t, 'id'), name: string(t, 'name'), ...savedTeam(t) }))];
-  const badFolder = !!path && BAD_FOLDER.includes(outcome);
+  const build = draft.result === 'build', badFolder = refused(draft.result, outcome, path);
+  // An empty folder is only marked once Start room has asked for one.
+  const warnFolder = path ? badFolder : badFolder && missing === 'folder';
   // A Git project can still be refused, for example for a tracked .env file. The engine's own reason says what to change.
-  const reason = badFolder && check?.path === path ? check.reason ?? '' : '';
+  const reason = build && badFolder && check?.path === path ? check.reason ?? '' : '';
   const label = (i: number) => {
     const product = draft.team[i]!.product, same = draft.team.filter((s) => s.product === product).length > 1;
     return product ? productLabel(product) + (same ? ' ' + (draft.team.slice(0, i).filter((s) => s.product === product).length + 1) : '') : `Agent ${i + 1}`;
@@ -97,8 +100,8 @@ export function NewRoom({ state, draft, change, first, back, cancel, last, run, 
         found = isRecord(answer) ? string(answer, 'state') : '';
         setCheck({ path, state: found, reason: isRecord(answer) ? string(answer, 'reason') : '' });
       }
-      // A folder that is not a Git project stops the start, as an empty goal does. The line above the field is its error.
-      if (BAD_FOLDER.includes(found)) {
+      // A code change needs a Git project, and any room needs a folder that exists. The line above the field is the error.
+      if (refused(draft.result, found, path)) {
         setOutcome(found);
         setMissing('folder');
         return folder.current?.focus();
@@ -128,7 +131,7 @@ export function NewRoom({ state, draft, change, first, back, cancel, last, run, 
             </button>
           )}
         </div>
-        {first && <p className="first-line">Enter a goal and start the room, and the suggested team writes a plan for your approval before anything is built.</p>}
+        {first && <p className="first-line">Enter a goal, choose what the room gives you, and start it. For an answer or a code change the team writes a plan for your approval first.</p>}
         <form className="form" noValidate onSubmit={(event) => event.preventDefault()}>
           <div className="field">
             <label className="field-label" htmlFor="goal">Goal</label>
@@ -137,16 +140,34 @@ export function NewRoom({ state, draft, change, first, back, cancel, last, run, 
               onChange={(event) => { set({ goal: event.target.value }); if (event.target.value.trim() && missing === 'goal') setMissing(''); }} />
             {missing === 'goal' && <p className="field-error" id="goal-error" role="alert"><State kind="fail">Enter a goal</State></p>}
           </div>
+          <fieldset className="field result-set" aria-labelledby="l-result">
+            <span className="label-row">
+              <Hint className="field-label" id="l-result" about="What the room gives you at the end. Only a code change needs a Git project.">Result</Hint>
+            </span>
+            <div className="result-pick">
+              {RESULTS.map(([value, label, about]) => (
+                <label key={value} className={`result-opt${draft.result === value ? ' on' : ''}`}>
+                  <input type="radio" name="result" value={value} checked={draft.result === value} aria-describedby={`result-${value}`}
+                    onChange={() => { set({ result: value }); if (missing === 'folder') setMissing(''); }} />
+                  <span className="result-name">{label}</span>
+                  <span className="result-about" id={`result-${value}`}>{about}</span>
+                </label>
+              ))}
+            </div>
+          </fieldset>
           <div className="field">
             <span className="label-row">
-              <Hint className="field-label" id="l-folder" about="A Git project the team builds in. The work arrives as a new local branch. With no folder the room ends with a written answer.">
-                Project folder (optional)
+              <Hint className="field-label" id="l-folder" about={build ? FOLDER_ABOUT.build : FOLDER_ABOUT.read}>
+                {build ? 'Project folder' : 'Project folder (optional)'}
               </Hint>
-              <span className={`fold-meta${badFolder ? ' state-warn' : ''}`} id="folder-outcome" aria-live="polite">{reason ? 'This folder needs a change' : FOLDER_LINES[outcome] ?? ''}</span>
+              <span className={`fold-meta${warnFolder ? ' state-warn' : ''}`} id="folder-outcome" aria-live="polite">
+                {reason ? 'This folder needs a change' : (build ? FOLDER_LINES : READ_LINES)[outcome] ?? ''}
+              </span>
             </span>
             <div className="folder-row">
               <input className="code-input" id="folder" ref={folder} aria-labelledby="l-folder" placeholder="Folder path" autoComplete="off" spellCheck={false} value={draft.folder}
                 aria-invalid={(missing === 'folder' && badFolder) || undefined} aria-describedby={missing === 'folder' && badFolder ? 'folder-outcome' + (reason ? ' folder-reason' : '') : reason ? 'folder-reason' : undefined}
+                required={build}
                 onChange={(event) => folderPath(event.target.value)} />
               <button type="button" className="button" onClick={choose}><Folder size={14} aria-hidden="true" />Choose folder</button>
             </div>
@@ -227,14 +248,17 @@ export function NewRoom({ state, draft, change, first, back, cancel, last, run, 
               </p>
             )}
           </fieldset>
-          <div className="field">
-            <span className="label-row">
-              <Hint className="field-label" id="l-approval" up about="The plan always stops for you. With a timer it approves itself if you have not answered in time.">Plan approval</Hint>
-            </span>
-            <select aria-labelledby="l-approval" value={draft.timerMs} onChange={(event) => set({ timerMs: Number(event.target.value) })}>
-              {TIMERS.map(([ms, text]) => <option key={ms} value={ms}>{text}</option>)}
-            </select>
-          </div>
+          {/* A debate room has no plan, so nothing waits for an approval. */}
+          {draft.result !== 'debate' && (
+            <div className="field">
+              <span className="label-row">
+                <Hint className="field-label" id="l-approval" up about="The plan always stops for you. With a timer it approves itself if you have not answered in time.">Plan approval</Hint>
+              </span>
+              <select aria-labelledby="l-approval" value={draft.timerMs} onChange={(event) => set({ timerMs: Number(event.target.value) })}>
+                {TIMERS.map(([ms, text]) => <option key={ms} value={ms}>{text}</option>)}
+              </select>
+            </div>
+          )}
           {error && <ErrorNotice dismiss={() => setError('')}>{error}</ErrorNotice>}
           <div className="form-actions">
             {cancel && <button type="button" className="button" disabled={busy} onClick={cancel}>Cancel</button>}

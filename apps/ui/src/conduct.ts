@@ -14,18 +14,40 @@ export const STAGES: readonly (readonly [string, string])[] = [
   ['Check', 'The plan\'s checks run and another agent reviews each part.'],
   ['Result', 'The accepted work arrives as one new local branch.'],
 ];
-// A room without a project folder ends with a written answer, so its last three stages say so.
-const ANSWER_STAGES = ['Each agent writes its part of the answer.', 'Another agent reviews each part.', 'The lead writes the answer.'];
-// In someone else's room the third stage is its owner's to give.
-export const stageName = (index: number, guest = false) => (guest && index === 2 ? 'Owner\'s OK' : STAGES[index]![0]);
-export const stageAbout = (index: number, answer: boolean, guest = false) => (answer && index > 2 ? ANSWER_STAGES[index - 3]!
-  : guest && index === 2 ? 'Building starts when the room\'s owner approves the plan, or when its auto-approval timer runs out.' : STAGES[index]![1]);
+// What a room delivers: a code change, a written answer from a plan, or a debate's summary with no plan.
+export type RoomType = 'build' | 'answer' | 'debate';
+// A room ends with a written answer, so its stages say writing and reviewing where a build says building and checking.
+const ANSWER: readonly (readonly [string, string])[] = [STAGES[0]!, STAGES[1]!,
+  ['Your OK', 'The work starts when you approve the plan, or when an auto-approval timer you set runs out.'],
+  ['Write', 'Each agent writes its part of the answer.'], ['Review', 'Another agent reviews each part.'], ['Result', 'The lead writes the answer.']];
+const DEBATE: readonly (readonly [string, string])[] = [['Discuss', 'Every agent writes its own view first.'],
+  ['Positions', 'Each agent answers the others and gives its position.'], ['Summary', 'The lead sums up the positions and where the agents disagree.'],
+  ['Sign-off', 'Each other agent checks how the summary describes its view.'], ['Result', 'Advice for you to read. Nothing is planned or built.']];
+export const stagesOf = (type: RoomType = 'build') => (type === 'debate' ? DEBATE : type === 'answer' ? ANSWER : STAGES);
+// What the owner chose, or for a room made before the choice existed, what its plan or its project folder says.
+export function roomType(room: RecordData, plan?: RecordData): RoomType {
+  const chosen = string(room, 'resultType');
+  if (chosen === 'debate' || chosen === 'answer' || chosen === 'build') return chosen;
+  return plan ? (plan.kind === 'answer' ? 'answer' : 'build') : string(room, 'repoId') ? 'build' : 'answer';
+}
+// In someone else's room the third stage is its owner's to give. A debate room has no such stage.
+const asType = (type: RoomType | boolean): RoomType => (type === true ? 'answer' : type === false ? 'build' : type);
+export const stageName = (index: number, guest = false, type: RoomType = 'build') =>
+  (guest && index === 2 && type !== 'debate' ? 'Owner\'s OK' : stagesOf(type)[index]![0]);
+export const stageAbout = (index: number, kind: RoomType | boolean, guest = false) => {
+  const type = asType(kind);
+  return guest && index === 2 && type !== 'debate'
+    ? (type === 'answer' ? 'The work' : 'Building') + ' starts when the room\'s owner approves the plan, or when its auto-approval timer runs out.' : stagesOf(type)[index]![1];
+};
 
 // The engine's room phase stands in for the stage of a room whose conductor record the snapshot does not carry.
 const PHASE_STAGE: Record<string, string> = { deliberation: 'discuss1', decision_proposed: 'plan', owner_review: 'approval', execution: 'work',
   verification: 'check', handoff: 'done' };
 const WORDS: [Kind, string][] = [['live', 'Discussing'], ['live', 'Planning'], ['needs', 'Needs you'], ['live', 'Building'], ['live', 'Checking'],
   ['live', 'Finishing'], ['ok', 'Ready to review']];
+const WORDS_OF: Record<RoomType, [Kind, string][]> = { build: WORDS,
+  answer: [WORDS[0]!, WORDS[1]!, WORDS[2]!, ['live', 'Writing'], ['live', 'Reviewing'], WORDS[5]!, WORDS[6]!],
+  debate: [['live', 'Discussing'], ['live', 'Giving positions'], ['live', 'Summing up'], ['live', 'Signing off'], ['live', 'Revising'], ['ok', 'Ready to review']] };
 const BUILDING = ['pending', 'working', 'waiting'];
 const record = (value: unknown): RecordData => (isRecord(value) ? value : {});
 const plural = (n: number, word: string) => `${n} ${word}${n === 1 ? '' : 's'}`;
@@ -50,8 +72,11 @@ export interface RoomState {
   label: string;
   // Pending requests shown beside a working stage; a room that already needs the owner says so once.
   requests: number;
-  // 0 to 5 on the stage strip, 6 when all six are done.
+  // 0 to 5 on the stage strip, 6 when all six are done. A debate room has five stages, so 5 is done there.
   stage: number;
+  // How many stages the strip has, and what the room delivers.
+  count: number;
+  type: RoomType;
   stageKind: StageKind;
   ended: boolean;
   // Agents may be working, so the room can be paused and closing it stops them.
@@ -59,20 +84,23 @@ export interface RoomState {
   needs: boolean;
 }
 // 0 to 5 on the stage strip, 6 when all six are done. Building becomes checking once no part is still being built.
-const stageOf = (name: string, parts: string[]) => (name === 'done' ? 6 : name === 'summary' ? 5 : name === 'check' ? 4 : name === 'approval' ? 2 : name === 'plan' ? 1
-  : name === 'work' ? (!parts.length || parts.some((s) => BUILDING.includes(s)) ? 3 : 4) : 0);
+// A debate room: discussion, positions (and a follow-up round), summary, sign-off, revision, then 5 when it is done.
+const DEBATE_STAGE: Record<string, number> = { start: 0, discuss1: 0, discuss2: 1, more: 1, summary: 2, signoff: 3, revise: 4, done: 5, handoff: 5 };
+const stageOf = (name: string, parts: string[], type: RoomType = 'build') => (type === 'debate' ? DEBATE_STAGE[name] ?? 0
+  : name === 'done' ? 6 : name === 'summary' ? 5 : name === 'check' ? 4 : name === 'approval' ? 2 : name === 'plan' ? 1
+    : name === 'work' ? (!parts.length || parts.some((s) => BUILDING.includes(s)) ? 3 : 4) : 0);
 export function roomState(state: Snapshot, room: RecordData, now: number): RoomState {
-  const id = string(room, 'id'), con = conductorOf(state, id), plan = planOf(state, con);
-  const name = con ? string(con, 'stage', 'start') : PHASE_STAGE[string(room, 'phase')] ?? 'start';
+  const id = string(room, 'id'), con = conductorOf(state, id), plan = planOf(state, con), type = roomType(room, plan), count = stagesOf(type).length;
+  const name = con ? string(con, 'stage', 'start') : type === 'debate' && string(room, 'phase') === 'handoff' ? 'done' : PHASE_STAGE[string(room, 'phase')] ?? 'start';
   const parts = Object.values(record(con?.parts)).map((p) => string(record(p), 'status'));
-  const stage = stageOf(name, parts);
+  const stage = stageOf(name, parts, type);
   const ended = roomEnded(room), paused = ['paused', 'pausing'].includes(string(room, 'lifecycle'));
   const blocked = isRecord(con?.blocked);
-  const waits = blocked || (name === 'approval' && (!plan || plan.status === 'proposed')) || parts.includes('waiting');
-  const [kind, label] = ended ? ['closed', 'Closed'] as const : paused ? ['paused', 'Paused'] as const : waits ? WORDS[2]! : WORDS[stage]!;
+  const waits = blocked || (type !== 'debate' && name === 'approval' && (!plan || plan.status === 'proposed')) || parts.includes('waiting');
+  const [kind, label] = ended ? ['closed', 'Closed'] as const : paused ? ['paused', 'Paused'] as const : waits ? WORDS[2]! : WORDS_OF[type][stage]!;
   const requests = ended || paused ? 0 : pendingPermissions(state, now, id).length + pendingContexts(state, now, id).length;
-  return { kind, label, stage, ended, requests: kind === 'live' ? requests : 0, stageKind: paused ? 'paused' : waits ? 'needs' : 'live',
-    running: !ended && !paused && !blocked && [0, 1, 3, 4, 5].includes(stage), needs: kind === 'needs' || (kind === 'live' && requests > 0) };
+  return { kind, label, stage, count, type, ended, requests: kind === 'live' ? requests : 0, stageKind: paused ? 'paused' : waits ? 'needs' : 'live',
+    running: !ended && !paused && !blocked && stage < count && (type === 'debate' || stage !== 2), needs: kind === 'needs' || (kind === 'live' && requests > 0) };
 }
 export const requestsLabel = (n: number) => plural(n, 'request');
 // One phrase for the rooms list: a working room with requests reads "Building · 1 request" in the needs colour.
@@ -86,6 +114,7 @@ export function backLabel(count: number, inRoom: boolean) {
 }
 export function closeQuestion(s: RoomState, plan: RecordData | undefined, result: RecordData | undefined) {
   const lead = s.running ? 'Stop the agents and close this room?' : 'Close this room?';
+  if (s.type === 'debate') return s.stage < s.count ? lead + ' No summary is written.' : lead;
   const after = s.stage < 2 ? 'No plan is made.' : s.stage === 2 ? 'Nothing has been built.'
     : s.stage < 6 ? (plan?.kind === 'answer' ? 'No answer is written.' : 'No branch is made.') : result && string(result, 'branch') ? 'The branch stays in your project.' : '';
   return after ? lead + ' ' + after : lead;
@@ -128,10 +157,18 @@ export function discussion(state: Snapshot, roomId: string): { entries: TalkEntr
   const end = events.find((e) => e.type === 'room.phase' && data(e).phase === 'decision_proposed' && seq(e) > seq(first));
   // An observer, such as the chat that opened the room, is not part of the discussion.
   const seats = new Map(state.seats.filter((s) => s.roomId === roomId && s.role !== 'observer').map((s) => [string(s, 'id'), string(s, 'name')]));
-  const entries = events.filter((e) => e.type === 'message' && seats.has(string(data(e), 'senderId')) && seq(e) > seq(first) && (!end || seq(e) < seq(end)))
+  const said = (e: RecordData) => e.type === 'message' && seats.has(string(data(e), 'senderId'));
+  const entries = events.filter((e) => said(e) && seq(e) > seq(first) && (!end || seq(e) < seq(end)))
     .map((e) => ({ seq: seq(e), seatId: string(data(e), 'senderId'), name: seats.get(string(data(e), 'senderId'))!, round: second && seq(e) > seq(second) ? 2 : 1,
       at: num(e, 'at') ?? 0, text: string(data(e), 'text') }));
-  return { entries, rounds: second ? 2 : 1 };
+  // Each follow-up the owner asked of a debate is one more round, up to the summary it ends with.
+  const more = events.filter((e) => e.type === 'debate.followup');
+  more.forEach((ask, i) => {
+    const stop = events.find((e) => e.type === 'room.phase' && data(e).phase === 'decision_proposed' && seq(e) > seq(ask));
+    for (const e of events.filter((v) => said(v) && seq(v) > seq(ask) && (!stop || seq(v) < seq(stop))))
+      entries.push({ seq: seq(e), seatId: string(data(e), 'senderId'), name: seats.get(string(data(e), 'senderId'))!, round: 3 + i, at: num(e, 'at') ?? 0, text: string(data(e), 'text') });
+  });
+  return { entries, rounds: (second ? 2 : 1) + more.length };
 }
 export const talkMeta = (talk: { entries: TalkEntry[]; rounds: number }) => `${plural(talk.entries.length, 'message')} · ${plural(talk.rounds, 'round')}`;
 // Who is working now: one line each, with the time its turn started once it runs.
@@ -228,7 +265,8 @@ export function partViews(state: Snapshot, room: RecordData, plan: RecordData, c
     const stopState = lost ? string(lost, 'stopState', 'unknown') : '';
     const stop = slow ?? (stopState === 'alive' ? lost : undefined);
     const [kind, word] = asks ? PART.waiting! : slow ? ['needs', 'Stop not confirmed'] as [Kind, string] : PART[status] ?? PART.pending!;
-    const label = status === 'working' && !asks && !slow ? (plan.kind === 'answer' ? 'Writing' : reworks ? 'Reworking' : 'Building') : word;
+    const label = status === 'working' && !asks && !slow ? (plan.kind === 'answer' ? 'Writing' : reworks ? 'Reworking' : 'Building')
+      : status === 'accepted' && plan.kind === 'answer' && !asks && !slow ? 'Reviewed' : status === 'submitted' && plan.kind === 'answer' && !asks && !slow ? 'In review' : word;
     const manifests = state.manifests.filter((m) => m.roomId === roomId && m.taskId === `v${String(plan.version)}-${id}`).map((m) => m.id);
     const rejected = state.reviews.filter((v) => manifests.includes(v.manifestId) && v.verdict === 'reject')
       .sort((a, b) => (num(a, 'createdAt') ?? 0) - (num(b, 'createdAt') ?? 0));
@@ -246,9 +284,11 @@ export function partViews(state: Snapshot, room: RecordData, plan: RecordData, c
         line: `Review ${rejected.length} · rework ${reworks} of ${max}`, text: string(last, 'reason') } } : {}) };
   });
 }
-export function partsMeta(parts: PartView[], done: boolean) {
-  const accepted = parts.filter((p) => p.label === 'Accepted').length, left = parts.filter((p) => p.label === 'Left out').length;
-  return done ? [`${accepted} accepted`, ...(left ? [`${left} left out`] : [])].join(' · ') : `${accepted} of ${parts.length} accepted`;
+// An answer room's review is advice to the lead and cannot send a part back, so its parts count as reviewed.
+export const acceptedCount = (parts: PartView[]) => parts.filter((p) => p.label === 'Accepted' || p.label === 'Reviewed').length;
+export function partsMeta(parts: PartView[], done: boolean, answer = false) {
+  const accepted = acceptedCount(parts), left = parts.filter((p) => p.label === 'Left out').length, word = answer ? 'reviewed' : 'accepted';
+  return done ? [`${accepted} ${word}`, ...(left ? [`${left} left out`] : [])].join(' · ') : `${accepted} of ${parts.length} ${word}`;
 }
 export const planMeta = (plan: RecordData) => `Version ${String(plan.version ?? 1)} · ${plural(objects(plan, 'parts').length, 'part')}`;
 export const checkCommands = (plan: RecordData) => objects(plan, 'checks').map((c) => [string(c, 'executable'), ...list(c, 'args')].join(' '));
@@ -307,7 +347,7 @@ export const roomLimits = (room: RecordData) => ({ minutes: Math.round((num(reco
   maxDurationMs: num(record(room.policy), 'maxDurationMs') ?? null });
 export const limitsPolicy = (minutes: number, maxDurationMs: number | null): RecordData => ({ maxTurnMs: minutes * 60000, maxDurationMs });
 
-export interface ResultView { at: number; branch: string; kind: string; summary: string[]; leadId: string; tested: boolean;
+export interface ResultView { at: number; branch: string; kind: string; summary: string[]; text: string; leadId: string; tested: boolean;
   checks: { command: string; passed: boolean; time: string }[]; manifestIds: string[] }
 export function resultView(state: Snapshot, room: RecordData, result: RecordData, plan: RecordData | undefined, con: RecordData | undefined): ResultView {
   const turn = state.turns.find((t) => t.id === result.turnId), answer = state.events.find((e) => e.id === turn?.responseEventId);
@@ -316,11 +356,37 @@ export function resultView(state: Snapshot, room: RecordData, result: RecordData
     .map((p) => `v${String(plan.version)}-${string(p, 'id')}`) : [])];
   return { at: num(result, 'createdAt') ?? 0, branch: string(result, 'branch'), kind: string(result, 'kind'), tested: result.tested === true,
     leadId: string(turn ?? {}, 'seatId', string(room, 'hostSeatId')),
-    summary: string(data(answer ?? {}), 'text').split(/\n\s*\n/).map((p) => p.trim()).filter(Boolean),
+    summary: string(data(answer ?? {}), 'text').split(/\n\s*\n/).map((p) => p.trim()).filter(Boolean), text: string(data(answer ?? {}), 'text'),
     checks: objects(result, 'checks').map((c) => ({ command: string(c, 'command'), passed: c.status === 'passed',
       time: num(c, 'durationMs') === undefined ? '' : `${Math.max(1, Math.round(num(c, 'durationMs')! / 1000))} s` })),
     manifestIds: result.kind === 'build' ? tasks.map((id) => string(state.tasks.find((t) => t.roomId === room.id && t.id === id) ?? {}, 'manifestId')).filter(Boolean) : [] };
 }
+export interface PositionRow { seatId: string; name: string; lead: boolean; via: 'tool' | 'message' | ''; recommendation: string; reasons: string;
+  checked: string; assumed: string; mark: { kind: Kind; label: string; note: string } }
+export interface DebateView { at: number; text: string; leadId: string; revised: boolean; round: number; rows: PositionRow[] }
+const MARK_NONE = { kind: 'idle' as Kind, label: 'No answer', note: '' };
+export function debateView(result: RecordData, text: string, leadId: string, seatIds: string[], name: (id: string) => string): DebateView {
+  const positions = record(result.positions), marks = record(result.marks);
+  const ids = [...new Set([leadId, ...seatIds].filter((id) => id && (id in positions || id in marks)))];
+  const rows = ids.map((id): PositionRow => {
+    const p = record(positions[id]), m = isRecord(marks[id]) ? marks[id] : undefined;
+    const via = p.via === 'tool' || p.via === 'message' ? p.via : '';
+    return { seatId: id, name: name(id), lead: id === leadId, via, recommendation: string(p, 'recommendation'), reasons: string(p, 'reasons'),
+      checked: string(p, 'checked'), assumed: string(p, 'assumed'),
+      mark: id === leadId ? { kind: 'idle', label: 'Wrote the summary', note: '' } : !m ? MARK_NONE
+        : m.fair === true ? { kind: 'ok', label: 'Fair', note: '' } : { kind: 'warn', label: 'Correction', note: string(m, 'note') } };
+  });
+  const round = Math.max(0, ...Object.values(positions).map((p) => num(record(p), 'round') ?? 0));
+  return { at: num(result, 'createdAt') ?? 0, text, leadId, revised: result.revised === true, round, rows };
+}
+// The goal of a build room started from a debate: the debate's goal and its summary, cut at a sentence end to fit the goal limit.
+export function buildGoal(goal: string, summary: string, max = 8000) {
+  const whole = goal.trim() + '\n\nFrom the debate room\'s summary:\n' + summary.trim();
+  if (whole.length <= max) return whole;
+  const cut = whole.slice(0, max), end = Math.max(cut.lastIndexOf('. '), cut.lastIndexOf('.\n'), cut.lastIndexOf('\n\n'));
+  return (end > goal.length ? cut.slice(0, end + 1) : cut).trimEnd();
+}
+
 // The parts of a result were built one after another where they share files, so a file keeps its first "before" and its last "after".
 export function mergeDiffs(diffs: RecordData[]): { files: RecordData[]; omitted: number } {
   const files = new Map<string, RecordData>();
@@ -335,7 +401,11 @@ export function mergeDiffs(diffs: RecordData[]): { files: RecordData[]; omitted:
 
 // New room: a team row, and what discovery lets the owner pick.
 export interface TeamSeat { product: string; model: string; effort: string }
-export interface Draft { goal: string; folder: string; team: TeamSeat[]; lead: number; models: boolean; timerMs: number; preset: string; changed: boolean }
+export interface Draft { goal: string; folder: string; team: TeamSeat[]; lead: number; models: boolean; timerMs: number; preset: string; changed: boolean; result: RoomType }
+export const RESULTS: [RoomType, string, string][] = [
+  ['debate', 'Debate summary', 'The agents discuss, give their positions and check the lead\'s summary. No plan, nothing built.'],
+  ['answer', 'Written answer', 'The agents discuss, the lead plans the answer for your approval, and each part is written and reviewed.'],
+  ['build', 'Code change', 'Needs a Git project. The work is planned for your approval and arrives as a new local branch.']];
 export const EFFORT_LABELS: Record<string, string> = { low: 'Low', medium: 'Medium', high: 'High', max: 'Max' };
 export const TIMERS: [number, string][] = [[0, 'Wait for me'], [300000, 'Approve itself after 5 minutes'], [900000, 'Approve itself after 15 minutes'],
   [3600000, 'Approve itself after 1 hour']];
@@ -376,13 +446,19 @@ export function savedTeam(team: RecordData): { team: TeamSeat[]; lead: number } 
 }
 export const teamArgs = (draft: Pick<Draft, 'team' | 'lead'>) => draft.team.map((seat, i) => ({ product: seat.product,
   ...(seat.model ? { model: seat.model } : {}), ...(seat.effort ? { effort: seat.effort } : {}), ...(i === draft.lead ? { lead: true } : {}) }));
-export const openArgs = (draft: Draft): RecordData => ({ goal: draft.goal.trim(), ...(draft.folder.trim() ? { projectDir: draft.folder.trim() } : {}),
-  team: teamArgs(draft), ...(draft.timerMs ? { planTimerMs: draft.timerMs } : {}) });
+export const openArgs = (draft: Draft): RecordData => ({ goal: draft.goal.trim(), resultType: draft.result, ...(draft.folder.trim() ? { projectDir: draft.folder.trim() } : {}),
+  team: teamArgs(draft), ...(draft.timerMs && draft.result !== 'debate' ? { planTimerMs: draft.timerMs } : {}) });
 export function emptyDraft(discovery: RecordData | null): Draft {
-  return { goal: '', folder: '', team: suggestedTeam(discovery), lead: 0, models: false, timerMs: 0, preset: '', changed: false };
+  return { goal: '', folder: '', team: suggestedTeam(discovery), lead: 0, models: false, timerMs: 0, preset: '', changed: false, result: 'answer' };
 }
-export const FOLDER_LINES: Record<string, string> = { empty: 'Result: a written answer', project: 'Result: a local branch', not_project: 'Choose a Git project folder',
+// The line beside the folder field, for a code change and for a room whose agents only read the folder.
+export const FOLDER_LINES: Record<string, string> = { empty: 'Required for a code change', project: 'Result: a local branch', not_project: 'Choose a Git project folder',
   missing: 'Choose a Git project folder' };
+export const READ_LINES: Record<string, string> = { empty: '', project: 'Agents can read this folder', not_project: 'Agents can read this folder',
+  missing: 'That folder does not exist' };
+// The folder outcomes that stop the start: any but a Git project for a code change, and only a missing folder otherwise.
+export const badFolder = (result: RoomType, outcome: string, path: string) =>
+  result === 'build' ? !path || outcome === 'not_project' || outcome === 'missing' : !!path && outcome === 'missing';
 
 // Settings: an agent row, and the limits a new room starts with.
 const READY: Record<string, [Kind, string]> = { ready_managed: ['ok', 'Ready'], needs_login: ['warn', 'Sign in needed'], not_installed: ['idle', 'Not installed'],
@@ -577,13 +653,14 @@ export function contextView(state: Snapshot, request: RecordData, asker?: string
 // the engine's ConductedView. Nothing in it waits for the reader: what waits there waits for its owner, in the quiet colour.
 export function guestState(room: RecordData): RoomState {
   const view = isRecord(room.conducted) ? room.conducted : undefined, plan = record(view?.plan);
+  const type = roomType({ resultType: view?.resultType }, isRecord(view?.plan) ? view.plan : undefined), count = stagesOf(type).length;
   const name = view ? string(view, 'stage', 'start') : PHASE_STAGE[string(room, 'phase')] ?? 'start';
-  const parts = objects(plan, 'parts').map((part) => string(part, 'status')).filter(Boolean), stage = stageOf(name, parts);
+  const parts = objects(plan, 'parts').map((part) => string(part, 'status')).filter(Boolean), stage = stageOf(name, parts, type);
   const ended = roomEnded(room), paused = ['paused', 'pausing'].includes(string(room, 'lifecycle'));
-  const waits = stage === 2 || view?.stopped === true || parts.includes('waiting');
+  const waits = (type !== 'debate' && stage === 2) || view?.stopped === true || parts.includes('waiting');
   const [kind, label] = ended ? ['closed', 'Closed'] as const : paused ? ['paused', 'Paused'] as const : waits ? ['idle', 'Waiting for its owner'] as const
-    : stage === 6 ? ['ok', 'Result ready'] as const : WORDS[stage]!;
-  return { kind, label, stage, ended, requests: 0, stageKind: paused ? 'paused' : waits ? 'idle' : 'live', running: false, needs: false };
+    : stage === count ? ['ok', 'Result ready'] as const : WORDS_OF[type][stage]!;
+  return { kind, label, stage, count, type, ended, requests: 0, stageKind: paused ? 'paused' : waits ? 'idle' : 'live', running: false, needs: false };
 }
 // The rooms other people shared with this owner: one for each connection that knows its room.
 export interface SharedRoomRow { id: string; code: string; title: string; kind: Kind; label: string }
@@ -595,7 +672,8 @@ export const sharedRooms = (state: Snapshot): SharedRoomRow[] => state.remoteCon
 });
 export const sharedRoomOf = (state: Snapshot, id: string) => state.remoteConnections.find((c) => c.id === id && c.status !== 'revoked' && isRecord(c.room));
 
-export interface GuestResult { at: number; branch: string; kind: string; summary: string[]; leadId: string; tested: boolean; checks: { command: string; passed: boolean; time: string }[] }
+export interface GuestResult { at: number; branch: string; kind: string; summary: string[]; text: string; leadId: string; tested: boolean; checks: { command: string; passed: boolean; time: string }[];
+  debate?: DebateView }
 export interface GuestView {
   state: RoomState;
   // The room ends with a written answer, so its last three stages say so.
@@ -629,16 +707,19 @@ export function guestView(room: RecordData, mine: (seat: RecordData) => boolean,
     return { id, n: i + 1, title: string(part, 'title'), detail: string(part, 'detail'), paths: list(part, 'paths'),
       after: afterParts(list(part, 'dependsOn').map((d) => raw.findIndex((p) => p.id === d) + 1).filter((n) => n > 0).sort((a, b) => a - b)),
       builderId: string(part, 'builderSeatId', string(part, 'ownerSeatId')), reviewerId: string(part, 'reviewerSeatId'), kind,
-      label: status === 'working' ? (plan?.kind === 'answer' ? 'Writing' : reworks ? 'Reworking' : 'Building') : word, waiting: false, note: '', held: false,
+      label: status === 'working' ? (plan?.kind === 'answer' ? 'Writing' : reworks ? 'Reworking' : 'Building')
+        : status === 'accepted' && plan?.kind === 'answer' ? 'Reviewed' : status === 'submitted' && plan?.kind === 'answer' ? 'In review' : word, waiting: false, note: '', held: false,
       ...(typeof part.reviewSeatId === 'string' ? { stoodIn: part.reviewSeatId } : {}), ...(part.unreviewed === true ? { unreviewed: true } : {}), ...(left.parts[id] ? { skips: left.parts[id] } : {}) };
   });
   const now = guestState(room);
   return { state: away ? { ...now, kind: away[0], label: away[1], stageKind: 'idle' } : now, answer: plan ? plan.kind === 'answer' : false, team, names, mine: seats.filter(mine).map((s) => string(s, 'id')), ...(plan ? { plan } : {}), parts,
     ...(result ? { result: { at: num(result, 'createdAt') ?? 0, branch: string(result, 'branch'), kind: string(result, 'kind'), tested: result.tested === true,
       leadId: string(plan ?? {}, 'createdBySeatId', string(seats.find((s) => s.role === 'host') ?? {}, 'id')),
-      summary: string(result, 'text').split(/\n\s*\n/).map((p) => p.trim()).filter(Boolean),
+      summary: string(result, 'text').split(/\n\s*\n/).map((p) => p.trim()).filter(Boolean), text: string(result, 'text'),
       checks: objects(result, 'checks').map((c) => ({ command: string(c, 'command'), passed: c.status === 'passed',
-        time: num(c, 'durationMs') === undefined ? '' : `${Math.max(1, Math.round(num(c, 'durationMs')! / 1000))} s` })) } } : {}),
+        time: num(c, 'durationMs') === undefined ? '' : `${Math.max(1, Math.round(num(c, 'durationMs')! / 1000))} s` })),
+      ...(result.kind === 'debate' ? { debate: debateView(result, string(result, 'text'), string(seats.find((s) => s.role === 'host') ?? {}, 'id'),
+        seats.filter((s) => s.role !== 'observer').map((s) => string(s, 'id')), (id) => names[id] ?? 'An agent') } : {}) } } : {}),
     skips: left.talk };
 }
 

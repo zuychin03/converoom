@@ -1,7 +1,7 @@
-import { afterEach, beforeEach, expect, it } from 'vitest';
+import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { mkdtemp, mkdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { delimiter, join } from 'node:path';
 import { createRuntime } from '../apps/daemon/src/runtime.js';
 import { run } from '../packages/adapters/src/process.js';
 import { ConveroomError, type Actor, type Conductor, type Event, type Plan, type Room, type RoomResult, type Runtime, type Seat, type ToolArgs, type Turn } from '../packages/shared/src/contracts.js';
@@ -70,6 +70,7 @@ beforeEach(async () => {
       }, cancel: async () => release(), close: async () => true }) });
 });
 afterEach(async () => {
+  vi.unstubAllEnvs();
   release();
   await runtime?.stop();
   await rm(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
@@ -236,3 +237,19 @@ it('stops a builder that changes nothing or reaches outside its part, and builds
   expect(await git('show', after.branch + ':b.txt')).toBe('second change');
   expect(await git('status', '--porcelain')).toBe('');
 }, 240000);
+
+// Most projects name their check as npm test, and on Windows npm is two launcher scripts and no program of its own.
+it.skipIf(process.platform !== 'win32')('runs a check whose command is a launcher script on Windows, as npm is', async () => {
+  const bin = join(dir, 'bin');
+  await mkdir(bin);
+  // The pair npm puts beside a tool. The .cmd is never run, so it fails on purpose; the .ps1 is the check. Like npm's own
+  // launcher it reads its input to the end first, so it only finishes when the runner closes that input.
+  await writeFile(join(bin, 'roomcheck.cmd'), '@exit /b 1' + String.fromCharCode(10));
+  await writeFile(join(bin, 'roomcheck.ps1'), '$input | Out-Null; if ((Get-Content a.txt -Raw) -match "BROKEN") { exit 1 } else { exit 0 }' + String.fromCharCode(10));
+  vi.stubEnv('PATH', bin + delimiter + (process.env.PATH ?? ''));
+  plan = () => ({ ...onePart(), checks: [{ executable: 'roomcheck', args: [], timeoutMs: 30000 }] });
+  await open();
+  await finished();
+  expect(conductor().parts).toMatchObject({ p1: { status: 'accepted' } });
+  expect(result()).toMatchObject({ branch: expect.stringMatching(/^converoom\//) });
+}, 180000);

@@ -20,7 +20,7 @@ import { scopeDigest, redactPublic } from '../../store/src/index.js';
 import { cancelTurn, RESULT_EXPIRY_BATCH, RESULT_RETENTION_MS } from '../../core/src/index.js';
 import { authority, installationAuthority } from '../../core/src/audit.js';
 import { bytesDigest } from '../../shared/src/hash.js';
-import { run, canonicalRoot } from '../../adapters/src/process.js';
+import { run, canonicalRoot, executable } from '../../adapters/src/process.js';
 import {
   snapshot,
   writeSnapshot,
@@ -459,7 +459,9 @@ export function mountWorkspace(
       checks: ToolArgs[] = [];
     try {
       for (const command of p.commands) {
-        const result = await run(command.executable, command.args, path, command.timeoutMs, {
+        // A check is named as the project names it, and on Windows a name such as npm is a launcher script, which run() does not start.
+        const program = await executable(command.executable);
+        const result = await run(program.command, [...program.args, ...command.args], path, command.timeoutMs, {
           ...attemptEnvironment(id),
           NODE_ENV: 'test',
         });

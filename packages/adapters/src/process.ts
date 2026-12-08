@@ -175,6 +175,8 @@ export async function run(
     child = launch(command, args, cwd, env);
   let output = '',
     timedOut = false;
+  // Nothing is ever written to the command, so its input ends at once. A launcher script such as npm's waits for that end.
+  child.stdin.end();
   return new Promise((resolve, reject) => {
     const collect = (b: Buffer) => {
       output = (output + b.toString()).slice(-262144);

@@ -62,7 +62,9 @@ describe('the state of a conducted room', () => {
   });
   it('falls back to the room phase for a room whose conductor is not in the snapshot', () => {
     const phases = ['deliberation', 'decision_proposed', 'owner_review', 'execution', 'verification', 'handoff'];
-    expect(phases.map((phase) => word(snap({}), room({ phase })).label)).toEqual(['Discussing', 'Planning', 'Needs you', 'Building', 'Checking', 'Ready to review']);
+    expect(phases.map((phase) => word(snap({}), room({ phase, repoId: 'repo1' })).label)).toEqual(['Discussing', 'Planning', 'Needs you', 'Building', 'Checking', 'Ready to review']);
+    // With no repository and no plan to read, such a room ends with a written answer, so it writes and reviews.
+    expect(phases.map((phase) => word(snap({}), room({ phase })).label)).toEqual(['Discussing', 'Planning', 'Needs you', 'Writing', 'Reviewing', 'Ready to review']);
     expect(roomState(snap({}), room({ phase: 'handoff' }), NOW).stage).toBe(6);
   });
   it('lists only conducted rooms, newest first, and counts the others that need the owner', () => {
@@ -88,7 +90,8 @@ describe('the state of a conducted room', () => {
   });
   it('says what the last three stages do in a room with no project folder', () => {
     expect(stageAbout(5, false)).toBe('The accepted work arrives as one new local branch.');
-    expect([stageAbout(2, true), stageAbout(5, true)]).toEqual([stageAbout(2, false), 'The lead writes the answer.']);
+    expect([stageAbout(2, true), stageAbout(5, true)]).toEqual(['The work starts when you approve the plan, or when an auto-approval timer you set runs out.', 'The lead writes the answer.']);
+    expect([stageName(3, false, 'answer'), stageName(4, false, 'answer')]).toEqual(['Write', 'Review']);
   });
 });
 
@@ -170,7 +173,7 @@ describe('the room page', () => {
     const result = { id: 'res', roomId: 'r1', kind: 'build', turnId: 'sum', createdAt: 99, branch: 'converoom/r1-dark', tested: true, unresolved: ['p2'],
       checks: [{ command: 'npm ci', status: 'passed', durationMs: 38400 }, { command: 'npm test', status: 'failed' }] };
     expect(resultView(s, room(), result, s.plans[0], s.conductors[0])).toEqual({ at: 99, branch: 'converoom/r1-dark', kind: 'build', tested: true, leadId: 's1',
-      summary: ['It has a theme setting.', 'Left out: the grid.'], manifestIds: ['m0', 'm1', 'm3'],
+      summary: ['It has a theme setting.', 'Left out: the grid.'], text: 'It has a theme setting.\n\nLeft out: the grid.', manifestIds: ['m0', 'm1', 'm3'],
       checks: [{ command: 'npm ci', passed: true, time: '38 s' }, { command: 'npm test', passed: false, time: '' }] });
     expect(resultView(s, room(), { ...result, kind: 'answer', branch: undefined, checks: undefined, tested: false }, s.plans[0], s.conductors[0]))
       .toMatchObject({ branch: '', checks: [], manifestIds: [], tested: false });
@@ -201,9 +204,12 @@ describe('new room and settings', () => {
   it('builds the room_open arguments from the form', () => {
     const draft = { ...emptyDraft(discovery), goal: '  Add dark mode  ', folder: ' C:\\Projects\\gallery ', lead: 1, timerMs: 900000,
       team: [{ product: 'claude', model: 'opus', effort: 'high' }, { product: 'codex', model: '', effort: '' }] };
-    expect(openArgs(draft)).toEqual({ goal: 'Add dark mode', projectDir: 'C:\\Projects\\gallery', planTimerMs: 900000,
+    expect(openArgs(draft)).toEqual({ goal: 'Add dark mode', resultType: 'answer', projectDir: 'C:\\Projects\\gallery', planTimerMs: 900000,
       team: [{ product: 'claude', model: 'opus', effort: 'high' }, { product: 'codex', lead: true }] });
-    expect(openArgs({ ...draft, folder: '', timerMs: 0 })).toEqual({ goal: 'Add dark mode', team: [{ product: 'claude', model: 'opus', effort: 'high' }, { product: 'codex', lead: true }] });
+    expect(openArgs({ ...draft, folder: '', timerMs: 0 })).toEqual({ goal: 'Add dark mode', resultType: 'answer', team: [{ product: 'claude', model: 'opus', effort: 'high' }, { product: 'codex', lead: true }] });
+    // A debate room has no plan, so a timer chosen before the switch is not sent.
+    expect(openArgs({ ...draft, result: 'debate' })).toEqual({ goal: 'Add dark mode', resultType: 'debate', projectDir: 'C:\\Projects\\gallery',
+      team: [{ product: 'claude', model: 'opus', effort: 'high' }, { product: 'codex', lead: true }] });
     expect([seatSummary(draft.team[0]!), seatSummary(draft.team[1]!), seatSummary({ product: 'codex', model: '', effort: 'max' })]).toEqual(['opus · High', '', 'Default · Max']);
   });
   it('reads the last used team from a room and a saved team from its record', () => {
@@ -363,8 +369,8 @@ describe('a context import that waits for the owner', () => {
     // The seat whose agent asks is marked in the team, as for any other request.
     expect(teamOf(s, room(), NOW).map((m) => m.mark)).toEqual([undefined, 'needs', undefined]);
     // A room that is not in the snapshot's detail still shows it, since requests come for every room.
-    const elsewhere = parseSnapshot({ rooms: [room(), room({ id: 'elsewhere', phase: 'execution' })], contextRequests: [request({ roomId: 'elsewhere' })] });
-    expect(listState(roomState(elsewhere, room({ id: 'elsewhere', phase: 'execution' }), NOW))).toEqual({ kind: 'needs', label: 'Building · 1 request' });
+    const elsewhere = parseSnapshot({ rooms: [room(), room({ id: 'elsewhere', phase: 'execution', repoId: 'repo1' })], contextRequests: [request({ roomId: 'elsewhere' })] });
+    expect(listState(roomState(elsewhere, room({ id: 'elsewhere', phase: 'execution', repoId: 'repo1' }), NOW))).toEqual({ kind: 'needs', label: 'Building · 1 request' });
     expect(needsCount(elsewhere, NOW, 'r1')).toBe(1);
   });
   it('shows who asks, what would be shared and who could read it, and is decided by the command the old Approvals view sent', () => {
@@ -537,7 +543,7 @@ describe('guests and shared rooms', () => {
     const word = (r: Record<string, unknown>) => { const s = guestState(r); return [s.label, s.kind, s.stage, s.stageKind]; };
     const planned = { status: 'approved', kind: 'answer', parts: [part({ status: 'working' })] };
     expect([conducted({ stage: 'discuss1' }), conducted({ stage: 'plan' }), conducted({ plan: planned }), conducted({ plan: { ...planned, parts: [part({ status: 'reviewing' })] } }), conducted({ stage: 'summary' })]
-      .map((view) => word(theirs(view)))).toEqual([['Discussing', 'live', 0, 'live'], ['Planning', 'live', 1, 'live'], ['Building', 'live', 3, 'live'], ['Checking', 'live', 4, 'live'], ['Finishing', 'live', 5, 'live']]);
+      .map((view) => word(theirs(view)))).toEqual([['Discussing', 'live', 0, 'live'], ['Planning', 'live', 1, 'live'], ['Writing', 'live', 3, 'live'], ['Reviewing', 'live', 4, 'live'], ['Finishing', 'live', 5, 'live']]);
     // A plan that waits, a stop and a part that waits are the owner's to answer, so they read in the quiet colour.
     for (const view of [conducted({ stage: 'approval', plan: { status: 'proposed', parts: [part()] } }), conducted({ stopped: true }), conducted({ plan: { ...planned, parts: [part({ status: 'waiting' })] } })])
       expect(guestState(theirs(view))).toMatchObject({ label: 'Waiting for its owner', kind: 'idle', stageKind: 'idle', needs: false, requests: 0, running: false });
@@ -595,6 +601,7 @@ describe('guests and shared rooms', () => {
       result: { id: 'r', planId: 'pl', kind: 'build', createdAt: 99, unresolved: [], tested: true, branch: 'converoom/ab12-cache', text: 'Use the write-through cache.\n\nLeft out: nothing.',
         checks: [{ command: 'npm test', status: 'passed', durationMs: 24400 }, { command: 'npm run lint', status: 'failed' }] } })), () => false);
     expect(done.result).toEqual({ at: 99, branch: 'converoom/ab12-cache', kind: 'build', tested: true, leadId: 'a1', summary: ['Use the write-through cache.', 'Left out: nothing.'],
+      text: 'Use the write-through cache.\n\nLeft out: nothing.',
       checks: [{ command: 'npm test', passed: true, time: '24 s' }, { command: 'npm run lint', passed: false, time: '' }] });
     // A room no conductor runs has nothing to show here.
     expect(guestView(theirs(), () => false)).toMatchObject({ team: [], parts: [], skips: [] });

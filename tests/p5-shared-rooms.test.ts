@@ -124,16 +124,26 @@ async function attach(standing = true) {
     startSession: async (product, _cwd, _approve, _env, _discussion, mcp) => ({ id: 'guest-fixture', product, capabilities: ['prompt', 'cancel'],
       prompt: async (text: string) => {
         guestStarted++; guestTasks.push(text);
-        const verdict = text.includes('review_verdict') ? guestVerdicts.shift() : undefined;
-        if (verdict) {
-          // As a real agent does: with the tool its own Converoom offers for this turn, and the room ID its prompt names.
+        // As a real agent does: with the tool its own Converoom offers for this turn, and the room ID its prompt names.
+        const send = async (name: string, args: ToolArgs) => {
           const credential = JSON.parse(await readFile(mcp!.args[mcp!.args.indexOf('--credential-file') + 1]!, 'utf8')) as { token: string };
           const sent = await fetch(guestServer!.url + '/agent/commands', { method: 'POST', headers: { authorization: 'Bearer ' + credential.token, 'content-type': 'application/json' },
-            body: JSON.stringify({ name: 'review_verdict', args: { roomId: /Room ID for your Converoom tools: ([0-9a-f-]+)/.exec(text)![1]!,
-              manifestId: /manifestId ([0-9a-f-]+)/.exec(text)![1]!, verdict, reason: verdict === 'accept' ? 'The account matches the plan.' : 'Say what was checked.',
-              clientKey: crypto.randomUUID() } }) });
-          if (sent.status !== 200) throw new Error('The verdict was refused: ' + await sent.text());
+            body: JSON.stringify({ name, args: { roomId: /Room ID for your Converoom tools: ([0-9a-f-]+)/.exec(text)![1]!, ...args, clientKey: crypto.randomUUID() } }) });
+          if (sent.status !== 200) throw new Error('The ' + name + ' call was refused: ' + await sent.text());
+        };
+        const verdict = text.includes('review_verdict') ? guestVerdicts.shift() : undefined;
+        if (verdict) {
+          await send('review_verdict', { manifestId: /manifestId ([0-9a-f-]+)/.exec(text)![1]!, verdict,
+            reason: verdict === 'accept' ? 'The account matches the plan.' : 'Say what was checked.' });
           return 'Decided: ' + verdict;
+        }
+        if (text.includes('position_submit')) {
+          await send('position_submit', { recommendation: 'Guest says yes.', reasons: 'The guest has its reasons.', checked: '', assumed: 'Nothing checked.' });
+          return 'Position from the guest agent';
+        }
+        if (text.includes('summary_mark')) {
+          await send('summary_mark', { fair: false, note: 'The guest said yes, not maybe.' });
+          return 'Checked by the guest agent';
         }
         return 'View from the guest agent';
       }, cancel: async () => {}, close: async () => true }) });
@@ -207,6 +217,28 @@ it('lets a participant\'s agent inside its owner\'s standing consent take part i
   expect(there.list<{ status: string; rule?: string; action: string }>('permission').filter((p) => p.action === 'turn_execute').map((p) => [p.status, p.rule]))
     .toEqual([['granted', 'shared_consent'], ['granted', 'shared_consent'], ['granted', 'shared_consent']]);
   expect(there.events(connection.localRoomId!, 0, 1000).filter((e) => e.type === 'remote.proposal_accepted').every((e) => e.data.standing === true)).toBe(true);
+});
+
+it('lets a participant\'s agent give its position and check the summary in a debate room, and shows the participant the result', async () => {
+  await open({ resultType: 'debate' });
+  await share();
+  await attach();
+  await call('room_resume', { roomId: room.id });
+  await stage('done');
+  const { lead, second } = seatsOf(), result = store().list<RoomResult>('result', { roomId: room.id })[0]!;
+  // The guest's agent took both rounds and the check on its owner's computer, and its tool calls reached the room through its credential.
+  expect(turnsOf(guestSeat).map((t) => t.status)).toEqual(['completed', 'completed', 'completed']);
+  expect(skips()).toEqual([]);
+  expect(result).toMatchObject({ kind: 'debate', revised: true,
+    positions: { [guestSeat.id]: { via: 'tool', recommendation: 'Guest says yes.', assumed: 'Nothing checked.' }, [lead.id]: { via: 'message' }, [second.id]: { via: 'message' } },
+    marks: { [guestSeat.id]: { fair: false, note: 'The guest said yes, not maybe.' } } });
+  expect(asked('codex', 'These seats say')[0]!.task).toContain('Guest agent: The guest said yes, not maybe.');
+  // The participant sees the room type, the summary and the positions, and there is no plan to see.
+  const view = (sharedProjection(host.core, guest, room.id).room as { conducted: ConductedView }).conducted;
+  expect(view).toMatchObject({ stage: 'done', resultType: 'debate', result: { id: result.id, kind: 'debate', revised: true, text: 'Answer from codex',
+    positions: { [guestSeat.id]: { recommendation: 'Guest says yes.' } }, marks: { [guestSeat.id]: { fair: false } } } });
+  expect(view).not.toHaveProperty('plan');
+  expect(view.result).not.toHaveProperty('planId');
 });
 
 it('skips a participant\'s agent that has no standing consent, says so once, and lets one of the owner\'s agents review in its place', async () => {

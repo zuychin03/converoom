@@ -96,6 +96,8 @@ const eventFields: Record<string, string[]> = {
   'plan.approved': ['planId', 'version', 'timer'], 'plan.returned': ['planId', 'version'], 'part.status': ['partId', 'title', 'status'],
   'result.ready': ['resultId', 'planId', 'kind', 'unresolved', 'branch'], 'result.changes_requested': ['planId'],
   'conductor.blocked': ['stage'], 'conductor.retried': ['stage', 'partId'], 'conductor.skipped': ['seatId', 'name', 'reason', 'what', 'text'],
+  // A debate room: the agents' own positions and marks reach the view; the owner's follow-up question is left out with his other comments.
+  'position.submitted': ['seatId', 'round'], 'summary.marked': ['seatId', 'fair'], 'summary.written': ['turnId', 'revised'], 'debate.followup': ['round'],
 };
 // P5: what a participant may know of a conducted room's course. See ConductedView.
 export function conductedView(store: Store, r: Room): ConductedView | undefined {
@@ -114,7 +116,8 @@ export function conductedView(store: Store, r: Room): ConductedView | undefined 
         return { ...p, ...(state ? { status: state.status, reworks: state.reworks, ...(state.unreviewed ? { unreviewed: true as const } : {}),
           ...(state.seatId ? { builderSeatId: state.seatId } : {}), ...(state.reviewSeatId ? { reviewSeatId: state.reviewSeatId } : {}) } : {}) };
       }), checks: plan.checks } as NonNullable<ConductedView['plan']> } : {}),
-    ...(result ? { result: { ...select(result, ['id', 'planId', 'kind', 'createdAt', 'unresolved', 'tested', 'checks', 'branch']),
+    ...(r.resultType ? { resultType: r.resultType } : {}),
+    ...(result ? { result: { ...select(result, ['id', 'planId', 'kind', 'createdAt', 'unresolved', 'tested', 'checks', 'branch', 'positions', 'marks', 'revised']),
       ...(typeof text === 'string' ? { text: text.slice(0, 20000) } : {}) } as NonNullable<ConductedView['result']> } : {}),
     skipped: store.list<{ seatId: string; reason: SkipReason; text: string; at: number }>('seat_skip', { roomId: r.id })
       .filter((k) => seats.some((s) => s.id === k.seatId)).map((k) => ({ seatId: k.seatId, reason: k.reason, text: k.text, at: k.at })),
@@ -203,7 +206,9 @@ export const SHARED_READS = new Set(['room_get', 'room_list', 'room_read', 'room
 export const SHARED_WRITES = new Set(['room_post', 'room_leave', 'turn_request', 'turn_claim', 'turn_complete', 'turn_cancel',
   'shared_artefact_publish', 'owner_consent_update', 'session_context_import',
   // P5: the reviewer a conducted room's plan names gives its verdict; the daemon refuses any other seat.
-  'review_verdict']);
+  'review_verdict',
+  // A debate room's guests give their positions and marks like the owner's own agents.
+  'position_submit', 'summary_mark']);
 export async function sharedCommand(c: Core, a: Actor, roomId: string, generation: number, name: string, x: ToolArgs) {
   const r = sharedAccess(c, a, roomId), m = activeMembership(c.store, roomId, a.ownerId, a.kind === 'human' ? a.principalId : undefined);
   if (!m || m.generation !== generation || (x.roomId && x.roomId !== roomId)) throw new E('shared_scope', 'Current room credential scope required', 403);

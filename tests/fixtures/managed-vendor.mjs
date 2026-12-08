@@ -188,6 +188,7 @@ async function request(message) {
     }
     if (!scenario) {
       if (config['mcp_servers.converoom.required'] !== true) throw new Error('Bridge must be required');
+      if (config['mcp_servers.converoom.default_tools_approval_mode'] !== 'approve') throw new Error('Bridge tools must be approved');
       await bridge({ command: config['mcp_servers.converoom.command'], args: config['mcp_servers.converoom.args'] });
     }
     send({ id: message.id, result: { thread: { id: 'fixture-thread' }, model: scenario === 'other-model' ? 'gpt-other' : message.params.model ?? 'gpt-fixture',

@@ -52,7 +52,10 @@ export interface Room {
   // The plan approves itself this long after it is proposed.
   planTimerMs?: number;
   repoId?: string;
+  // What the owner chose the room to deliver. A room made before the choice existed has none, and its lead picks build or answer.
+  resultType?: RoomResultType;
 }
+export type RoomResultType = 'debate' | 'answer' | 'build';
 // V2: one piece of an approved plan. `paths` is what a build part may change, relative to the project folder.
 export interface PlanPart {
   id: string;
@@ -107,7 +110,11 @@ export interface PartState {
   unreviewed?: true;
   note?: string;
 }
-export type ConductorStage = 'start' | 'discuss1' | 'discuss2' | 'plan' | 'approval' | 'work' | 'summary' | 'done';
+export type ConductorStage = 'start' | 'discuss1' | 'discuss2' | 'plan' | 'approval' | 'work' | 'summary' | 'signoff' | 'revise' | 'more' | 'done';
+// A debate room: an agent's position at the end of a round. `via` is message when the agent gave none with the tool and its answer stands in.
+export interface DebatePosition { recommendation: string; reasons: string; checked: string; assumed: string; via: 'tool' | 'message'; round: number; at: number }
+// A debate room: how an agent judged the lead's account of its view. No mark means it gave no answer.
+export interface DebateMark { fair: boolean; note?: string; at: number }
 export interface Conductor {
   id: string;
   roomId: string;
@@ -126,6 +133,14 @@ export interface Conductor {
   branch?: string;
   commit?: string;
   blocked?: { reason: string; at: number };
+  // A debate room: the positions of the current round, the marks on the summary, the turn that wrote the summary, and the owner's
+  // follow-up rounds so far with the question of the latest.
+  positions?: Record<string, DebatePosition>;
+  marks?: Record<string, DebateMark>;
+  summaryTurnId?: string;
+  revised?: true;
+  rounds?: number;
+  question?: string;
   // P4: the chat that opened the room, seated as an observer. `key` is its clientKey, so a retried call finds the room it made.
   // `told` names each notice the chat has been sent, so none is sent twice.
   opener?: { seatId: string; principalId: string; key: string; told: string[] };
@@ -133,8 +148,9 @@ export interface Conductor {
 export interface RoomResult {
   id: string;
   roomId: string;
-  planId: string;
-  kind: Plan['kind'];
+  // A debate room has no plan.
+  planId?: string;
+  kind: Plan['kind'] | 'debate';
   turnId: string;
   createdAt: number;
   branch?: string;
@@ -145,6 +161,10 @@ export interface RoomResult {
   checks?: Array<{ command: string; status: 'passed' | 'failed'; durationMs?: number }>;
   // The event number of the lead's written result, so a participant's view can carry its text.
   answerSeq?: number;
+  // A debate room: the agents' positions and their marks on the first draft, and whether the lead revised it after a correction.
+  positions?: Record<string, DebatePosition>;
+  marks?: Record<string, DebateMark>;
+  revised?: true;
 }
 // P5: why the conductor left a seat of another owner out of a round or a review.
 export type SkipReason = 'no_consent' | 'budget' | 'turn_time' | 'away' | 'not_started' | 'declined' | 'failed' | 'no_verdict';
@@ -175,8 +195,8 @@ export interface ConductedView {
   };
   result?: {
     id: string;
-    planId: string;
-    kind: Plan['kind'];
+    planId?: string;
+    kind: RoomResult['kind'];
     createdAt: number;
     unresolved: string[];
     tested: boolean;
@@ -184,7 +204,12 @@ export interface ConductedView {
     branch?: string;
     // The lead's written result, cut at 20,000 characters.
     text?: string;
+    positions?: Record<string, DebatePosition>;
+    marks?: Record<string, DebateMark>;
+    revised?: true;
   };
+  // A debate room: the room type, so a participant's view shows the right stages.
+  resultType?: RoomResultType;
   // Seats of other owners that are left out at present, each with the sentence the room was told.
   skipped: Array<{ seatId: string; reason: SkipReason; text: string; at: number }>;
 }

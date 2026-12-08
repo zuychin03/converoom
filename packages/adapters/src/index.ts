@@ -140,6 +140,9 @@ export async function startManaged(
       '-c', 'mcp_servers.converoom.enabled=true',
       '-c', 'mcp_servers.converoom.required=true',
       '-c', 'mcp_servers.converoom.enabled_tools=[' + [...MANAGED_TOOLS].map((name) => JSON.stringify(name)).join(',') + ']',
+      // Codex asks its client before each MCP tool call unless its config approves the server's tools, and refuses the call when
+      // nobody answers. These are the seat's own room tools on the bridge Converoom supplies, limited to the list above and to this turn.
+      '-c', 'mcp_servers.converoom.default_tools_approval_mode="approve"',
     ] : [];
     const child = launch(entry.command, [...entry.args, ...mcpArgs, 'app-server', '--stdio'], cwd, env),
       rpc = new RpcPeer(child);

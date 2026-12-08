@@ -239,12 +239,13 @@ const fixtureControl = createHttpServer(async (request, response) => {
     const o = await body(request) as { stage: string; goal?: string; timerMs?: number; waiting?: boolean; blocked?: string; ask?: boolean; later?: number;
       written?: boolean; people?: boolean; chat?: boolean; wake?: boolean; paused?: boolean; context?: boolean; tool?: boolean; woken?: boolean;
       stuck?: 'stopping' | 'unconfirmed' | 'stopped'; guest?: boolean; lost?: boolean };
-    const owner = humanIdentity(runtime), store = runtime.core.store, written = o.stage === 'answer' || o.written === true;
+    const owner = humanIdentity(runtime), store = runtime.core.store, written = o.stage === 'answer' || o.written === true, debating = o.stage.startsWith('debate');
     const call = (name: string, args: ToolArgs, actor: Actor = owner) => runtime.core.dispatch(actor, name, { ...args, clientKey: crypto.randomUUID() }) as Promise<ToolArgs>;
-    const folder = written ? undefined : await project({ 'README.md': 'Gallery\n', 'notes.txt': 'Notes\n' });
+    const folder = written || debating ? undefined : await project({ 'README.md': 'Gallery\n', 'notes.txt': 'Notes\n' });
     // P4: with `chat`, an agent opens the room from its own chat, as the owner's connected Claude Code would, and then sits in it as an observer.
     const chat: Actor | undefined = o.chat ? { kind: 'agent', principalId: issueBridgeCredential(runtime, 'claude').principalId, ownerId: owner.ownerId } : undefined;
     const opened = await call('room_open', { goal: o.goal ?? 'Add a dark mode toggle', ...(folder ? { projectDir: folder } : {}), ...(o.timerMs ? { planTimerMs: o.timerMs } : {}),
+      ...(debating ? { resultType: 'debate' } : {}),
       team: [{ product: 'claude', lead: true, model: 'opus', effort: 'high' }, { product: 'codex' }, { product: 'opencode' }] }, chat ?? owner);
     const roomId = String(chat ? opened.roomId : opened.id), room = store.get<Room>('room', roomId)!;
     const seats = store.list<Seat>('seat', { roomId }), seat = (product: string) => seats.find((s) => s.product === product && s.role !== 'observer')!;
@@ -318,6 +319,48 @@ const fixtureControl = createHttpServer(async (request, response) => {
     if (chat) store.append(roomId, 'room.notice', 'runtime', { seatId: con().opener!.seatId, about: 'fixture', text: 'A notice for the chat that opened the room.' });
     store.append(roomId, 'discussion.round', 'runtime', { round: 2, turns: 3 });
     await say(lead, 'Agreed on the variables and the reused control.');
+    // A debate room: round two ends in positions, the lead sums up, the others mark the summary and the lead revises it once.
+    // Positions and marks go through the agents' own tools, which take them only during the seat's own turn of that round.
+    if (debating) {
+      const ended = (id: string, text?: string) => store.put('turn', id, { ...store.get<Turn>('turn', id)!, status: 'completed', completedAt: Date.now(),
+        ...(text ? { responseEventId: text } : {}) });
+      const two = [turn(lead, 'running'), turn(codex, 'running'), turn(opencode, 'running')];
+      store.put('conductor', roomId, { ...con(), stage: 'discuss2', turnIds: two });
+      await call('position_submit', { roomId, recommendation: 'Ship one theme setting with System as the default.',
+        reasons: 'Most screens already read the **colour variables**, so a dark set covers them.\n\n- The settings page reuses its control.\n- No screen needs its own dark styles.',
+        checked: 'The settings page reads the theme store.', assumed: 'Every supported browser reports the system theme.' }, agent(codex));
+      if (o.stage === 'debate') return done();
+      await call('position_submit', { roomId, recommendation: 'Ship it after the early script is measured.', reasons: 'A large early script delays the first paint.',
+        assumed: 'The script stays under one kilobyte.' }, agent(opencode));
+      ended(two[1]!); ended(two[2]!);
+      // The lead answered round two without the tool, so its message stands in for its position.
+      const view = 'Ship the setting; the early script is the only open point.';
+      ended(two[0]!, String((await say(lead, view)).id));
+      store.put('conductor', roomId, { ...con(), positions: { ...con().positions,
+        [lead.id]: { recommendation: '', reasons: view, checked: '', assumed: '', via: 'message', round: 0, at: Date.now() } } });
+      phase('decision_proposed');
+      const summary = turn(lead, 'completed', { completedAt: Date.now() });
+      ended(summary, String((await say(lead, '**Recommendation:** ship one theme setting with System as the default.\n\nStrongest objection: the early script.')).id));
+      const marking = [turn(codex, 'running'), turn(opencode, 'running')];
+      store.put('conductor', roomId, { ...con(), stage: 'signoff', turnIds: marking, summaryTurnId: summary, marks: {} });
+      store.append(roomId, 'summary.written', 'runtime', { turnId: summary, revised: false });
+      await call('summary_mark', { roomId, fair: true }, agent(codex));
+      await call('summary_mark', { roomId, fair: false, note: 'I said measure the script first, not that it is fine.' }, agent(opencode));
+      ended(marking[0]!); ended(marking[1]!);
+      const revised = turn(lead, 'completed', { completedAt: Date.now() });
+      const posted = await say(lead, '**Recommendation:** ship one theme setting with System as the default, after the early script is measured.\n\n' +
+        'Strongest objection: a large early script delays the first paint.\n\n- Checked: the settings page reads the theme store.\n- Assumed: every browser reports the system theme.\n\n' +
+        'Next step: measure the early script.');
+      ended(revised, String(posted.id));
+      const c = con(), resultId = 'result-' + roomId;
+      store.put('result', resultId, { id: resultId, roomId, kind: 'debate', turnId: revised, createdAt: Date.now(), unresolved: [], tested: false,
+        ...(typeof posted.seq === 'number' ? { answerSeq: posted.seq } : {}), positions: c.positions ?? {}, marks: c.marks ?? {}, revised: true });
+      store.put('conductor', roomId, { ...c, stage: 'done', turnIds: [], summaryTurnId: revised, revised: true });
+      store.append(roomId, 'summary.written', 'runtime', { turnId: revised, revised: true });
+      store.append(roomId, 'result.ready', 'runtime', { resultId, kind: 'debate', unresolved: [] });
+      phase('handoff');
+      return done();
+    }
     if (o.stage === 'discuss') {
       // With `lost`, one agent's turn ended and Converoom cannot tell whether its process has stopped.
       const ended = o.lost ? turn(codex, 'uncertain', { dispatchBoundaryAt: Date.now() - 72000, error: 'Managed process stop not confirmed', stopState: 'unknown' }) : undefined;

@@ -8,8 +8,10 @@ import { ContextCard } from './ContextCard.js';
 import { DiffView } from './DiffView.js';
 import { People } from './People.js';
 import { fmtClock, num, pendingPermissions, roomEvents, shortId } from './model.js';
+import { DebateResult } from './Debate.js';
+import { Markdown } from './Markdown.js';
 import {
-  STAGES, allowedTools, canShare, checkCommands, closeQuestion, conductorOf, confirmQuestion, contextView, discussion, durationChoices, guestOf, limitsPolicy, mergeDiffs, openerOf, partViews, partsMeta, peopleOf,
+  acceptedCount, allowedTools, buildGoal, canShare, checkCommands, debateView, roomTeam, stagesOf, type TeamSeat, closeQuestion, conductorOf, confirmQuestion, contextView, discussion, durationChoices, guestOf, limitsPolicy, mergeDiffs, openerOf, partViews, partsMeta, peopleOf,
   planMeta, unstopped,
   planOf, pendingContexts, requestView, requestsLabel, resultOf, resultView, roomLimits, roomState, seatName, skipLines, stageAbout, stageName, talkMeta, teamOf, toolsMeta, wokenChats, writing,
   type Mate, type PartView, type RequestView, type RoomState, type TalkEntry,
@@ -63,35 +65,36 @@ function StageStep({ index, s, name, about, stop }: { index: number; s: RoomStat
     </li>
   );
 }
-// `guest` is for someone else's room, where the third stage is its owner's to give.
-export function Band({ team, s, answer, wide, guest = false }: { team: Mate[]; s: RoomState; answer: boolean; wide: boolean; guest?: boolean }) {
-  const mates = useRoving(0), steps = useRoving(Math.min(s.stage, 5)), keys = useId();
-  const all = s.stage > 5, at = Math.min(s.stage, 5), name = stageName(at, guest);
+// `guest` is for someone else's room, where the third stage is its owner's to give. The room type sets the stages.
+export function Band({ team, s, wide, guest = false }: { team: Mate[]; s: RoomState; wide: boolean; guest?: boolean }) {
+  const stages = stagesOf(s.type), last = s.count - 1;
+  const mates = useRoving(0), steps = useRoving(Math.min(s.stage, last)), keys = useId();
+  const all = s.stage > last, at = Math.min(s.stage, last), name = stageName(at, guest, s.type);
   return (
     <div className="band">
       <span className="sr-only" id={keys}>Use the Left and Right arrow keys to move.</span>
       <ul className="team" role="group" aria-label="Team" aria-describedby={keys} {...mates.group}>
         {team.map((mate, i) => <TeamMate key={mate.id} mate={mate} stop={i === mates.at(team.length)} />)}
       </ul>
-      {/* On a narrow window the six bars are only a picture: the line under them names the stage. */}
-      <ol className="steps" role="group" aria-label={all ? 'All six stages are done' : `Stage ${at + 1} of 6: ${name}`} aria-describedby={keys}
+      {/* On a narrow window the bars are only a picture: the line under them names the stage. */}
+      <ol className={`steps of-${s.count}`} role="group" aria-label={all ? `All ${s.count === 5 ? 'five' : 'six'} stages are done` : `Stage ${at + 1} of ${s.count}: ${name}`} aria-describedby={keys}
         aria-hidden={wide ? undefined : true} {...steps.group}>
-        {STAGES.map((_, i) => <StageStep key={i} index={i} s={s} name={stageName(i, guest)} about={stageAbout(i, answer, guest)} stop={i === steps.at(6)} />)}
+        {stages.map((_, i) => <StageStep key={i} index={i} s={s} name={stageName(i, guest, s.type)} about={stageAbout(i, s.type, guest)} stop={i === steps.at(s.count)} />)}
       </ol>
       <details className={`step-list${all ? '' : ' ' + s.stageKind}`}>
         <summary>
           {all ? TICK : stageDot(s.stageKind)}
           <span>{name}</span>
-          <span className="of">{all ? 'All 6 stages done' : `Stage ${at + 1} of 6`}</span>
+          <span className="of">{all ? `All ${s.count} stages done` : `Stage ${at + 1} of ${s.count}`}</span>
           <Chev />
         </summary>
         <ol>
-          {STAGES.map(([stage], i) => (
+          {stages.map(([stage], i) => (
             <li key={stage} className={s.stage > i ? 'done' : s.stage === i ? 'now' : ''}>
               {s.stage > i ? TICK : s.stage === i ? stageDot(s.stageKind) : <Circle size={8} strokeWidth={2.6} aria-hidden="true" />}
-              <span>{stageName(i, guest)}</span>
+              <span>{stageName(i, guest, s.type)}</span>
               <span className="of">{s.stage > i ? 'Done' : s.stage === i ? 'Now' : 'Next'}</span>
-              <p>{stageAbout(i, answer, guest)}</p>
+              <p>{stageAbout(i, s.type, guest)}</p>
             </li>
           ))}
         </ol>
@@ -171,13 +174,14 @@ type Ask = ReturnType<typeof useConfirm>['ask'];
 // `act` gives a part's row the commands that resolve it: stop an agent that has not confirmed its stop, release a copy that
 // still reserves the part's paths, and, with `carry`, carry on a part that waits. Where Converoom cannot prove a stop, `ask`
 // puts the owner's own statement that the agent has stopped behind the one confirmation.
-export function PartRows({ parts, seats, mode, act, ask, carry = false }: { parts: PartView[]; seats: SeatBook; mode: 'plan' | 'work' | 'done';
-  act?: (command: string, args: RecordData) => Promise<unknown>; ask?: Ask; carry?: boolean }) {
+export function PartRows({ parts, seats, mode, act, ask, carry = false, answer = false }: { parts: PartView[]; seats: SeatBook; mode: 'plan' | 'work' | 'done';
+  act?: (command: string, args: RecordData) => Promise<unknown>; ask?: Ask; carry?: boolean; answer?: boolean }) {
+  const does = answer ? 'Writes' : 'Builds', did = answer ? 'Written by' : 'Built by';
   return (
     <>
       {mode === 'plan' && (
         <div className="cols" aria-hidden="true">
-          <span /><span className="field-label">Part</span><span className="field-label">Builds</span><span className="field-label">Reviews</span><span />
+          <span /><span className="field-label">Part</span><span className="field-label">{does}</span><span className="field-label">Reviews</span><span />
         </div>
       )}
       <ol className="rows">
@@ -187,7 +191,7 @@ export function PartRows({ parts, seats, mode, act, ask, carry = false }: { part
               <summary>
                 <span className="row-num">{part.n}</span>
                 <span className="row-title">{part.title}</span>
-                <span className="row-cell"><span className="cell-label">{mode === 'done' ? 'Built by' : 'Builds'}</span><Seat id={part.builderId} seats={seats} /></span>
+                <span className="row-cell"><span className="cell-label">{mode === 'done' ? did : does}</span><Seat id={part.builderId} seats={seats} /></span>
                 <span className="row-cell">
                   {mode === 'plan' ? <><span className="cell-label">Reviews</span><Seat id={part.reviewerId} seats={seats} /></>
                     : <State kind={part.kind} extra={part.since ? <Since since={part.since} /> : part.unreviewed ? <span className="aside">Not reviewed</span> : undefined}>{part.label}</State>}
@@ -250,7 +254,7 @@ export function Entries({ entries }: { entries: TalkEntry[] }) {
               {entry.seatId && <SeatCode id={entry.seatId} />}<span className="entry-author">{entry.name}</span>{entry.round > 0 && <span className="entry-meta">Round {entry.round}</span>}
               <time dateTime={new Date(entry.at).toISOString()}>{fmtClock(entry.at)}</time>
             </div>
-            <p className="entry-text">{entry.text}</p>
+            <Markdown className="entry-text" text={entry.text} />
           </div>
         </li>
       ))}
@@ -258,7 +262,8 @@ export function Entries({ entries }: { entries: TalkEntry[] }) {
   );
 }
 // The comment that goes with Send back and Request changes. The focus starts in it, and Cancel returns it to the button that opened it.
-function CommentBox({ action, cancel, send }: { action: string; cancel: () => void; send: (text: string) => Promise<void> }) {
+function CommentBox({ action, cancel, send, label = 'What should change', missing: missingText = 'Enter what should change' }: { action: string; cancel: () => void;
+  send: (text: string) => Promise<void>; label?: string; missing?: string }) {
   const [text, setText] = useState(''), [missing, setMissing] = useState(false), [busy, setBusy] = useState(false);
   const field = useRef<HTMLTextAreaElement>(null), id = useId();
   useEffect(() => field.current?.focus(), []);
@@ -273,10 +278,10 @@ function CommentBox({ action, cancel, send }: { action: string; cancel: () => vo
   return (
     <div className="return-box">
       <div className="field">
-        <label className="field-label" htmlFor={id}>What should change</label>
+        <label className="field-label" htmlFor={id}>{label}</label>
         <textarea id={id} ref={field} rows={3} value={text} disabled={busy} aria-invalid={missing || undefined} aria-describedby={missing ? id + '-error' : undefined}
           onChange={(event) => { setText(event.target.value); if (event.target.value.trim()) setMissing(false); }} />
-        {missing && <p className="field-error" id={id + '-error'} role="alert"><State kind="fail">Enter what should change</State></p>}
+        {missing && <p className="field-error" id={id + '-error'} role="alert"><State kind="fail">{missingText}</State></p>}
       </div>
       <div className="card-actions">
         <button type="button" className="button" disabled={busy} onClick={cancel}>Cancel</button>
@@ -333,7 +338,7 @@ function PlanCard({ room, plan, parts, state, seats, paused, act, fail }: { room
         </span>
       </div>
       <p className="card-text">{string(plan, 'summary')}</p>
-      <div><PartRows parts={parts} seats={seats} mode="plan" /></div>
+      <div><PartRows parts={parts} seats={seats} mode="plan" answer={plan.kind === 'answer'} /></div>
       <Checks plan={plan} />
       {!still && (
         <div className="card-actions first">
@@ -400,7 +405,7 @@ function ResultCard({ room, state, result, plan, con, parts, read, act, fail, cl
       if (!file.omitted) for (const line of lineDiff(string(file, 'before'), string(file, 'after'))) { if (line.kind === 'add') added++; else if (line.kind === 'del') removed++; }
     return { added, removed };
   }, [diff]);
-  const accepted = parts.filter((p) => p.label === 'Accepted').length, leftOut = parts.filter((p) => p.label === 'Left out').length;
+  const accepted = acceptedCount(parts), leftOut = parts.filter((p) => p.label === 'Left out').length;
   const passed = view.checks.filter((c) => c.passed).length, failed = view.checks.length - passed, build = view.kind === 'build';
   const copy = () => void navigator.clipboard.writeText(view.branch).then(() => { setCopied(true); setTimeout(() => setCopied(false), 2000); }, fail);
   return (
@@ -423,7 +428,7 @@ function ResultCard({ room, state, result, plan, con, parts, read, act, fail, cl
             </dd>
           </div>
         )}
-        {parts.length > 0 && <div><dt>Parts</dt><dd>{accepted} accepted{leftOut > 0 && <State kind="fail">{leftOut} left out</State>}</dd></div>}
+        {parts.length > 0 && <div><dt>Parts</dt><dd>{accepted} {build ? 'accepted' : 'reviewed'}{leftOut > 0 && <State kind="fail">{leftOut} left out</State>}</dd></div>}
         {build && (
           <div>
             <dt>Checks</dt>
@@ -454,7 +459,7 @@ function ResultCard({ room, state, result, plan, con, parts, read, act, fail, cl
       </ul>
       <div className="summary">
         <div className="entry-head"><SeatCode id={view.leadId} /><span className="entry-author">{seatName(state, view.leadId, 'Lead')}</span><span className="tag">Lead</span></div>
-        {view.summary.map((text, i) => <p key={i}>{text}</p>)}
+        <Markdown text={view.text} />
       </div>
       {(!ended || (build && diff)) && (
         <div className="card-actions first">
@@ -470,6 +475,34 @@ function ResultCard({ room, state, result, plan, con, parts, read, act, fail, cl
       {asking && <CommentBox action="Request changes" cancel={() => setAsking(false)} send={(comment) => act('result_request_changes', { comment }).then(() => undefined, fail)} />}
       <div className="changes" id={changes}>{showing && diff && <DiffView files={diff.files} omittedFiles={diff.omitted} />}</div>
     </section>
+  );
+}
+
+// The owner can ask the debate one more round, or carry its summary into a new room that plans and builds.
+function DebateCard({ room, state, result, act, fail, close, ended, startBuild }: { room: RecordData; state: Snapshot; result: RecordData;
+  act: (command: string, args?: RecordData) => Promise<unknown>; fail: (cause: unknown) => void; close: (opener: HTMLElement) => void; ended: boolean;
+  startBuild?: (goal: string, team: { team: TeamSeat[]; lead: number }) => void }) {
+  const [asking, setAsking] = useState(false), more = useRef<HTMLButtonElement>(null), left = useRef(false);
+  const roomId = string(room, 'id'), base = resultView(state, room, result, undefined, undefined);
+  const seatIds = state.seats.filter((s) => s.roomId === roomId && s.role !== 'observer').map((s) => string(s, 'id'));
+  const view = debateView(result, base.text, base.leadId, seatIds, (id) => seatName(state, id));
+  useEffect(() => {
+    if (!asking && left.current) more.current?.focus();
+    left.current = asking;
+  }, [asking]);
+  const goal = string(room, 'goal', string(room, 'objective'));
+  return (
+    <DebateResult view={view} tag={(id) => (guestOf(state, room, id) ? 'Guest' : '')} returning={asking}
+      actions={!ended && (
+        <>
+          <button type="button" className="button" ref={more} onClick={() => setAsking(true)}>One more round</button>
+          {startBuild && <button type="button" className="button" onClick={() => startBuild(buildGoal(goal, view.text), roomTeam(state, room))}>Start a build room</button>}
+          <button type="button" className="button" onClick={(event) => close(event.currentTarget)}>Close room</button>
+        </>
+      )}>
+      {asking && <CommentBox action="Ask" label="Your follow-up question" missing="Enter your question" cancel={() => setAsking(false)}
+        send={(question) => act('result_request_changes', { comment: question }).then(() => setAsking(false), fail)} />}
+    </DebateResult>
   );
 }
 
@@ -564,8 +597,8 @@ function LimitsDialog({ room, save, close }: { room: RecordData; save: (policy: 
   );
 }
 
-export function RoomPage({ room, state, run, read, wide, back, loadEarlier }: { room: RecordData; state: Snapshot; run: Run; read: Run; wide: boolean; back?: ReactNode;
-  loadEarlier: () => Promise<void> }) {
+export function RoomPage({ room, state, run, read, wide, back, loadEarlier, startBuild }: { room: RecordData; state: Snapshot; run: Run; read: Run; wide: boolean; back?: ReactNode;
+  loadEarlier: () => Promise<void>; startBuild?: (goal: string, team: { team: TeamSeat[]; lead: number }) => void }) {
   const now = useNow(5000), roomId = string(room, 'id');
   const [error, setError] = useState(''), [told, setTold] = useState(''), [limiting, setLimiting] = useState(false);
   // What a command changed is said once to a screen reader, where the page itself only loses a control.
@@ -604,7 +637,7 @@ export function RoomPage({ room, state, run, read, wide, back, loadEarlier }: { 
   const requests = s.ended ? [] : pendingPermissions(state, now, roomId), contexts = s.ended ? [] : pendingContexts(state, now, roomId);
   const blocked = string(isRecord(con?.blocked) ? con.blocked : {}, 'reason');
   const title = string(room, 'title', 'Untitled room'), goal = string(room, 'goal', string(room, 'objective')), folder = string(room, 'projectDir');
-  const answer = plan ? plan.kind === 'answer' : !folder, opener = openerOf(state, roomId);
+  const answer = s.type === 'answer', debate = s.type === 'debate', opener = openerOf(state, roomId);
   const fail = (cause: unknown) => setError(failure(cause));
   const act = (command: string, args: RecordData = {}) => { setError(''); return run(command, { roomId, ...args }); };
   const lifecycle = (command: string) => () => void act(command).catch(fail);
@@ -625,7 +658,8 @@ export function RoomPage({ room, state, run, read, wide, back, loadEarlier }: { 
   const partAct = (command: string, args: RecordData) => act(command, args).catch(fail);
   const waitingPlan = !s.ended && stage === 'approval' && plan?.status === 'proposed';
   const done = stage === 'done' && !!result, working = ['work', 'summary'].includes(stage) && !!plan;
-  const lines = s.ended ? [] : writing(state, roomId, stage === 'plan' ? 'is writing the plan' : stage === 'summary' ? 'is writing the result' : 'is writing');
+  const lines = s.ended ? [] : writing(state, roomId, stage === 'plan' ? 'is writing the plan' : stage === 'summary' ? (debate ? 'is writing the summary' : 'is writing the result')
+    : stage === 'signoff' ? 'is checking the summary' : stage === 'revise' ? 'is revising the summary' : 'is writing');
   const planFold: [string, string, ReactNode] | undefined = plan && [
     'Plan', planMeta(plan), <><p className="card-text">{string(plan, 'summary')}</p><Checks plan={plan} /></>];
   // P5: a guest's agent that was left out of a round is said once, as a quiet line with the discussion. The room goes on without it.
@@ -633,11 +667,11 @@ export function RoomPage({ room, state, run, read, wide, back, loadEarlier }: { 
   const skipped = leftOut.length > 0 && <div className="skips">{leftOut.map((text) => <p key={text} className="quiet-line">{text}</p>)}</div>;
   const talkFold: [string, string, ReactNode] | undefined = talk.entries.length || leftOut.length ? ['Discussion', talkMeta(talk), <><Entries entries={talk.entries} />{skipped}</>] : undefined;
   const partsFold: [string, string, ReactNode] | undefined = plan && parts.length
-    ? ['Parts', partsMeta(parts, true), <PartRows parts={parts} seats={seats} mode="done" act={partAct} ask={confirm.ask} />] : undefined;
+    ? ['Parts', partsMeta(parts, true, answer), <PartRows parts={parts} seats={seats} mode="done" act={partAct} ask={confirm.ask} answer={answer} />] : undefined;
   const focal = done ? 'result' : s.ended ? (plan ? 'folds' : 'talk') : working ? 'parts' : waitingPlan ? 'plan' : 'talk';
   const folds = (focal === 'result' ? [partsFold, planFold, talkFold] : focal === 'parts' ? [planFold, talkFold] : focal === 'plan' ? [talkFold]
     : focal === 'folds' ? [partsFold, planFold, talkFold] : []).filter((f): f is [string, string, ReactNode] => !!f);
-  const speaks = !s.ended && string(room, 'lifecycle') === 'active' && ['start', 'discuss1', 'discuss2', 'plan', 'work'].includes(stage);
+  const speaks = !s.ended && string(room, 'lifecycle') === 'active' && ['start', 'discuss1', 'discuss2', 'more', 'plan', 'work'].includes(stage);
   return (
     <>
       <div className="page-scroll">
@@ -669,7 +703,7 @@ export function RoomPage({ room, state, run, read, wide, back, loadEarlier }: { 
             {folder && <p className="rp-folder"><Folder size={13} aria-hidden="true" /><code>{folder}</code></p>}
             {opener && <p className="rp-folder"><MessageSquare size={13} aria-hidden="true" /><span>Opened from {opener}</span></p>}
           </header>
-          <Band key={s.stage} team={team} s={s} answer={answer} wide={wide} />
+          <Band key={s.stage} team={team} s={s} wide={wide} />
           {error && <ErrorNotice dismiss={() => setError('')}>{error}</ErrorNotice>}
           {stops.length > 0 && (
             <section className="stops" aria-label="Agents that have not confirmed a stop">
@@ -701,7 +735,7 @@ export function RoomPage({ room, state, run, read, wide, back, loadEarlier }: { 
             <section aria-label="Discussion">
               <div className="block-head">
                 <h2 className="section-label">Discussion</h2>
-                <span className="fold-meta">{stage === 'discuss1' ? 'Round 1 of 2' : stage === 'discuss2' ? 'Round 2 of 2' : talk.entries.length ? talkMeta(talk) : ''}</span>
+                <span className="fold-meta">{stage === 'discuss1' ? 'Round 1 of 2' : stage === 'discuss2' ? 'Round 2 of 2' : stage === 'more' ? 'Follow-up round' : talk.entries.length ? talkMeta(talk) : ''}</span>
               </div>
               <Entries entries={talk.entries} />
               {skipped}
@@ -712,14 +746,17 @@ export function RoomPage({ room, state, run, read, wide, back, loadEarlier }: { 
           )}
           {focal === 'parts' && (
             <section aria-label="Parts">
-              <div className="block-head"><h2 className="section-label">Parts</h2><span className="fold-meta">{partsMeta(parts, false)}</span></div>
-              <PartRows parts={parts} seats={seats} mode="work" act={partAct} ask={confirm.ask} carry />
+              <div className="block-head"><h2 className="section-label">Parts</h2><span className="fold-meta">{partsMeta(parts, false, answer)}</span></div>
+              <PartRows parts={parts} seats={seats} mode="work" act={partAct} ask={confirm.ask} carry answer={answer} />
               {stage === 'summary' && lines.length > 0 && (
                 <div className="round">{lines.map((line) => <State key={line.id} kind="live" extra={line.since ? <Since since={line.since} /> : undefined}>{line.label}</State>)}</div>
               )}
             </section>
           )}
-          {focal === 'result' && (
+          {focal === 'result' && debate && (
+            <DebateCard key={string(result!, 'id')} room={room} state={state} result={result!} act={act} fail={fail} close={ask} ended={s.ended} startBuild={startBuild} />
+          )}
+          {focal === 'result' && !debate && (
             <ResultCard key={string(result!, 'id')} room={room} state={state} result={result!} plan={plan} con={con} parts={parts} read={read} act={act} fail={fail}
               close={ask} ended={s.ended} />
           )}

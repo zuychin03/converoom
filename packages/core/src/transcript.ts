@@ -182,6 +182,10 @@ export function transcriptMarkdown(t: TranscriptSource): string {
     'review.submitted': (d) => reason(d.verdict === 'accept' ? 'Review accepted the work' : 'Review requested rework', d.reason) +
       (items(d.annotations).length ? ' ' + capital(plural(items(d.annotations).length, 'line comment')) + ' on ' +
         [...new Set(items(d.annotations).map((n) => inline(record(n).path)))].join(', ') + '.' : ''),
+    'position.submitted': (d) => `${seatName(d.seatId)} gave its position${Number(d.round) > 0 ? ' in follow-up round ' + Number(d.round) : ''}.`,
+    'summary.written': (d) => d.revised === true ? 'The lead revised the summary.' : 'The lead wrote the summary.',
+    'summary.marked': (d) => `${seatName(d.seatId)} marked the summary ${d.fair === true ? 'fair to its view' : 'as getting its view wrong'}.`,
+    'debate.followup': (d) => end(`Follow-up round ${Number(d.round)} asked: ${inline(d.question)}`),
     'candidate.prepared': (d) => `Combined candidate prepared (${inline(d.status)}) with result ${code(d.resultDigest)}.`,
     'candidate.accepted': (d) => `Final candidate accepted with result ${code(d.resultDigest)}.`,
     'candidate.applied': (d) => `Candidate applied to the checkout with result ${code(d.resultDigest)}.`,

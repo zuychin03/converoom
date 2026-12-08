@@ -351,7 +351,7 @@ it('lets only the owner\'s own connected agent open a room, leaves every decisio
 it('offers room_open to a connected agent over HTTP with its bounds, and to no managed seat', async () => {
   expect(TOOL_DEFINITIONS.find((t) => t.name === 'room_open')!.inputSchema).toMatchObject({ required: ['goal', 'clientKey'], additionalProperties: false });
   expect(MANAGED_TOOLS.has('room_open')).toBe(false);
-  expect(Object.keys(TOOL_DEFINITIONS.find((t) => t.name === 'room_open')!.inputSchema.properties!).sort()).toEqual(['clientKey', 'goal', 'projectDir', 'team']);
+  expect(Object.keys(TOOL_DEFINITIONS.find((t) => t.name === 'room_open')!.inputSchema.properties!).sort()).toEqual(['clientKey', 'goal', 'projectDir', 'resultType', 'team']);
   expect(() => validateToolArgs('room_open', { goal: 'Go', clientKey: 'k', projectDir: 'C:\\repo',
     team: [{ product: 'codex', model: 'gpt-6.2-sol', effort: 'max', lead: true }] })).not.toThrow();
   for (const bad of [{ title: 'Named' }, { team: [{ product: 'emacs' }] }, { team: [{ product: 'codex', name: 'Mine' }] }, { team: [] }, { projectDir: '' }])

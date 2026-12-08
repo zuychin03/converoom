@@ -2424,3 +2424,152 @@ details[open] > summary .row-chev,
   align-items: center;
   gap: var(--space-2) var(--space-3);
 }
+
+/* A debate room's stage strip has five stages. */
+.steps.of-5 {
+  grid-template-columns: repeat(5, minmax(0, 1fr));
+}
+
+/* New room: what the room gives back, one of three. */
+.result-set {
+  min-width: 0;
+  margin: 0;
+  padding: 0;
+  border: 0;
+}
+.result-pick {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: var(--space-2);
+}
+.result-opt {
+  display: grid;
+  grid-template-columns: 16px minmax(0, 1fr);
+  align-content: start;
+  gap: 2px var(--space-2);
+  padding: var(--space-2) var(--space-3);
+  border: 1px solid var(--hairline);
+  cursor: pointer;
+}
+.result-opt.on {
+  border-color: var(--ink-2);
+}
+.result-opt:focus-within {
+  outline: 2px solid var(--red-ink);
+  outline-offset: 2px;
+}
+.result-opt input {
+  width: 16px;
+  height: 16px;
+  min-height: 0;
+  margin: 2px 0 0;
+  padding: 0;
+  accent-color: var(--red);
+}
+.result-opt input:focus-visible {
+  outline: none;
+}
+.result-name {
+  color: var(--ink);
+  font-weight: 600;
+}
+.result-about {
+  grid-column: 2;
+  color: var(--muted);
+  font-size: var(--text-xs);
+}
+@media (max-width: 859px) {
+  .result-pick {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+/* A debate's result: advice, and each agent's position with its check of the summary. */
+.card-head .advisory {
+  white-space: nowrap;
+}
+.positions {
+  display: grid;
+  gap: var(--space-2);
+}
+.row.position > summary {
+  grid-template-columns: 1.5rem minmax(0, 1fr) 11.5rem 14px;
+}
+.pos-head {
+  display: grid;
+  gap: 2px;
+  min-width: 0;
+}
+.pos-head .tag {
+  margin-left: var(--space-2);
+}
+.pos-rec {
+  color: var(--ink-2);
+  font-size: var(--text-sm);
+  overflow-wrap: anywhere;
+}
+.pos-note {
+  color: var(--ink);
+}
+@media (max-width: 859px) {
+  .row.position > summary {
+    grid-template-columns: 1.5rem minmax(0, 1fr) 14px;
+  }
+}
+
+/* What an agent wrote, formatted from its Markdown. The agent's line breaks inside a paragraph join, as Markdown has them. */
+.md {
+  display: grid;
+  gap: var(--space-2);
+  min-width: 0;
+}
+.md > * {
+  max-width: 72ch;
+  margin: 0;
+}
+.summary .md p,
+.row-body .md p,
+.md p {
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+.entry-text.md {
+  white-space: normal;
+}
+.md-h {
+  color: var(--ink);
+  font-size: var(--text-md);
+  font-weight: 600;
+}
+.md ul,
+.md ol {
+  display: grid;
+  gap: 2px;
+  padding-left: 1.25rem;
+}
+.md code {
+  font: 400 0.92em / 1.4 var(--font-mono);
+}
+.md pre {
+  max-width: 100%;
+  padding: var(--space-2) var(--space-3);
+  overflow-x: auto;
+  background: var(--raised);
+}
+.md pre code {
+  white-space: pre;
+}
+.md blockquote {
+  padding-left: var(--space-3);
+  border-left: 2px solid var(--hairline);
+  color: var(--muted);
+}
+.md hr {
+  width: 100%;
+  border: 0;
+  border-top: 1px solid var(--hairline);
+}
+.md a {
+  color: var(--red-ink);
+  overflow-wrap: anywhere;
+}

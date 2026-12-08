@@ -9,6 +9,7 @@ import {
   type Store,
   type ToolArgs,
   type Room,
+  type RoomResultType,
   type RoomBudget,
   type RoomLifecycle,
   type RoomPhase,
@@ -574,7 +575,8 @@ export function createCore(store: Store): Core {
       }
     },
   };
-  // The owner's team is seated in the same transaction as the room. A goal makes it a conducted room: the lead is seated as host and the
+  const RESULT_TYPES: RoomResultType[] = ['debate', 'answer', 'build'];
+// The owner's team is seated in the same transaction as the room. A goal makes it a conducted room: the lead is seated as host and the
   // discussion starts by itself. Without one it is the local copy the participant client keeps of a room someone else shared.
   // No agent makes a room: a chat opens one with room_open, which reaches this command as the owner.
   c.register('room_create', (a, x) => store.transaction(() => {
@@ -590,6 +592,12 @@ export function createCore(store: Store): Core {
         throw new E('invalid_argument', 'A room with a goal needs a team of two to five agents that Converoom starts, one of them the lead');
       if (x.planTimerMs !== undefined && (!Number.isInteger(x.planTimerMs) || Number(x.planTimerMs) < 60000 || Number(x.planTimerMs) > 86400000))
         throw new E('invalid_argument', 'The plan timer is between one minute and one day');
+      if (x.resultType !== undefined && !RESULT_TYPES.includes(x.resultType as RoomResultType))
+        throw new E('invalid_argument', 'A room delivers a debate summary (debate), a written answer (answer) or a code change (build)');
+      if (x.resultType === 'build' && typeof x.repoId !== 'string') throw new E('project_folder', 'A code change needs a project folder that is a Git project', 409);
+      if (x.resultType !== undefined && x.resultType !== 'build' && x.repoId !== undefined)
+        throw new E('invalid_argument', 'Only a code change room builds in a repository; give a debate or answer room its folder to read instead');
+      if (x.resultType === 'debate' && x.planTimerMs !== undefined) throw new E('invalid_argument', 'A debate room has no plan, so it has no plan timer');
     }
     const r: Room = {
       id: randomUUID(),
@@ -607,7 +615,8 @@ export function createCore(store: Store): Core {
       policyVersion: 1,
       seq: 0,
       ...(goal !== undefined ? { flow: 2 as const, goal, startedAt: Date.now(),
-        ...(x.planTimerMs !== undefined ? { planTimerMs: Number(x.planTimerMs) } : {}), ...(typeof x.repoId === 'string' ? { repoId: x.repoId } : {}) } : {}),
+        ...(x.planTimerMs !== undefined ? { planTimerMs: Number(x.planTimerMs) } : {}), ...(typeof x.repoId === 'string' ? { repoId: x.repoId } : {}),
+        ...(x.resultType !== undefined ? { resultType: x.resultType as RoomResultType } : {}) } : {}),
     };
     store.put('room', r.id, r);
     store.put('policy', r.id + ':1', { roomId: r.id, version: 1, policy: r.policy });

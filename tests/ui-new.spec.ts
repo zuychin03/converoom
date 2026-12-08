@@ -39,7 +39,7 @@ const flow = test.extend<object, { pairedStates: Array<Awaited<ReturnType<Browse
 flow.beforeEach(async ({ request }) => {
   expect((await request.post(CONTROL + '/fresh')).ok()).toBe(true);
 });
-type Seed = { stage: 'discuss' | 'plan' | 'build' | 'result' | 'answer'; goal?: string; timerMs?: number; waiting?: boolean; blocked?: string; ask?: boolean; later?: number;
+type Seed = { stage: 'discuss' | 'plan' | 'build' | 'result' | 'answer' | 'debate' | 'debate-done'; goal?: string; timerMs?: number; waiting?: boolean; blocked?: string; ask?: boolean; later?: number;
   written?: boolean; people?: boolean; chat?: boolean; wake?: boolean; paused?: boolean; context?: boolean; tool?: boolean; woken?: boolean;
   stuck?: 'stopping' | 'unconfirmed' | 'stopped'; guest?: boolean; lost?: boolean };
 const seed = async (request: APIRequestContext, data: Seed) => {
@@ -77,7 +77,7 @@ flow('starts the first room from the form that is the page, at desktop and mobil
   const { project } = await (await request.get(CONTROL + '/folders')).json() as { project: string };
   await page.goto('/');
   await expect(page.getByRole('heading', { level: 1, name: 'New room' })).toBeVisible();
-  await expect(page.getByText('Enter a goal and start the room, and the suggested team writes a plan for your approval before anything is built.')).toBeVisible();
+  await expect(page.getByText('Enter a goal, choose what the room gives you, and start it. For an answer or a code change the team writes a plan for your approval first.')).toBeVisible();
   const rail = page.getByRole('complementary', { name: 'Rooms' });
   if (narrow(info)) await expect(rail).toBeHidden();
   else {
@@ -86,10 +86,10 @@ flow('starts the first room from the form that is the page, at desktop and mobil
   }
   await expect(page.getByRole('button', { name: 'Cancel' })).toHaveCount(0);
   await expect(page.getByRole('button', { name: /^All rooms/ })).toHaveCount(0);
-  const goal = page.getByRole('textbox', { name: 'Goal' }), folder = page.getByRole('textbox', { name: 'Project folder (optional)' });
+  const goal = page.getByRole('textbox', { name: 'Goal' }), folder = page.getByRole('textbox', { name: /^Project folder/ });
   const outcome = page.locator('#folder-outcome'), start = page.getByRole('button', { name: 'Start room' });
 
-  // A room needs a goal, and a folder that is not a Git project stops the start.
+  // A room needs a goal, and a code change needs a Git project.
   await start.click();
   await expect(page.getByRole('alert').filter({ hasText: 'Enter a goal' })).toBeVisible();
   await expect(goal).toBeFocused();
@@ -97,7 +97,11 @@ flow('starts the first room from the form that is the page, at desktop and mobil
   await goal.fill(goalText);
   await expect(page.getByText('Enter a goal', { exact: true })).toHaveCount(0);
   await expect(goal).not.toHaveAttribute('aria-invalid', 'true');
-  await expect(outcome).toHaveText('Result: a written answer');
+  await expect(outcome).toHaveText('');
+  await expect(folder).toHaveAccessibleName('Project folder (optional)');
+  await page.getByRole('radio', { name: /^Code change/ }).check();
+  await expect(folder).toHaveAccessibleName('Project folder');
+  await expect(outcome).toHaveText('Required for a code change');
   await folder.fill('notes');
   await expect(outcome).toHaveText('Choose a Git project folder');
   await start.click();
@@ -105,11 +109,11 @@ flow('starts the first room from the form that is the page, at desktop and mobil
   await expect(folder).toHaveAttribute('aria-invalid', 'true');
   await expect(page).toHaveURL(/\/$/);
   await folder.fill('');
-  await expect(outcome).toHaveText('Result: a written answer');
-  await expect(folder).not.toHaveAttribute('aria-invalid', 'true');
+  await expect(outcome).toHaveText('Required for a code change');
   await page.getByRole('button', { name: 'Choose folder' }).click();
   await expect(folder).toHaveValue(project);
   await expect(outcome).toHaveText('Result: a local branch');
+  await expect(folder).not.toHaveAttribute('aria-invalid', 'true');
 
   // The team comes from discovery: ready agents can be picked, the others say why not.
   const rows = page.locator('.team-row');
@@ -166,7 +170,7 @@ flow('starts the first room from the form that is the page, at desktop and mobil
   await expect(chips(page)).toHaveText(['Discussing']);
   const roomId = new URL(page.url()).searchParams.get('room')!;
   const state = await records(page, roomId);
-  expect(state.rooms.find((r) => r.id === roomId)).toMatchObject({ flow: 2, goal: goalText, planTimerMs: 900000, projectDir: project });
+  expect(state.rooms.find((r) => r.id === roomId)).toMatchObject({ flow: 2, goal: goalText, resultType: 'build', planTimerMs: 900000, projectDir: project });
   expect(state.seats.map((s) => [s.product, s.role, s.profile ?? null]).sort()).toEqual(
     [['claude', 'member', null], ['codex', 'host', { model: 'gpt-mini', effort: 'max' }], ['opencode', 'member', null]]);
   await expect(page.locator('.team').getByRole('button')).toHaveCount(3);
@@ -500,6 +504,186 @@ flow('requests changes on a written answer, which has no branch, checks or chang
   const events = (await records(page, roomId)).events;
   expect(events.find((e) => e.type === 'result.changes_requested')).toMatchObject({ data: { comment: 'Compare a third cache' } });
   await axe(page);
+  expect(errors).toEqual([]);
+});
+
+flow('reads a debate result with each agent\'s position and mark and asks one more round, at desktop and mobile', async ({ page, request }, info) => {
+  const errors = watch(page), goal = 'Debate result ' + info.project.name;
+  const { roomId } = await seed(request, { stage: 'debate-done', goal });
+  await openRoom(page, roomId, goal);
+  await expect(chips(page)).toHaveText(['Ready to review']);
+  if (narrow(info)) await expect(page.locator('.step-list summary')).toHaveText('ResultAll 5 stages done');
+  else {
+    const steps = page.getByRole('group', { name: 'All five stages are done' });
+    await expect(steps.locator('.step.done')).toHaveCount(5);
+    await expect(steps.locator('.step-btn')).toHaveText([/^Discuss/, /^Positions/, /^Summary/, /^Sign-off/, /^Result/]);
+  }
+  await expect(page.locator('.rp-folder')).toHaveCount(0);
+  await expect(page.getByRole('region', { name: 'Plan waiting for you' })).toHaveCount(0);
+  const card = page.getByRole('region', { name: 'Result' });
+  await expect(card.locator('.tag.advisory')).toHaveText('Discussion complete · Advisory');
+  await expect(card.locator('.summary .entry-meta')).toHaveText('Revised after corrections');
+  // The agents write Markdown, which reads formatted: no asterisks, and a list is a list.
+  await expect(card.locator('.summary .md strong').first()).toHaveText('Recommendation:');
+  await expect(card.locator('.summary .md li')).toHaveText(['Checked: the settings page reads the theme store.', 'Assumed: every browser reports the system theme.']);
+  await expect(card.locator('.summary')).not.toContainText('**');
+  const rows = card.locator('.positions .rows > li');
+  await expect(rows.locator('.row-title')).toHaveText(['Claude Code', 'Codex', 'OpenCode']);
+  await expect(rows.locator('.pos-rec')).toHaveText(['Gave its view as a message', 'Ship one theme setting with System as the default.', 'Ship it after the early script is measured.']);
+  await expect(rows.locator('summary .state')).toHaveText(['Wrote the summary', 'Fair', 'Correction']);
+  // A correction opens its row, so what the agent says the summary got wrong is in view.
+  await expect(rows.nth(2).locator('details')).toHaveAttribute('open', '');
+  await expect(rows.nth(2).locator('.pos-note')).toHaveText('Its correction: I said measure the script first, not that it is fine.');
+  await rows.nth(1).locator('summary').click();
+  await expect(rows.nth(1).locator('.row-body li')).toHaveText(['The settings page reuses its control.', 'No screen needs its own dark styles.']);
+  await expect(rows.nth(1).locator('.row-body')).toContainText('Checked: The settings page reads the theme store.');
+  await expect(rows.nth(1).locator('.row-body')).toContainText('Assumed: Every supported browser reports the system theme.');
+  await expect(card.locator('.card-actions button')).toHaveText(['One more round', 'Start a build room', 'Close room']);
+  await page.mouse.click(2, 2);
+  expect(await fits(page)).toBe(true);
+  await axe(page);
+  await shot(page, info, 'debate-result');
+
+  // One more round asks the agents a question; an empty one is not sent.
+  const more = card.getByRole('button', { name: 'One more round' }), question = card.getByRole('textbox', { name: 'Your follow-up question' });
+  await more.click();
+  await expect(question).toBeFocused();
+  await card.getByRole('button', { name: 'Ask' }).click();
+  await expect(card.getByRole('alert')).toHaveText('Enter your question');
+  await card.getByRole('button', { name: 'Cancel' }).click();
+  await expect(more).toBeFocused();
+  await more.click();
+  await question.fill('Would a theme per page change your view?');
+  await axe(page);
+  await card.getByRole('button', { name: 'Ask' }).click();
+  await expect(card).toBeHidden();
+  await expect(chips(page)).toHaveText(['Giving positions']);
+  await expect(page.getByRole('region', { name: 'Discussion' }).locator('.fold-meta')).toHaveText('Follow-up round');
+  const state = await records(page, roomId);
+  expect(state.events.find((e) => e.type === 'debate.followup')).toMatchObject({ data: { round: 1, question: 'Would a theme per page change your view?' } });
+  expect(state.turns.filter((turn) => turn.roomId === roomId && turn.status === 'queued')).toHaveLength(3);
+  expect(errors).toEqual([]);
+});
+
+flow('starts a build room from a debate\'s summary with the form filled in, at desktop and mobile', async ({ page, request }, info) => {
+  const errors = watch(page), goal = 'Debate to build ' + info.project.name;
+  expect((await request.post(CONTROL + '/agents')).ok()).toBe(true);
+  const { project } = await (await request.get(CONTROL + '/folders')).json() as { project: string };
+  const { roomId } = await seed(request, { stage: 'debate-done', goal });
+  await openRoom(page, roomId, goal);
+  await page.getByRole('region', { name: 'Result' }).getByRole('button', { name: 'Start a build room' }).click();
+  await expect(page.getByRole('heading', { level: 1, name: 'New room' })).toBeVisible();
+  await expect(page.getByRole('radio', { name: /^Code change/ })).toBeChecked();
+  await expect(page.getByRole('textbox', { name: 'Goal' })).toHaveValue(goal + '\n\nFrom the debate room\'s summary:\n**Recommendation:** ship one theme setting with System as the default, ' +
+    'after the early script is measured.\n\nStrongest objection: a large early script delays the first paint.\n\n- Checked: the settings page reads the theme store.\n' +
+    '- Assumed: every browser reports the system theme.\n\nNext step: measure the early script.');
+  // The debate's own team and lead, ready to build.
+  await expect(page.locator('.team-row')).toHaveCount(3);
+  await expect(page.getByLabel('Agent 1')).toHaveValue('claude');
+  await expect(page.getByRole('radio', { name: 'Claude Code leads' })).toBeChecked();
+  await expect(page.getByRole('combobox', { name: 'Plan approval' })).toBeVisible();
+  // A code change needs a Git project, so Start room asks for one.
+  const folder = page.getByRole('textbox', { name: 'Project folder', exact: true }), outcome = page.locator('#folder-outcome');
+  await expect(folder).toHaveAttribute('required', '');
+  await expect(outcome).toHaveText('Required for a code change');
+  await expect(outcome).not.toHaveClass(/state-warn/);
+  await page.getByRole('button', { name: 'Start room' }).click();
+  await expect(folder).toBeFocused();
+  await expect(folder).toHaveAttribute('aria-invalid', 'true');
+  await expect(outcome).toHaveClass(/state-warn/);
+  await page.mouse.click(2, 2);
+  expect(await fits(page)).toBe(true);
+  await axe(page);
+  await shot(page, info, 'debate-build');
+  await page.getByRole('button', { name: 'Choose folder' }).click();
+  await expect(outcome).toHaveText('Result: a local branch');
+  await page.getByRole('button', { name: 'Start room' }).click();
+  await expect(chips(page)).toHaveText(['Discussing']);
+  const id = new URL(page.url()).searchParams.get('room')!;
+  expect(id).not.toBe(roomId);
+  expect((await records(page, id)).rooms.find((r) => r.id === id)).toMatchObject({ resultType: 'build', projectDir: project });
+  expect(errors).toEqual([]);
+});
+
+flow('starts a debate room with no plan approval, reading a folder that is not a Git project, at desktop and mobile', async ({ page, request }, info) => {
+  const errors = watch(page), goal = 'Debate the cache ' + info.project.name;
+  expect((await request.post(CONTROL + '/agents')).ok()).toBe(true);
+  const { plain } = await (await request.get(CONTROL + '/folders')).json() as { plain: string };
+  await page.goto('/');
+  await expect(page.getByText('Enter a goal, choose what the room gives you, and start it. For an answer or a code change the team writes a plan for your approval first.')).toBeVisible();
+  const picker = page.getByRole('group', { name: 'Result' }), approval = page.getByRole('combobox', { name: 'Plan approval' });
+  await expect(picker.getByRole('radio')).toHaveCount(3);
+  await expect(page.getByRole('radio', { name: /^Written answer/ })).toBeChecked();
+  await expect(approval).toBeVisible();
+  await page.getByRole('radio', { name: /^Debate summary/ }).check();
+  await expect(approval).toHaveCount(0);
+  await page.getByRole('textbox', { name: 'Goal' }).fill(goal);
+  // Any folder that exists can be read; one that does not stops the start.
+  const folder = page.getByRole('textbox', { name: 'Project folder (optional)' }), outcome = page.locator('#folder-outcome');
+  await expect(folder).not.toHaveAttribute('required', '');
+  await folder.fill(plain + (plain.includes('\\') ? '\\' : '/') + 'nowhere');
+  await expect(outcome).toHaveText('That folder does not exist');
+  await page.getByRole('button', { name: 'Start room' }).click();
+  await expect(folder).toBeFocused();
+  await expect(folder).toHaveAttribute('aria-invalid', 'true');
+  await folder.fill(plain);
+  await expect(outcome).toHaveText('Agents can read this folder');
+  await expect(folder).not.toHaveAttribute('aria-invalid', 'true');
+  await page.mouse.click(2, 2);
+  expect(await fits(page)).toBe(true);
+  await axe(page);
+  await shot(page, info, 'new-debate');
+  await page.getByRole('button', { name: 'Start room' }).click();
+  await expect(page.getByRole('heading', { level: 1, name: goal })).toBeFocused();
+  await expect(chips(page)).toHaveText(['Discussing']);
+  if (narrow(info)) await expect(page.locator('.step-list summary')).toHaveText('DiscussStage 1 of 5');
+  else await expect(page.getByRole('group', { name: 'Stage 1 of 5: Discuss' }).locator('.step')).toHaveCount(5);
+  const roomId = new URL(page.url()).searchParams.get('room')!, room = (await records(page, roomId)).rooms.find((r) => r.id === roomId)!;
+  expect(room).toMatchObject({ resultType: 'debate', projectDir: plain });
+  expect([room.repoId, room.planTimerMs]).toEqual([undefined, undefined]);
+  // The next room starts as the last one did.
+  if (narrow(info)) await page.getByRole('button', { name: 'All rooms' }).click();
+  await page.getByRole('button', { name: 'New room' }).click();
+  await expect(page.getByRole('radio', { name: /^Debate summary/ })).toBeChecked();
+  await axe(page);
+  expect(errors).toEqual([]);
+});
+
+flow('shows a browser participant a shared debate room\'s advisory result with each agent\'s position, at desktop and mobile', async ({ page, request, browser }, info) => {
+  const errors = watch(page), goal = 'Shared debate ' + info.project.name, name = 'Debate guest ' + info.project.name;
+  const { roomId } = await seed(request, { stage: 'debate-done', goal });
+  const member = async (action: string) => (await (await request.post(CONTROL + '/member', { data: { roomId, action, name } })).json()) as { code?: string };
+  const { code } = await member('invite');
+  const context = await browser.newContext({ viewport: page.viewportSize()!, storageState: UNPAIRED });
+  const shared = await context.newPage();
+  shared.on('pageerror', (e) => errors.push(e.message));
+  shared.on('console', (m) => { if (m.type() === 'error' && m.text().includes('Content Security Policy')) errors.push(m.text()); });
+  try {
+    await shared.goto(ADDRESS + '/shared');
+    await shared.getByLabel('Shared room ID').fill(roomId);
+    await shared.getByLabel('Invitation code').fill(code!);
+    await shared.getByRole('button', { name: 'Redeem invitation' }).click();
+    await expect(shared.getByRole('heading', { name: 'Confirmation pending' })).toBeVisible();
+    await member('confirm');
+    await expect(shared.getByRole('heading', { level: 1, name: goal })).toBeVisible({ timeout: 15000 });
+    if (narrow(info)) await expect(shared.locator('.step-list summary')).toHaveText('ResultAll 5 stages done');
+    else await expect(shared.getByRole('group', { name: 'All five stages are done' }).locator('.step.done')).toHaveCount(5);
+    const card = shared.getByRole('region', { name: 'Result' });
+    await expect(card.locator('.tag.advisory')).toHaveText('Discussion complete · Advisory');
+    await expect(card.locator('.summary .md strong').first()).toHaveText('Recommendation:');
+    await expect(card.locator('.summary .entry-meta')).toHaveText('Revised after corrections');
+    const rows = card.locator('.positions .rows > li');
+    await expect(rows.locator('.row-title')).toHaveText(['Claude Code', 'Codex', 'OpenCode']);
+    await expect(rows.locator('summary .state')).toHaveText(['Wrote the summary', 'Fair', 'Correction']);
+    await expect(rows.nth(2).locator('.pos-note')).toHaveText('Its correction: I said measure the script first, not that it is fine.');
+    // The owner's decisions stay the owner's: a participant has no follow-up, build room or close.
+    for (const label of ['One more round', 'Start a build room', 'Close room']) await expect(shared.getByRole('button', { name: label, exact: true })).toHaveCount(0);
+    expect(await shared.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
+    await axe(shared);
+    await shared.screenshot({ path: `.artifacts/screenshots/new-${info.project.name}-debate-participant.png`, fullPage: true });
+  } finally {
+    await context.close();
+  }
   expect(errors).toEqual([]);
 });
 
@@ -852,9 +1036,10 @@ flow('says why a Git project is refused and blocks the start until the folder ch
   expect((await request.post(CONTROL + '/agents')).ok()).toBe(true);
   const { secret } = await (await request.get(CONTROL + '/folders')).json() as { secret: string };
   await page.goto('/');
-  const goal = page.getByRole('textbox', { name: 'Goal' }), folder = page.getByRole('textbox', { name: 'Project folder (optional)' });
+  const goal = page.getByRole('textbox', { name: 'Goal' }), folder = page.getByRole('textbox', { name: /^Project folder/ });
   const outcome = page.locator('#folder-outcome'), reason = page.locator('#folder-reason');
   await goal.fill('Read the refused folder ' + info.project.name);
+  await page.getByRole('radio', { name: /^Code change/ }).check();
   // The folder is a Git project, but it tracks a .env file, and the engine's own reason says so.
   await folder.fill(secret);
   await expect(outcome).toHaveText('This folder needs a change');
@@ -871,7 +1056,10 @@ flow('says why a Git project is refused and blocks the start until the folder ch
   expect((await records(page)).rooms.filter((r) => r.flow === 2)).toEqual([]);
   await folder.fill('');
   await expect(reason).toHaveCount(0);
-  await expect(outcome).toHaveText('Result: a written answer');
+  await expect(outcome).toHaveText('Required for a code change');
+  // A written answer needs no folder, so choosing it ends the folder's error.
+  await page.getByRole('radio', { name: /^Written answer/ }).check();
+  await expect(outcome).toHaveText('');
   await expect(folder).not.toHaveAttribute('aria-invalid', 'true');
   await axe(page);
   expect(errors).toEqual([]);
@@ -1952,9 +2140,9 @@ flow('lets a browser participant read a conducted room at /shared, give consent 
     expect(await wide()).toBe(true);
     await axe(shared);
     await full('room');
-    // What the owner decides reaches the page by itself.
+    // What the owner decides reaches the page by itself. The plan is a written answer, so its parts are written, not built.
     await member('approve');
-    await expect(state).toHaveText(['Building'], { timeout: 15000 });
+    await expect(state).toHaveText(['Writing'], { timeout: 15000 });
     await expect(shared.getByRole('region', { name: 'Parts' }).locator('.rows .state')).toHaveText(['Waiting its turn', 'Waiting its turn']);
     await expect(plan).toHaveCount(0);
 

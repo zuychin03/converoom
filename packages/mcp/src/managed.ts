@@ -12,6 +12,8 @@ export const MANAGED_TOOLS = new Set([
   'plan_submit',
   // The daemon accepts a verdict only from the reviewer the plan names for that submission.
   'review_verdict', 'artefact_diff',
+  // A debate room takes these only from a seat in its own turn of the round that asks for them.
+  'position_submit', 'summary_mark',
 ]);
 export interface ManagedScope {
   roomId: string;

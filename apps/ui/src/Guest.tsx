@@ -2,7 +2,9 @@ import { useEffect, useId, useState, type ReactNode } from 'react';
 import { Clock, Globe } from 'lucide-react';
 import { isRecord, string, type RecordData } from './api.js';
 import { Chev, ErrorNotice, SeatCode, State, Status, TimeLeft, type Run } from './components.js';
-import { awayWord, consentArgs, consentView, guestState, guestView, partsMeta, planMeta } from './conduct.js';
+import { acceptedCount, awayWord, consentArgs, consentView, guestState, guestView, partsMeta, planMeta } from './conduct.js';
+import { DebateResult } from './Debate.js';
+import { Markdown } from './Markdown.js';
 import type { Kind } from './model.js';
 import { fmtClock, num } from './model.js';
 import { Band, Checks, PartRows, type SeatBook } from './RoomPage.js';
@@ -14,16 +16,17 @@ import { Hint, TipBox, tipProps } from './Tip.js';
 export function ConductedRead({ room, mine, wide, away }: { room: RecordData; mine: (seat: RecordData) => boolean; wide: boolean; away?: [Kind, string] }) {
   const view = guestView(room, mine, away), { state: s, plan, parts, result } = view;
   const seats: SeatBook = { name: (id) => view.names[id] ?? 'An agent', tag: (id) => (view.mine.includes(id) ? 'Yours' : '') };
-  const waitingPlan = !s.ended && s.stage === 2 && !!plan, working = (s.stage === 3 || s.stage === 4 || s.stage === 5) && !!plan, done = s.stage === 6 && !!result;
+  const waitingPlan = !s.ended && s.stage === 2 && !!plan, working = (s.stage === 3 || s.stage === 4 || s.stage === 5) && !!plan, done = s.stage === s.count && !!result;
+  const answer = s.type === 'answer';
   const timer = plan && num(plan, 'heldAt') === undefined ? num(plan, 'autoApproveAt') : undefined;
   const planBody = plan && <><p className="card-text">{string(plan, 'summary')}</p><Checks plan={plan} /></>;
-  const accepted = parts.filter((p) => p.label === 'Accepted').length, leftOut = parts.filter((p) => p.label === 'Left out').length;
+  const accepted = acceptedCount(parts), leftOut = parts.filter((p) => p.label === 'Left out').length;
   const folds: [string, string, ReactNode][] = [
-    ...(plan && parts.length && (done || (!waitingPlan && !working)) ? [['Parts', partsMeta(parts, done), <PartRows parts={parts} seats={seats} mode={done ? 'done' : 'plan'} />] as [string, string, ReactNode]] : []),
+    ...(plan && parts.length && (done || (!waitingPlan && !working)) ? [['Parts', partsMeta(parts, done, answer), <PartRows parts={parts} seats={seats} mode={done ? 'done' : 'plan'} answer={answer} />] as [string, string, ReactNode]] : []),
     ...(plan && !waitingPlan ? [['Plan', planMeta(plan), planBody] as [string, string, ReactNode]] : [])];
   return (
     <>
-      <Band key={s.stage} team={view.team} s={s} answer={view.answer} wide={wide} guest />
+      <Band key={s.stage} team={view.team} s={s} wide={wide} guest />
       {view.skips.length > 0 && <div className="skips">{view.skips.map((text) => <p key={text} className="quiet-line">{text}</p>)}</div>}
       {waitingPlan && (
         <section className="card" aria-label="Plan">
@@ -33,17 +36,18 @@ export function ConductedRead({ room, mine, wide, away }: { room: RecordData; mi
             {timer !== undefined && <span className="card-end"><span className="clock"><Clock size={13} aria-hidden="true" />Approves itself in <TimeLeft until={timer} /></span></span>}
           </div>
           <p className="card-text">{string(plan, 'summary')}</p>
-          <div><PartRows parts={parts} seats={seats} mode="plan" /></div>
+          <div><PartRows parts={parts} seats={seats} mode="plan" answer={answer} /></div>
           <Checks plan={plan} />
         </section>
       )}
       {working && (
         <section aria-label="Parts">
-          <div className="block-head"><h2 className="section-label">Parts</h2><span className="fold-meta">{partsMeta(parts, false)}</span></div>
-          <PartRows parts={parts} seats={seats} mode="work" />
+          <div className="block-head"><h2 className="section-label">Parts</h2><span className="fold-meta">{partsMeta(parts, false, answer)}</span></div>
+          <PartRows parts={parts} seats={seats} mode="work" answer={answer} />
         </section>
       )}
-      {done && (
+      {done && result.debate && <DebateResult view={result.debate} tag={(id) => (view.mine.includes(id) ? 'Yours' : '')} />}
+      {done && !result.debate && (
         <section className={`card${result.checks.length ? ' checked' : ''}`} aria-label="Result">
           <div className="card-head"><h2 className="card-title">Result</h2><span className="card-end"><span className="num">{fmtClock(result.at)}</span></span></div>
           <dl className="facts">
@@ -53,7 +57,7 @@ export function ConductedRead({ room, mine, wide, away }: { room: RecordData; mi
                 <dd><code>{result.branch}</code></dd>
               </div>
             )}
-            {parts.length > 0 && <div><dt>Parts</dt><dd>{accepted} accepted{leftOut > 0 && <State kind="fail">{leftOut} left out</State>}</dd></div>}
+            {parts.length > 0 && <div><dt>Parts</dt><dd>{accepted} {answer ? 'reviewed' : 'accepted'}{leftOut > 0 && <State kind="fail">{leftOut} left out</State>}</dd></div>}
             {result.kind === 'build' && result.checks.length === 0 && <div><dt>Checks</dt><dd><State kind={result.tested ? 'ok' : 'warn'}>{result.tested ? 'Passed' : 'Not tested'}</State></dd></div>}
           </dl>
           {result.checks.length > 0 && (
@@ -68,7 +72,7 @@ export function ConductedRead({ room, mine, wide, away }: { room: RecordData; mi
               <div className="entry-head">
                 {result.leadId && <SeatCode id={result.leadId} />}<span className="entry-author">{seats.name(result.leadId)}</span><span className="tag">Lead</span>
               </div>
-              {result.summary.map((text, i) => <p key={i}>{text}</p>)}
+              <Markdown text={result.text} />
             </div>
           )}
         </section>

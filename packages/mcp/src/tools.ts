@@ -45,6 +45,8 @@ const mutationNames = new Set([
   'seat_detach',
   'plan_submit',
   'review_verdict',
+  'position_submit',
+  'summary_mark',
   'room_open',
 ]);
 const corpus: Record<string, { required: string[]; fields?: Record<string, unknown> }> = {
@@ -120,6 +122,17 @@ const corpus: Record<string, { required: string[]; fields?: Record<string, unkno
   session_context_get: { required: ['roomId', 'slug'], fields: { slug: { ...small, maxLength: 128 } } },
   shared_artefact_get: { required: ['roomId', 'artefactId'] },
   shared_artefact_list: { required: ['roomId'] },
+  // A debate room: an agent's position at the end of a round, and its mark on the lead's summary of its view.
+  position_submit: {
+    required: ['roomId', 'recommendation', 'reasons'],
+    fields: { recommendation: { ...string, maxLength: 500 }, reasons: { ...string, maxLength: 1500 },
+      checked: { type: 'string', maxLength: 1000, description: 'What you verified, in the folder or the discussion.' },
+      assumed: { type: 'string', maxLength: 1000, description: 'What you did not verify.' } },
+  },
+  summary_mark: {
+    required: ['roomId', 'fair'],
+    fields: { fair: { type: 'boolean' }, note: { type: 'string', maxLength: 600, description: 'Required when fair is false: what the summary gets wrong about your view.' } },
+  },
   review_verdict: {
     required: ['roomId', 'manifestId', 'verdict', 'reason'],
     fields: { verdict: { type: 'string', enum: ['accept', 'reject'] }, reason: string },
@@ -151,7 +164,10 @@ const corpus: Record<string, { required: string[]; fields?: Record<string, unkno
         items: { type: 'object', additionalProperties: false, required: ['product'],
         properties: { product: { type: 'string', enum: [...PRODUCT_IDS] }, model: { ...small, maxLength: 128 }, effort: { type: 'string', enum: [...EFFORTS] },
           lead: { type: 'boolean' } } } },
-      projectDir: { ...string, maxLength: 1024, description: 'Optional: the full path of the Git project the team builds in. Without it the room ends with a written answer.' },
+      resultType: { type: 'string', enum: ['debate', 'answer', 'build'], description: 'Optional: what the room delivers. debate: the agents discuss and the lead writes a summary they check, ' +
+        'with no plan and no approval; answer: a written answer from an approved plan; build: a code change on a new local branch of projectDir.' },
+      projectDir: { ...string, maxLength: 1024, description: 'Optional: the full path of a folder. For build it is the Git project the team changes; for debate and answer the agents only read it. ' +
+        'With no resultType, a folder lets the lead plan a build and no folder ends with a written answer.' },
     },
   },
   runtime_capabilities: { required: [] },

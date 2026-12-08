@@ -113,7 +113,13 @@ export function Shell({ state, roomId, view, opening, go, run, read, readRoom, l
   const suggested = emptyDraft(state?.discovery ?? null);
   // A turn asked of one of the owner's agents in someone else's room waits in Settings, so its button says so.
   const asks = state ? connectionsNeed(connectionViews(state, now)) : 0;
-  const shown = draft ?? (!first && last && last.team.length >= 2 ? { ...suggested, team: last.team, lead: last.lead, preset: 'last' } : suggested);
+  const lastType = string(newest ?? {}, 'resultType'), remembered = lastType === 'debate' || lastType === 'build' ? { result: lastType as Draft['result'] } : {};
+  const shown = draft ?? (!first && last && last.team.length >= 2 ? { ...suggested, ...remembered, team: last.team, lead: last.lead, preset: 'last' } : { ...suggested, ...remembered });
+  // A debate's summary carried into a new room that plans and builds: the form opens filled in, and the owner adds the folder and starts it.
+  const startBuild = (goal: string, team: { team: TeamSeat[]; lead: number }) => {
+    setDraft({ ...suggested, goal, result: 'build', ...(team.team.length >= 2 ? team : {}), preset: '', changed: true });
+    toNew();
+  };
   const row = (r: RecordData) => {
     const id = string(r, 'id'), s = listState(roomState(state!, r, now));
     return (
@@ -179,7 +185,7 @@ export function Shell({ state, roomId, view, opening, go, run, read, readRoom, l
           ) : guest ? <GuestRoomPage key={roomId} connection={guest} run={run} wide={wide} back={back(true)} />
             : !room ? null
               : opening ? <div className="boot" role="status"><p>Opening room…</p></div>
-                : <RoomPage key={roomId} room={room} state={state} run={run} read={read} wide={wide} back={back(true)} loadEarlier={loadEarlier} />}
+                : <RoomPage key={roomId} room={room} state={state} run={run} read={read} wide={wide} back={back(true)} loadEarlier={loadEarlier} startBuild={startBuild} />}
       </main>
     </div>
   );

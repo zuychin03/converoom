@@ -694,9 +694,15 @@ export async function createRuntime(
   // and `seated` right after, before the runtime's next tick can start the discussion.
   const openRoom = async (by: Actor, x: ToolArgs, seats: ToolArgs[], folder: string | undefined, before = () => {}, seated: (room: Room) => Promise<void> = async () => {}) => {
     const goal = requiredString(x, 'goal', 8000);
-    const repo = folder ? await core.dispatch(by, 'repo_register', { path: folder, clientKey: 'room-open:' + randomUUID() }) as { id: string } : undefined;
+    const type = x.resultType ?? undefined;
+    if (type !== undefined && type !== 'debate' && type !== 'answer' && type !== 'build')
+      throw new ConveroomError('invalid_argument', 'A room delivers a debate summary (debate), a written answer (answer) or a code change (build)');
+    if (type === 'build' && !folder) throw new ConveroomError('project_folder', 'A code change needs a project folder. Choose the Git project the team builds in', 409);
+    // A debate or answer room only reads its folder, so the folder need not be a Git project and is not registered as one.
+    const repo = folder && type !== 'debate' && type !== 'answer'
+      ? await core.dispatch(by, 'repo_register', { path: folder, clientKey: 'room-open:' + randomUUID() }) as { id: string } : undefined;
     before();
-    const room = await core.dispatch(by, 'room_create', { goal, seats, workflow: repo ? 'coding' : 'discussion',
+    const room = await core.dispatch(by, 'room_create', { goal, seats, workflow: repo ? 'coding' : 'discussion', ...(type ? { resultType: type } : {}),
       ...(typeof x.title === 'string' && x.title.trim() ? { title: x.title } : {}),
       ...(x.planTimerMs === undefined || x.planTimerMs === null ? {} : { planTimerMs: x.planTimerMs }), ...(repo ? { repoId: repo.id } : {}) }) as Room;
     await seated(room);
@@ -711,7 +717,9 @@ export async function createRuntime(
     ...(runtime.url ? { appUrl: runtime.url + '/?room=' + encodeURIComponent(room.id) } : {}),
     team: store.list<Seat>('seat', { roomId: room.id }).filter((s) => s.mode === 'managed' && s.role !== 'observer' && s.status !== 'left')
       .map((s) => ({ seatId: s.id, name: s.name, product: s.product, ...s.profile, ...(s.id === room.hostSeatId ? { lead: true } : {}) })),
-    note: 'The agents now discuss the goal and the lead writes a plan. The plan then waits for the owner\'s approval in Converoom, which only the owner can give.',
+    note: room.resultType === 'debate'
+      ? 'The agents now discuss the goal, the lead writes a summary and the other agents check how it describes them. A debate room has no plan, so nothing waits for the owner\'s approval.'
+      : 'The agents now discuss the goal and the lead writes a plan. The plan then waits for the owner\'s approval in Converoom, which only the owner can give.',
   });
   const openFromChat = async (a: Actor, x: ToolArgs) => {
     const me = ownerIdentity(store);

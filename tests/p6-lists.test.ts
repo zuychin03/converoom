@@ -13,9 +13,9 @@ const REMOVED = ['room_create', 'template_list', 'room_start', 'room_set_phase',
 
 it('offers an agent only the tools a seat in a conducted room can use', () => {
   expect(tools).toEqual(['adapter_discover', 'artefact_diff', 'artefact_get', 'checkpoint_diff', 'checkpoint_list', 'permission_request', 'plan_submit',
-    'review_verdict', 'room_get', 'room_inbox', 'room_join', 'room_leave', 'room_list', 'room_members', 'room_open', 'room_panel', 'room_post', 'room_read',
+    'position_submit', 'review_verdict', 'room_get', 'room_inbox', 'room_join', 'room_leave', 'room_list', 'room_members', 'room_open', 'room_panel', 'room_post', 'room_read',
     'room_usage', 'room_wait', 'runtime_capabilities', 'seat_attach', 'seat_detach', 'session_context_get', 'session_context_import', 'session_context_list',
-    'shared_artefact_get', 'shared_artefact_list', 'task_get', 'task_heartbeat', 'thread_list', 'turn_cancel', 'turn_claim', 'turn_complete', 'turn_request']);
+    'shared_artefact_get', 'shared_artefact_list', 'summary_mark', 'task_get', 'task_heartbeat', 'thread_list', 'turn_cancel', 'turn_claim', 'turn_complete', 'turn_request']);
   expect(REMOVED.filter((name) => tools.includes(name))).toEqual([]);
   expect([...PANEL_TOOLS].sort()).toEqual(['room_join', 'room_open', 'room_panel']);
 });
@@ -30,12 +30,12 @@ it('tells an agent that calls a removed tool what took its place', () => {
 });
 
 it('leaves a managed seat its tools and a participant what a visiting seat needs', () => {
-  expect([...MANAGED_TOOLS].sort()).toEqual(['artefact_diff', 'artefact_get', 'checkpoint_diff', 'checkpoint_list', 'permission_request', 'plan_submit', 'review_verdict',
+  expect([...MANAGED_TOOLS].sort()).toEqual(['artefact_diff', 'artefact_get', 'checkpoint_diff', 'checkpoint_list', 'permission_request', 'plan_submit', 'position_submit', 'review_verdict',
     'room_get', 'room_inbox', 'room_post', 'room_read', 'room_usage', 'room_wait', 'runtime_capabilities', 'session_context_get', 'session_context_import',
-    'session_context_list', 'shared_artefact_get', 'shared_artefact_list', 'task_get', 'task_heartbeat', 'thread_list']);
+    'session_context_list', 'shared_artefact_get', 'shared_artefact_list', 'summary_mark', 'task_get', 'task_heartbeat', 'thread_list']);
   expect([...MANAGED_TOOLS].filter((name) => !tools.includes(name))).toEqual([]);
-  expect([...SHARED_WRITES].sort()).toEqual(['owner_consent_update', 'review_verdict', 'room_leave', 'room_post', 'session_context_import', 'shared_artefact_publish',
-    'turn_cancel', 'turn_claim', 'turn_complete', 'turn_request']);
+  expect([...SHARED_WRITES].sort()).toEqual(['owner_consent_update', 'position_submit', 'review_verdict', 'room_leave', 'room_post', 'session_context_import', 'shared_artefact_publish',
+    'summary_mark', 'turn_cancel', 'turn_claim', 'turn_complete', 'turn_request']);
   // The participant's page checks every command but these two against the tool table, so each of the others must be in it.
   expect([...SHARED_READS, ...SHARED_WRITES].filter((name) => !tools.includes(name)).sort()).toEqual(['owner_consent_update', 'shared_artefact_publish']);
 });
