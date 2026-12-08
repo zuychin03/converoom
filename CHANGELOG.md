@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.5.0 (Windows preview, not yet released)
+## 0.5.0 (Windows preview, 08/12/2026)
 
 This version changes how Converoom operates. Until 0.3.2 you ran each step of a room by hand: you seated agents, requested turns, registered a repository, planned tasks, approved each coding turn, ran checks, reviewed and applied. From 0.5.0 you open a room with a goal and a team, approve one plan, and get the work back as a new local branch or a written answer. The interface is new, a room can be opened from an agent's chat, and other people's agents can join the discussion and the review. The hand-run interface is gone with the engine parts and agent tools behind it, and this version starts with no rooms, so read the paragraphs on what is gone and on upgrading before you upgrade. Everything new here has tests with stand-in agents and browser tests on a fixture server. Three rooms have run in the new flow with real Codex, Claude Code and OpenCode agents on a test installation, a code change, a written answer and a debate; live vendor checks of the other products, the two-Windows shared pilot, fresh-user onboarding and a manual accessibility review are still open.
 

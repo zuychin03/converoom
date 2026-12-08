@@ -92,7 +92,7 @@ writeFileSync(
       schemaVersion: 1,
       assets,
       version: meta.version,
-      date: '11/11/2026',
+      date: '08/12/2026',
       status: 'Windows 0.5.0 preview; live vendor acceptance, the real shared-room pilot and mandatory acceptance gates remain open',
       supportedPreview: { os: 'Windows 11', arch: 'x64', node: '>=24.14', testedNode: ['24.22.2', '26.13.0'] },
       lockfile: 'npm-shrinkwrap.json',
