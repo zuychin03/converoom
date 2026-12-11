@@ -5,7 +5,7 @@ import { join } from 'node:path';
 import { createRuntime } from '../apps/daemon/src/runtime.js';
 import { connectRoom } from '../packages/remote/src/client.js';
 import { createServer as tlsServer, request as tlsRequest, Agent } from 'node:https';
-import { request as proxyRequest } from 'node:http';
+import { createServer as createHttpServer, request as proxyRequest } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { createHash } from 'node:crypto';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
@@ -245,7 +245,7 @@ it('completes durable participant OAuth and agent registration over verified TLS
   try {
     const prepared = await participant.core.dispatch(local, 'remote_connection_prepare', { origin, remoteRoomId: room.id, product: 'claude' }) as { connectionId: string; authorizationUrl: string };
     const q = new URL(prepared.authorizationUrl).searchParams;
-    const request = server!.auth.begin(client.client_id, { redirectUri: client.redirect_uris[0], state: q.get('state')!,
+    const request = server!.auth.begin(client.client_id, { redirectUri: q.get('redirect_uri')!, state: q.get('state')!,
       codeChallenge: q.get('code_challenge')!, scopes: ['room:' + room.id], resource: new URL(origin + '/mcp') });
     const callback = server!.auth.approve(request.id, b);
     const result = await fetch(callback);
@@ -284,6 +284,34 @@ it('completes durable participant OAuth and agent registration over verified TLS
     await participant.core.dispatch(local, 'remote_refresh', { connectionId: prepared.connectionId });
     expect(renewals).toBe(4);
   } finally { await participant.stop(); await rm(dir, { recursive: true, force: true }); }
+});
+it('connects a participant whose registered callback port is taken through a port the system picks, and says so', async () => {
+  await server!.close(); server = await createSharedServer(core, { enabled: true, origin, clients: [client], port: 0, roomTools: true });
+  // Another program holds the port, or Windows reserves it, which refuses this listen as well.
+  const holder = createHttpServer();
+  await new Promise<void>((resolve) => { holder.once('error', () => resolve()); holder.listen(50181, '127.0.0.1', resolve); });
+  const dir = await mkdtemp(join(tmpdir(), 'converoom-oauth-port-'));
+  const participant = await createRuntime(dir, { noScheduler: true, remoteFetch: tlsFetch, remoteTransport: (c, credentials) => connectRoom(c, credentials, tlsFetch) });
+  const local: Actor = { kind: 'human', ownerId: 'participant-local', principalId: 'participant-human' };
+  participant.core.store.put('identity', 'human', local);
+  try {
+    const prepared = await participant.core.dispatch(local, 'remote_connection_prepare', { origin, remoteRoomId: room.id, product: 'claude' }) as
+      { connectionId: string; authorizationUrl: string; callbackPort: number; callbackNote?: string };
+    expect(prepared.callbackPort).not.toBe(50181);
+    expect(prepared.callbackNote).toBe(`Port 50181 is taken on this computer, so Converoom waits for the approval on port ${prepared.callbackPort}. ` +
+      'The room\'s Converoom must be 0.6.0 or later to send it there.');
+    const q = new URL(prepared.authorizationUrl).searchParams;
+    expect(q.get('redirect_uri')).toBe(`http://127.0.0.1:${prepared.callbackPort}/oauth/callback`);
+    const request = server!.auth.begin(client.client_id, { redirectUri: q.get('redirect_uri')!, state: q.get('state')!,
+      codeChallenge: q.get('code_challenge')!, scopes: ['room:' + room.id], resource: new URL(origin + '/mcp') });
+    const callback = server!.auth.approve(request.id, b);
+    expect(new URL(callback).port).toBe(String(prepared.callbackPort));
+    expect((await fetch(callback)).status).toBe(200);
+    expect(participant.core.store.get<Record<string, unknown>>('remote_connection', prepared.connectionId)).toMatchObject({ status: 'connected', product: 'claude' });
+  } finally {
+    await participant.stop(); await rm(dir, { recursive: true, force: true });
+    if (holder.listening) await new Promise<void>((resolve) => holder.close(() => resolve()));
+  }
 });
 it('serves scoped MCP resources and read-only review prompts without arbitrary identifiers', async () => {
   await server!.close(); server = await createSharedServer(core, { enabled: true, origin, clients: [client], port: 0, roomTools: true });

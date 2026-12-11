@@ -283,6 +283,9 @@ export async function createRuntime(
     let bridge: Awaited<ReturnType<typeof managedBridge>> | undefined;
     let nativeStartupBegan = false, promptSent = false, startupStopped = false, attemptRan = false;
     let unpublished: string | undefined;
+    // P5: the tokens the vendor reported for the turn go on its record, and with how long it ran on the event that ends it.
+    const reported = () => { const usage = entry.session?.usage?.(); return usage ? { usage } : {}; };
+    const spent = (current: Turn) => ({ ...(current.startedAt ? { durationMs: Date.now() - current.startedAt } : {}), ...reported() });
     try {
       let cwd = join(dataDir, 'sessions', s.id);
       await mkdir(cwd, { recursive: true });
@@ -422,8 +425,8 @@ export async function createRuntime(
       ]).finally(() => clearTimeout(timer));
       const current = store.get<Turn>('turn', t.id)!;
       if (current.status === 'cancelling') {
-        store.put('turn', t.id, { ...current, status: 'cancelled' });
-        emit(t, 'turn.cancelled', { turnId: t.id });
+        store.put('turn', t.id, { ...current, status: 'cancelled', ...reported() });
+        emit(t, 'turn.cancelled', { turnId: t.id, ...spent(current) });
       } else if (current.status === 'running' && currentTurnAuthority(store, current) && store.get<Room>('room', t.roomId)?.lifecycle === 'active') {
         unpublished = answer;
         const response = await core.dispatch(
@@ -437,8 +440,8 @@ export async function createRuntime(
           },
         ) as { id: string };
         unpublished = undefined;
-        store.put('turn', t.id, { ...current, status: 'completed', completedAt: Date.now(), responseEventId: response.id });
-        emit(t, 'turn.completed', { turnId: t.id });
+        store.put('turn', t.id, { ...current, status: 'completed', completedAt: Date.now(), responseEventId: response.id, ...reported() });
+        emit(t, 'turn.completed', { turnId: t.id, ...spent(current) });
       } else if (current.status === 'running') {
         store.put('turn', t.id, { ...current, status: 'uncertain', error: 'Turn authority withdrawn before publication' });
         emit(t, 'turn.uncertain', { turnId: t.id });
@@ -479,8 +482,9 @@ export async function createRuntime(
               ? 'Nothing was sent to the agent. Change or clear the seat\'s model and effort, then request the turn again.'
               : 'Work preserved. Wait, sign in natively or explicitly reassign. No API/provider fallback.',
         ...(unpublished ? { retainedAnswer: retainAnswer(unpublished) } : {}),
+        ...reported(),
       });
-      emit(t, 'turn.' + status, { turnId: t.id, error: message, failure, ...(unpublished ? { answerRetained: true } : {}) });
+      emit(t, 'turn.' + status, { turnId: t.id, error: message, failure, ...(unpublished ? { answerRetained: true } : {}), ...spent(current) });
       // A turn refused before its agent started in the clone locks the attempt. One that ran is settled below, where its work
       // is kept once its process stop is confirmed.
       if (attempt && !attemptRan) {

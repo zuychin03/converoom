@@ -377,8 +377,6 @@ it('offers room_open to a connected agent over HTTP with its bounds, and to no m
     .toMatchObject({ code: 'invalid_argument', message: expect.stringMatching(/^Only the owner sets a plan timer, in Converoom/) });
   for (const name of ['plan_approve', 'plan_return', 'plan_wait', 'plan_hold', 'result_request_changes', 'conductor_retry'])
     expect([name, (await post(name, { roomId: answer.roomId, clientKey: name })).json().error.code]).toEqual([name, 'unknown_command']);
-  expect((await post('room_close', { roomId: answer.roomId, clientKey: 'close' })).json().error).toMatchObject({ code: 'unknown_command',
-    message: 'room_close was removed in 0.5.0. Only the owner pauses, resumes or closes a room, in Converoom' });
 
   // A managed seat's credential, which lives for one turn in one room, cannot open a room.
   const lead = seats(answer.roomId).find((s) => s.role === 'host')!, scoped = issueBridgeCredential(runtime, 'codex');

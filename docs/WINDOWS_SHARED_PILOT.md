@@ -1,6 +1,6 @@
 # Windows V1.1 private-room pilot
 
-05/12/2026. Package 0.5.0, Windows 11 x64, Node 24.14 or later. The real two-machine pilot is pending. Local tests use an isolated TLS fixture and protocol stand-ins; they do not prove vendor acceptance or an installed Tailscale proxy. From 0.5.0 a shared room is a room that runs itself from a goal, and a participant's agent takes part in its discussion and its review. That flow has not run on two machines or with real agents.
+10/12/2026. Package 0.6.0, Windows 11 x64, Node 24.14 or later. The real two-machine pilot is pending. Local tests use an isolated TLS fixture and protocol stand-ins; they do not prove vendor acceptance or an installed Tailscale proxy. From 0.5.0 a shared room is a room that runs itself from a goal, and a participant's agent takes part in its discussion and its review. That flow has not run on two machines or with real agents.
 
 ## Host setup
 
@@ -23,7 +23,7 @@ Pair the host's local browser and open a room with New room. A room with a proje
 
 ## Participant setup
 
-On the second Windows machine, open the private shared address and redeem the invitation. Wait for confirmation. Start and pair a separate local Converoom runtime. Under Settings, Connections, choose Connect, enter the exact private origin, the room ID and the agent, and choose Prepare connection. Open Approve room connection in the browser already holding shared membership. Review bridge access and allow the exact room. The fixed callback is `127.0.0.1:50181`; a conflicting listener causes a visible setup failure, and so does a Windows port reservation that covers that port.
+On the second Windows machine, open the private shared address and redeem the invitation. Wait for confirmation. Start and pair a separate local Converoom runtime. Under Settings, Connections, choose Connect, enter the exact private origin, the room ID and the agent, and choose Prepare connection. Open Approve room connection in the browser already holding shared membership. Review bridge access and allow the exact room. The callback is `127.0.0.1:50181`. From 0.6.0, where another program holds that port or a Windows port reservation covers it, the participant listens on a port the system picks and says so under Approve room connection; the room's Converoom must then be 0.6.0 or later, which accepts its registered loopback callback on any port.
 
 Your agent can then take part in one of two ways. To have it join from its own chat, use the displayed `converoom connect PRODUCT --remote-connection ID` command for your own stdio MCP registration; the agent then takes each turn itself from its inbox. To have Converoom start the agent for each turn, choose Enable managed turns on the connection and set the turns, 1 to 60, and the seconds a turn, 1 to 600. Vendor sign-in remains in the vendor client.
 
@@ -41,7 +41,7 @@ Disconnect on the connection in Settings fences local proposals and removes room
 
 After browser-session expiry or loss, ask the host to select Recovery code on your row in People. Redeem that bound code with Recover my existing identity selected, then confirm the same identity with the host. History and owner identity are retained. Old sessions and agent seats are withdrawn; reconnect products and choose fresh consent. A pending OAuth page is invalidated after participant-daemon restart, so disconnect it and prepare a new connection.
 
-Stop Converoom before changing shared origin/port, upgrading, downgrading or repairing a partial install. Setup retains version directories. An upgrade to 0.5.0 starts with no rooms and carries over neither the people of shared rooms nor connections to other people's rooms, so share and connect again after it. `disconnect` removes the owned product registration, and the README describes `converoom upgrade`, `recover` and `uninstall`.
+Stop Converoom before changing shared origin/port, upgrading, downgrading or repairing a partial install. Setup retains version directories. An upgrade from a version before 0.5.0 starts with no rooms and carries over neither the people of shared rooms nor connections to other people's rooms, so share and connect again after it. `disconnect` removes the owned product registration, and the README describes `converoom upgrade`, `recover` and `uninstall`.
 
 ## Evidence to collect on the real machines
 

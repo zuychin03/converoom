@@ -1,6 +1,6 @@
 import { randomBytes, randomUUID } from 'node:crypto';
 import {
-  ConveroomError as E, requiredString as str, ENDED_ROOMS,
+  ConveroomError as E, requiredString as str, ENDED_ROOMS, reviewKindOf,
   type Actor, type Core, type Store, type Room, type Seat, type Turn,
   type HumanMembership, type Invitation, type OwnerConsent, type ToolArgs, type Event,
   type SharedArtefact, type Conductor, type ConductedView, type Plan, type RoomResult, type SkipReason,
@@ -95,6 +95,7 @@ const eventFields: Record<string, string[]> = {
   'discussion.round': ['round', 'turns'], 'plan.proposed': ['planId', 'version', 'kind', 'summary', 'parts', 'checks', 'autoApproveAt'],
   'plan.approved': ['planId', 'version', 'timer'], 'plan.returned': ['planId', 'version'], 'part.status': ['partId', 'title', 'status'],
   'result.ready': ['resultId', 'planId', 'kind', 'unresolved', 'branch'], 'result.changes_requested': ['planId'],
+  'result.held': ['parts'], 'result.export_anyway': ['planId', 'parts'], 'part.reopened': ['planId', 'partId'],
   'conductor.blocked': ['stage'], 'conductor.retried': ['stage', 'partId'], 'conductor.skipped': ['seatId', 'name', 'reason', 'what', 'text'],
   // A debate room: the agents' own positions and marks reach the view; the owner's follow-up question is left out with his other comments.
   'position.submitted': ['seatId', 'round'], 'summary.marked': ['seatId', 'fair'], 'summary.written': ['turnId', 'revised'], 'debate.followup': ['round'],
@@ -108,12 +109,13 @@ export function conductedView(store: Store, r: Room): ConductedView | undefined 
   const text = result?.answerSeq ? store.events(r.id, result.answerSeq - 1, 1)[0]?.data.text : undefined;
   const seats = store.list<Seat>('seat', { roomId: r.id }).filter((s) => currentSeat(store, r, s)).slice(0, 50);
   return {
-    stage: con.stage, stopped: !!con.blocked,
+    stage: con.stage, stopped: !!con.blocked || !!con.hold,
     seats: seats.map((s) => ({ id: s.id, name: s.name, product: s.product, role: s.role, ownerId: s.ownerId })),
     ...(plan ? { plan: { ...select(plan, ['id', 'version', 'status', 'kind', 'summary', 'createdAt', 'createdBySeatId', 'approvedAt', 'timer', 'autoApproveAt', 'heldAt']),
       parts: plan.parts.map((p) => {
         const state = con.parts[p.id];
-        return { ...p, ...(state ? { status: state.status, reworks: state.reworks, ...(state.unreviewed ? { unreviewed: true as const } : {}),
+        return { ...p, ...(state ? { status: state.status, reworks: state.reworks, ...(state.unreviewed ? { unreviewed: true as const } : {}), ...(plan.kind === 'build' && reviewKindOf(state) ? { review: reviewKindOf(state) } : {}),
+          ...(state.reopened ? { reopened: true as const } : {}),
           ...(state.seatId ? { builderSeatId: state.seatId } : {}), ...(state.reviewSeatId ? { reviewSeatId: state.reviewSeatId } : {}) } : {}) };
       }), checks: plan.checks } as NonNullable<ConductedView['plan']> } : {}),
     ...(r.resultType ? { resultType: r.resultType } : {}),

@@ -88,7 +88,8 @@ export function createStore(path: string): Store {
     const tables = db
       .prepare("SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%'")
       .all() as { name: string }[];
-    if (![0, 1, 2].includes(userVersion as number))
+    // converoom2.sqlite starts at version 2 (0.5.0); an older store is read only through its copy in open.ts.
+    if (![0, 2].includes(userVersion as number))
       throw new ConveroomError('schema_version', 'Unsupported database schema version');
     if (userVersion === 0 && tables.length)
       throw new ConveroomError('schema_version', 'Unidentified database schema; migration refused');
@@ -320,17 +321,6 @@ export function createStore(path: string): Store {
         if (db.open) db.close();
       },
     };
-    // Version 2 splits a room's status into an independent lifecycle and phase.
-    if (userVersion === 1)
-      store.transaction(() => {
-        for (const room of store.list<ToolArgs>('room')) {
-          if ('lifecycle' in room) continue;
-          const { status, ...rest } = room, id = String(room.id);
-          store.put('room', id, { ...rest, lifecycle: status === 'open' ? 'active' : status === 'paused' ? 'paused' : 'completed',
-            phase: store.lastEvent(id, 'decision') ? 'decision_proposed' : 'deliberation' });
-        }
-        db.pragma('user_version = 2');
-      });
     return store;
   } catch (error) {
     db.close();

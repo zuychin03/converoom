@@ -14,6 +14,8 @@ export const MANAGED_TOOLS = new Set([
   'review_verdict', 'artefact_diff',
   // A debate room takes these only from a seat in its own turn of the round that asks for them.
   'position_submit', 'summary_mark',
+  // The core takes it only from the lead of an answer room, in its turn writing the result.
+  'part_reopen',
 ]);
 export interface ManagedScope {
   roomId: string;

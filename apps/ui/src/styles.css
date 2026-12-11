@@ -2265,6 +2265,15 @@ details[open] > summary .row-chev,
   color: var(--muted);
   font-size: var(--text-xs);
 }
+/* 0.6.0 P5: a turn's running time and the tokens its vendor reported. */
+.spent-line {
+  color: var(--muted);
+  font-size: var(--text-xs);
+}
+.spent-line,
+.entry-meta.spent {
+  font-variant-numeric: tabular-nums;
+}
 .skips {
   display: grid;
   gap: var(--space-1);
@@ -2272,6 +2281,11 @@ details[open] > summary .row-chev,
 .state .aside {
   color: var(--warn);
   font-weight: 500;
+}
+/* How a part was reviewed is a warning only when no agent reviewed it. */
+.state .aside.quiet {
+  color: var(--muted);
+  font-weight: 400;
 }
 .row-cell .tag,
 .review-line .tag {
@@ -2572,4 +2586,56 @@ details[open] > summary .row-chev,
 .md a {
   color: var(--red-ink);
   overflow-wrap: anywhere;
+}
+
+/* R32: from 860 px to about 1050 px the rail leaves the room column narrower than a phone held sideways, so the head, the stage
+   strip and the part rows follow the room column's width rather than the window's, as they do on a narrow window. */
+.page-inner {
+  container: page / inline-size;
+}
+@container page (max-width: 719px) {
+  .rp-top {
+    flex-wrap: wrap;
+  }
+  .rp-title {
+    flex: 1 1 60%;
+  }
+  .rp-actions {
+    flex: 1 1 100%;
+    flex-wrap: wrap;
+  }
+  .rp-actions .menu-host {
+    margin-left: auto;
+  }
+  .step-btn {
+    gap: 4px;
+    font-stretch: 112.5%;
+    letter-spacing: 0.08em;
+  }
+}
+@container page (max-width: 639px) {
+  .cols {
+    display: none;
+  }
+  .row > summary,
+  .row.position > summary {
+    grid-template-columns: 1.5rem minmax(0, 1fr) 14px;
+    align-items: start;
+  }
+  .row > summary > .row-cell {
+    grid-column: 2 / 3;
+  }
+  .row > summary > .row-chev {
+    grid-column: 3;
+    grid-row: 1;
+    margin-top: 5px;
+  }
+  .row .cell-label {
+    position: static;
+    width: auto;
+    min-width: 3.75rem;
+    height: auto;
+    overflow: visible;
+    clip-path: none;
+  }
 }

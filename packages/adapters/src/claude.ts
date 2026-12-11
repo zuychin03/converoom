@@ -11,6 +11,7 @@ import { ConveroomError, type SeatProfile, type ToolArgs } from '../../shared/sr
 import { redactPublic } from '../../store/src/index.js';
 import { MANAGED_TOOLS, type ManagedMcp } from '../../mcp/src/managed.js';
 import type { ManagedSession, PermissionHandler } from './index.js';
+import { tokenUsage } from './usage.js';
 
 type Entry = { command: string; args: string[] };
 const INSTRUCTIONS = 'Participate in a Converoom room. Return only the public answer, preserve dissent, follow the assigned workspace and task scope. ' +
@@ -75,7 +76,7 @@ async function approvals(onPermission: PermissionHandler, sessionId: string, cwd
     const reply = (body: ToolArgs) => JSON.stringify({ jsonrpc: '2.0', id: message.id, ...body });
     const json = (body: ToolArgs) => { response.writeHead(200, { 'content-type': 'application/json' }).end(reply(body)); };
     if (message.method === 'initialize') json({ result: { protocolVersion: message.params?.protocolVersion ?? '2025-06-18',
-      capabilities: { tools: {} }, serverInfo: { name: APPROVALS, version: '0.5.0' } } });
+      capabilities: { tools: {} }, serverInfo: { name: APPROVALS, version: '0.6.0' } } });
     else if (message.method === 'ping') json({ result: {} });
     else if (message.method === 'tools/list') json({ result: { tools: [tool] } });
     else if (message.method !== 'tools/call' || message.params?.name !== tool.name) json({ error: { code: -32601, message: 'Method not found' } });
@@ -109,7 +110,7 @@ const exited = (child: ChildProcessWithoutNullStreams) => new Promise<boolean>((
 export async function startClaude(entry: Entry, cwd: string, onPermission: PermissionHandler, env: NodeJS.ProcessEnv,
   readOnly: boolean, mcp?: ManagedMcp, profile?: SeatProfile, readDirs: string[] = []): Promise<ManagedSession> {
   const scrubbed = claudeEnv(env), id = randomUUID();
-  let child: ChildProcessWithoutNullStreams | undefined, closed = false, cancelled = false, running = false;
+  let child: ChildProcessWithoutNullStreams | undefined, closed = false, cancelled = false, running = false, usage: ReturnType<typeof tokenUsage>;
   let gate: Awaited<ReturnType<typeof approvals>> | undefined, folder: string | undefined;
   const cleanup = async () => {
     await gate?.stop();
@@ -146,6 +147,7 @@ export async function startClaude(entry: Entry, cwd: string, onPermission: Permi
         if (child) return Promise.reject(notStarted(new ConveroomError('session_busy', 'A Claude Code session takes one prompt')));
         const native = child = launch(entry.command, args, cwd, scrubbed);
         running = true;
+        usage = undefined;
         return new Promise<string>((resolve, reject) => {
           let settled = false, errors = '';
           const finish = (error?: Error, answer = '') => {
@@ -170,6 +172,10 @@ export async function startClaude(entry: Entry, cwd: string, onPermission: Permi
                 finish(new ConveroomError('profile_unsupported', `Claude Code started ${event.model} instead of ${profile.model}`, 409));
             } else if (event.type === 'result') {
               const answer = typeof event.result === 'string' ? event.result : '';
+              // The result event carries the whole process's tokens, and a process runs one turn. An error result reports them too.
+              const counts = (event.usage ?? {}) as ToolArgs;
+              usage = tokenUsage({ input: counts.input_tokens, output: counts.output_tokens, cacheRead: counts.cache_read_input_tokens,
+                cacheWrite: counts.cache_creation_input_tokens });
               // An unknown model fails before any model call, with this marker on stderr and this sentence as the result (seen live with 2.1.319).
               if (profile?.model && event.is_error === true && (errors.includes('unrecognized_model') || /issue with the selected model/i.test(answer)))
                 finish(notStarted(new ConveroomError('profile_unsupported', `Claude Code does not offer the model ${profile.model}`, 409)));
@@ -184,6 +190,7 @@ export async function startClaude(entry: Entry, cwd: string, onPermission: Permi
           native.stdin.end(text);
         });
       },
+      usage: () => usage,
       cancel: async () => { cancelled = true; child?.kill(); },
       close: async () => {
         closed = true; running = false;

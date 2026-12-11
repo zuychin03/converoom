@@ -39,12 +39,13 @@ const flow = test.extend<object, { pairedStates: Array<Awaited<ReturnType<Browse
 flow.beforeEach(async ({ request }) => {
   expect((await request.post(CONTROL + '/fresh')).ok()).toBe(true);
 });
-type Seed = { stage: 'discuss' | 'plan' | 'build' | 'result' | 'answer' | 'debate' | 'debate-done'; goal?: string; timerMs?: number; waiting?: boolean; blocked?: string; ask?: boolean; later?: number;
+type Seed = { stage: 'discuss' | 'plan' | 'build' | 'held' | 'result' | 'answer' | 'debate' | 'debate-done'; goal?: string; timerMs?: number; waiting?: boolean; blocked?: string; ask?: boolean; later?: number;
   written?: boolean; people?: boolean; chat?: boolean; wake?: boolean; paused?: boolean; context?: boolean; tool?: boolean; woken?: boolean;
-  stuck?: 'stopping' | 'unconfirmed' | 'stopped'; guest?: boolean; lost?: boolean };
+  stuck?: 'stopping' | 'unconfirmed' | 'stopped'; guest?: boolean; lost?: boolean; newChecks?: boolean; reviewing?: boolean };
 const seed = async (request: APIRequestContext, data: Seed) => {
   const answer = await request.post(CONTROL + '/conducted', { data });
-  expect(answer.ok()).toBe(true);
+  // A seed the fixture could not make says why (R42).
+  if (!answer.ok()) throw new Error(`The fixture could not seed the room (${answer.status()}): ${await answer.text()}`);
   return await answer.json() as { roomId: string; folder?: string; planId?: string; turnId?: string; attemptId?: string };
 };
 const narrow = (info: TestInfo) => info.project.name === 'mobile';
@@ -242,6 +243,9 @@ flow('approves a plan and sees its parts start, at desktop and mobile', async ({
   await expect(parts.nth(1)).toContainText('A three-way control wired to the store.');
   await expect(parts.nth(1).locator('.paths')).toHaveText('notes.txtAfter part 1');
   await expect(card.locator('.checks code')).toHaveText(['npm ci', 'npm test']);
+  await expect(card.locator('.grants')).toHaveText('Approving starts the builders. Each works in its own copy of the project, where any command it starts runs ' +
+    'without asking you; anything outside its copy still asks. The checks run on this computer. Your folder stays as it is, and the result is a new branch.');
+  await expect(card.locator('.timer-off')).toHaveCount(0);
   // Nothing on the card counts down: this room waits for its owner.
   await expect(card.getByRole('button', { name: 'Wait for me' })).toHaveCount(0);
   await expect(page.locator('.say')).toHaveCount(0);
@@ -322,6 +326,23 @@ flow('turns the approval timer off with Wait for me, at desktop and mobile', asy
   expect(errors).toEqual([]);
 });
 
+flow('keeps a plan with check commands never approved for this folder waiting, and says why, at desktop and mobile', async ({ page, request }, info) => {
+  const errors = watch(page), goal = 'New checks ' + info.project.name;
+  const { roomId } = await seed(request, { stage: 'plan', goal, timerMs: 300000, newChecks: true });
+  await openRoom(page, roomId, goal);
+  const card = page.getByRole('region', { name: 'Plan waiting for you' });
+  await expect(card.locator('.clock-wait')).toHaveText('Auto-approval is off. Waits for you');
+  await expect(card.getByRole('button', { name: /^Approves itself in/ })).toHaveCount(0);
+  await expect(card.getByRole('button', { name: 'Wait for me' })).toHaveCount(0);
+  await expect(card.locator('.timer-off')).toHaveText('The timer is off for this plan, because you have not approved npm ci and npm test for this folder before. ' +
+    'Approve this plan yourself, and later plans with the same checks can approve themselves.');
+  expect((await records(page, roomId)).plans[0]).toMatchObject({ unapprovedChecks: ['npm ci', 'npm test'] });
+  expect(await fits(page)).toBe(true);
+  await axe(page);
+  await shot(page, info, 'plan-new-checks');
+  expect(errors).toEqual([]);
+});
+
 flow('answers a request for a risky action with Deny or Allow once, at desktop and mobile', async ({ page, request }, info) => {
   const errors = watch(page), goal = 'Request ' + info.project.name;
   const { plain } = await (await request.get(CONTROL + '/folders')).json() as { plain: string };
@@ -366,6 +387,8 @@ flow('reads the discussion, messages the team and pauses the room, at desktop an
   await expect(talk.locator('.entry').first()).toContainText('Claude Code');
   await expect(talk.locator('.entry').first()).toContainText('Round 1');
   await expect(talk.locator('.entry').last()).toContainText('Round 2');
+  // The lead's first view: how long its turn ran and the tokens Claude Code reported. The others' turns reported nothing.
+  await expect(talk.locator('.entry-meta.spent')).toHaveText(['1 min · 47,065 tokens']);
   await expect(talk.locator('.round .state')).toHaveText([/^Codex is writing0\d:\d\d$/, /^OpenCode is writing0\d:\d\d$/]);
   await expect(page.locator('.fold')).toHaveCount(0);
   const box = page.getByRole('textbox', { name: 'Message the team' }), send = page.getByRole('button', { name: 'Send' });
@@ -392,6 +415,50 @@ flow('reads the discussion, messages the team and pauses the room, at desktop an
   expect(errors).toEqual([]);
 });
 
+flow('shows a part under way as paused while its room is paused, at desktop and mobile', async ({ page, request }, info) => {
+  const errors = watch(page), goal = 'Paused part ' + info.project.name;
+  const { roomId } = await seed(request, { stage: 'build', goal });
+  await openRoom(page, roomId, goal);
+  const states = page.getByRole('region', { name: 'Parts' }).locator('.rows > li > details > summary .state');
+  await expect(states).toHaveText([/^Building/, 'Waiting its turn']);
+  await page.getByRole('button', { name: 'Pause', exact: true }).click();
+  await expect(chips(page)).toHaveText(['Paused']);
+  // R40: the part's turn was stopped and the room stands still, so its row says so, with no clock.
+  await expect(states).toHaveText(['Paused', 'Waiting its turn']);
+  await expect(states.first().locator('.num')).toHaveCount(0);
+  expect(await fits(page)).toBe(true);
+  await axe(page);
+  await shot(page, info, 'part-paused');
+  await page.getByRole('button', { name: 'Resume', exact: true }).click();
+  await expect(chips(page)).toHaveText(['Building']);
+  await expect(states.first()).toHaveText(/^Building/);
+  expect(errors).toEqual([]);
+});
+
+flow('stops a part\'s review once asked, so its reviewer is not asked again, at desktop and mobile', async ({ page, request }, info) => {
+  const errors = watch(page), goal = 'Review stop ' + info.project.name;
+  const { roomId } = await seed(request, { stage: 'build', goal, reviewing: true });
+  await openRoom(page, roomId, goal);
+  const rows = page.getByRole('region', { name: 'Parts' }).locator('.rows > li');
+  await expect(rows.locator('summary .state')).toHaveText([/^Accepted/, 'In review']);
+  await rows.nth(1).locator('summary').click();
+  const stop = rows.nth(1).getByRole('button', { name: 'Stop review', exact: true });
+  // An accepted part has no review to stop.
+  await expect(rows.first().getByRole('button', { name: 'Stop review', exact: true })).toHaveCount(0);
+  await stop.click();
+  const dialog = page.getByRole('alertdialog');
+  await expect(dialog).toContainText('Stop Codex\'s review of part 2? It will not be asked again, so the part counts as Not reviewed, and the room asks you before it makes the branch.');
+  expect(await fits(page)).toBe(true);
+  await axe(page);
+  await shot(page, info, 'review-stop');
+  await dialog.getByRole('button', { name: 'Stop review', exact: true }).click();
+  await expect(stop).toHaveCount(0);
+  const state = await records(page, roomId);
+  expect(state.conductors![0]).toMatchObject({ parts: { p2: { status: 'reviewing', reviewSkipped: true } } });
+  expect(state.events!.filter((e) => e.type === 'review.skipped')).toHaveLength(1);
+  expect(errors).toEqual([]);
+});
+
 flow('carries on a part that waits and restarts a stopped room, at desktop and mobile', async ({ page, request }, info) => {
   const errors = watch(page), goal = 'Waiting part ' + info.project.name;
   const { roomId } = await seed(request, { stage: 'build', goal, waiting: true, blocked: 'The parts passed their checks alone but not together, so no branch was made.' });
@@ -413,6 +480,33 @@ flow('carries on a part that waits and restarts a stopped room, at desktop and m
   await part.getByRole('button', { name: 'Carry on' }).click();
   await expect(part.locator('summary .state')).toHaveText('Left out');
   await expect(part.locator('.row-body')).toContainText('Its clone could not be continued, so it is left out of the result.');
+  expect(errors).toEqual([]);
+});
+
+flow('holds a result with a part no agent reviewed and makes the branch at the owner\'s word, at desktop and mobile', async ({ page, request }, info) => {
+  const errors = watch(page), goal = 'Held result ' + info.project.name;
+  const { roomId } = await seed(request, { stage: 'held', goal });
+  await openRoom(page, roomId, goal);
+  await expect(chips(page)).toHaveText(['Needs you']);
+  const held = page.getByRole('region', { name: 'Result waits for you' });
+  await expect(held.getByRole('heading', { name: 'A part was not reviewed' })).toBeVisible();
+  await expect(held).toContainText('no agent reviewed part 1 (Theme store and early script).');
+  const parts = page.getByRole('region', { name: 'Parts' }), rows = parts.locator('.rows > li');
+  await expect(parts.locator('.block-head .fold-meta')).toHaveText('2 of 2 accepted · 1 not reviewed');
+  await expect(rows.first().locator('summary .state')).toHaveText('AcceptedNot reviewed');
+  await expect(rows.nth(1).locator('summary .state')).toHaveText('AcceptedChange reviewed');
+  expect(await fits(page)).toBe(true);
+  await axe(page);
+  await shot(page, info, 'held-result');
+  await held.getByRole('button', { name: 'Request changes' }).click();
+  await held.getByRole('button', { name: 'Cancel' }).click();
+  await expect(held.getByRole('button', { name: 'Request changes' })).toBeFocused();
+  await held.getByRole('button', { name: 'Export anyway' }).click();
+  await expect(held).toBeHidden();
+  await expect(chips(page)).toHaveText(['Checking']);
+  const con = (await records(page, roomId)).conductors!.find((c) => c.roomId === roomId)!;
+  expect(con).toMatchObject({ exportAnyway: { by: expect.any(String) } });
+  expect(con).not.toHaveProperty('hold');
   expect(errors).toEqual([]);
 });
 
@@ -486,6 +580,8 @@ flow('requests changes on a written answer, which has no branch, checks or chang
   await expect(page.locator('.rp-folder')).toHaveCount(0);
   const card = page.getByRole('region', { name: 'Result' });
   await expect(card.locator('.facts dt')).toHaveText(['Parts']);
+  // An answer room's parts are written, not reviewed.
+  await expect(card.locator('.facts dd')).toHaveText(['2 written']);
   await expect(card.locator('.summary p')).toHaveText(['The gallery has a theme setting with System, Light and Dark.', 'Use the saved choice first.']);
   await expect(card.getByRole('button', { name: 'View changes' })).toHaveCount(0);
   await expect(card.locator('.checks')).toHaveCount(0);
@@ -1341,8 +1437,8 @@ flow('prepares a connection to another person\'s room in Settings, up to the app
   expect(await fits(page)).toBe(true);
   await axe(page);
   await whole(page, 'connect');
-  // The real command listens on port 50181 for the approval to come back, and what follows happens in the other person's
-  // Converoom. Both are out of reach of this flow, so the server's answers are stood in for.
+  // The real command listens on port 50181, or a port the system picks, for the approval to come back, and what follows happens
+  // in the other person's Converoom. Both are out of reach of this flow, so the server's answers are stood in for.
   const sent: unknown[] = [];
   let refuse = true;
   await page.route('**/api/commands', (route) => {
@@ -2026,7 +2122,8 @@ flow('lists the rooms shared with this owner and shows each read only, with his 
   const work = page.getByRole('region', { name: 'Parts' }).locator('.rows > li');
   await expect(work.locator('summary .state')).toHaveText(['AcceptedNot reviewed', 'Reworking']);
   await work.first().locator('summary').click();
-  await expect(work.first().locator('.quiet-line')).toHaveText(['My Claude Code is left out of the review of part "Measure both caches": its owner\'s Converoom is not connected to this room.']);
+  await expect(work.first().locator('.quiet-line')).toHaveText(['My Claude Code is left out of the review of part "Measure both caches": its owner\'s Converoom is not connected to this room.',
+    'No agent reviewed this part. It was accepted on its checks alone.']);
   await expect(work.first().locator('.review-line')).toHaveText('CodexReviews in place of My Claude Code');
   await expect(work.getByRole('button')).toHaveCount(0);
   // His agent joins that room from its own chat, so there is no standing consent to give for it.
@@ -2128,12 +2225,15 @@ flow('lets a browser participant read a conducted room at /shared, give consent 
     await expect(plan.getByRole('heading', { name: 'Plan from Claude Code' })).toBeVisible();
     await expect(plan.locator('.rows .row-title')).toHaveText(['Theme store and early script', 'Toggle on the settings page']);
     for (const label of ['Approve plan', 'Send back', 'Pause', 'Room actions']) await expect(shared.getByRole('button', { name: label, exact: true })).toHaveCount(0);
-    if (narrow(info)) await expect(shared.locator('.step-list > summary')).toHaveText(/^Owner's OK\s*Stage 3 of 6/);
-    else await expect(shared.getByRole('group', { name: 'Stage 3 of 6: Owner\'s OK' })).toBeVisible();
+    // A written answer has five stages.
+    if (narrow(info)) await expect(shared.locator('.step-list > summary')).toHaveText(/^Owner's OK\s*Stage 3 of 5/);
+    else await expect(shared.getByRole('group', { name: 'Stage 3 of 5: Owner\'s OK' })).toBeVisible();
     const talk = shared.getByRole('region', { name: 'Discussion' });
     await expect(talk.locator('.entry')).toHaveCount(4);
     await expect(talk.locator('.entry').first()).toContainText('Claude Code');
     await expect(talk.locator('.entry').first()).toContainText(said);
+    // What a turn used is the room owner's to see, not a participant's.
+    await expect(talk.locator('.entry-meta.spent')).toHaveCount(0);
     // In a conducted room a participant person is a reader: there is no message box, and no turn to ask for or to cancel.
     await expect(shared.getByRole('textbox')).toHaveCount(0);
     for (const label of ['Post message', 'Request turn', 'Cancel turn']) await expect(shared.getByRole('button', { name: label })).toHaveCount(0);
@@ -2399,8 +2499,8 @@ flow('opens the room page with its request from a room panel link, and from the 
 });
 
 // Two owners, each with a Converoom of their own: the host's on 43317 with its shared listener, the participant's on 43320.
-// The participant's Converoom takes the approval back on port 50181. Where Windows reserves that port this flow stops at
-// "Approve room connection", so it runs whole only in CI. Each step it shares with another flow is checked there as well.
+// The participant's Converoom takes the approval back on port 50181, or on a port the system picks where 50181 is taken or reserved
+// (R36). Each step it shares with another flow is checked there as well.
 flow('shares a conducted room with another owner, who joins, reads, connects an agent, declines one turn and denies another, is removed and returns, at desktop and mobile', async ({ page, browser, request }, info) => {
   const errors = watch(page), goal = 'Shared browser ' + info.project.name, name = 'Windows participant';
   const declinePrompt = 'Decline fixture ' + info.project.name, denyPrompt = 'Deny local execution ' + info.project.name;
@@ -2474,7 +2574,7 @@ flow('shares a conducted room with another owner, who joins, reads, connects an 
     await form.getByRole('textbox', { name: 'Private HTTPS origin' }).fill(ADDRESS);
     await form.getByRole('textbox', { name: 'Shared room ID' }).fill(roomId);
     await form.getByRole('button', { name: 'Prepare connection' }).click();
-    // CONNECTION: from here to the matching mark the flow needs port 50181 for the approval to come back.
+    // CONNECTION: from here to the matching mark the approval comes back to the participant's callback port.
     const link = section.getByRole('link', { name: 'Approve room connection' });
     await expect(link).toBeVisible();
     const [approval] = await Promise.all([participantContext.waitForEvent('page'), link.click()]);
@@ -2564,4 +2664,29 @@ flow('shares a conducted room with another owner, who joins, reads, connects an 
   } finally {
     await participantContext.close();
   }
+});
+
+// R32: from 860 px to about 1050 px the rail leaves the room column narrow, so the head, the stage strip and the part rows follow
+// the column's width. The mobile project is already narrower than this, so the desktop project covers it.
+flow('fits the room head, the stage strip and the part rows in the room column beside the rail, from 860 px', async ({ page, request }, info) => {
+  flow.skip(narrow(info), 'The rail shows only on a wide window');
+  const errors = watch(page);
+  const overflowing = () => page.evaluate(() => [...document.querySelectorAll<HTMLElement>('.steps .step')]
+    .filter((li) => li.querySelector<HTMLElement>('.step-btn')!.scrollWidth > li.clientWidth).map((li) => li.textContent));
+  const top = (selector: string) => page.locator(selector).first().evaluate((el) => el.getBoundingClientRect().top);
+  const build = await seed(request, { stage: 'build', goal: 'Rail width build' });
+  const debate = await seed(request, { stage: 'debate-done', goal: 'Rail width debate' });
+  // Width, whether the room's actions go under its title, and whether a part's builder and state go under the part's name.
+  for (const [width, head, rows] of [[860, true, true], [1024, true, false], [1280, false, false]] as const) {
+    await page.setViewportSize({ width, height: 900 });
+    await openRoom(page, build.roomId, 'Rail width build');
+    expect(await overflowing()).toEqual([]);
+    expect(await fits(page)).toBe(true);
+    expect((await top('.rp-actions')) > (await top('.rp-title'))).toBe(head);
+    expect((await top('.rows .row-cell')) > (await top('.rows .row-title'))).toBe(rows);
+    await openRoom(page, debate.roomId, 'Rail width debate');
+    expect(await overflowing()).toEqual([]);
+    expect(await fits(page)).toBe(true);
+  }
+  expect(errors).toEqual([]);
 });

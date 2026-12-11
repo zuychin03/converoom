@@ -16,7 +16,7 @@ import { Hint, TipBox, tipProps } from './Tip.js';
 export function ConductedRead({ room, mine, wide, away }: { room: RecordData; mine: (seat: RecordData) => boolean; wide: boolean; away?: [Kind, string] }) {
   const view = guestView(room, mine, away), { state: s, plan, parts, result } = view;
   const seats: SeatBook = { name: (id) => view.names[id] ?? 'An agent', tag: (id) => (view.mine.includes(id) ? 'Yours' : '') };
-  const waitingPlan = !s.ended && s.stage === 2 && !!plan, working = (s.stage === 3 || s.stage === 4 || s.stage === 5) && !!plan, done = s.stage === s.count && !!result;
+  const waitingPlan = !s.ended && s.stage === 2 && !!plan, working = s.stage >= 3 && s.stage < s.count && !!plan, done = s.stage === s.count && !!result;
   const answer = s.type === 'answer';
   const timer = plan && num(plan, 'heldAt') === undefined ? num(plan, 'autoApproveAt') : undefined;
   const planBody = plan && <><p className="card-text">{string(plan, 'summary')}</p><Checks plan={plan} /></>;
@@ -57,7 +57,7 @@ export function ConductedRead({ room, mine, wide, away }: { room: RecordData; mi
                 <dd><code>{result.branch}</code></dd>
               </div>
             )}
-            {parts.length > 0 && <div><dt>Parts</dt><dd>{accepted} {answer ? 'reviewed' : 'accepted'}{leftOut > 0 && <State kind="fail">{leftOut} left out</State>}</dd></div>}
+            {parts.length > 0 && <div><dt>Parts</dt><dd>{accepted} {answer ? 'written' : 'accepted'}{leftOut > 0 && <State kind="fail">{leftOut} left out</State>}</dd></div>}
             {result.kind === 'build' && result.checks.length === 0 && <div><dt>Checks</dt><dd><State kind={result.tested ? 'ok' : 'warn'}>{result.tested ? 'Passed' : 'Not tested'}</State></dd></div>}
           </dl>
           {result.checks.length > 0 && (

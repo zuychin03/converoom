@@ -34,7 +34,7 @@ export function snapshotDatabase(source: string, destination: string): void {
 }
 
 const unreadable = (path: string, why: string) => new ConveroomError('old_store',
-  `The room store from before 0.5.0 could not be read (${why}): ${path}. Nothing was changed. Converoom 0.5.0 starts with no rooms and takes ` +
+  `The room store from before 0.5.0 could not be read (${why}): ${path}. Nothing was changed. From 0.5.0, Converoom starts with no rooms and takes ` +
   'your identity and agent connections from that file. Open it with the version that wrote it, or move it out of the data folder to start ' +
   'without them; connected agents then need converoom connect again.');
 

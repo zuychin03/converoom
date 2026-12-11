@@ -1,10 +1,10 @@
 # Windows installation bundle
 
-05/12/2026. Windows 11 x64 preview, package 0.5.0. Use 64-bit Windows PowerShell 5.1 or PowerShell 7. The default installer installs Converoom, a private Node 26.13.0 runtime, missing Git and Tailscale, and Codex when missing. No existing Node, npm, repository checkout, native compiler or application build is needed.
+10/12/2026. Windows 11 x64 preview, package 0.6.0. Use 64-bit Windows PowerShell 5.1 or PowerShell 7. The default installer installs Converoom, a private Node 26.13.0 runtime, missing Git and Tailscale, and Codex when missing. No existing Node, npm, repository checkout, native compiler or application build is needed.
 
 ## Install in one run
 
-Download `converoom-0.5.0-windows-x64.zip` from the [0.5.0 release](https://github.com/zuychin03/converoom/releases/tag/v0.5.0) and extract it into a local folder. For a development build, download the `converoom-windows-x64` artefact from a successful [Windows preview workflow](https://github.com/zuychin03/converoom/actions/workflows/windows-preview.yml) instead, check its source commit matches the version you want, and extract the artefact and the bundle zip inside it. Review this guide and `install.ps1`, then open PowerShell in the extracted bundle directory:
+Download `converoom-0.6.0-windows-x64.zip` from the [0.6.0 release](https://github.com/zuychin03/converoom/releases/tag/v0.6.0) and extract it into a local folder. For a development build, download the `converoom-windows-x64` artefact from a successful [Windows preview workflow](https://github.com/zuychin03/converoom/actions/workflows/windows-preview.yml) instead, check its source commit matches the version you want, and extract the artefact and the bundle zip inside it. Review this guide and `install.ps1`, then open PowerShell in the extracted bundle directory:
 
 ```powershell
 powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\install.ps1
@@ -37,13 +37,13 @@ Useful options:
 
 Stop the runtime, then run a newer bundle's `install.ps1` the same way. When another version is already installed it runs `converoom upgrade`. That backs up room data under `backups`, points the launcher and agent registrations at the new version and keeps the previous one for `converoom recover --rollback`. An older bundle is refused. See the [README](../README.md#upgrade-recover-and-uninstall) for recover.
 
-The upgrade to 0.5.0 starts with no rooms. Before you run it, finish or write out anything you still need from your rooms, for example with `converoom export ROOM_ID --output room.md`, because 0.5.0 does not show them. The upgrade then does this:
+An upgrade from 0.5.0 keeps your rooms. An upgrade from a version before 0.5.0 starts with no rooms. Before you run that one, finish or write out anything you still need from your rooms, for example with `converoom export ROOM_ID --output room.md`, because 0.5.0 and later do not show them. That upgrade then does this:
 
 1. It backs up the old store, `converoom.sqlite`, and the artefacts under `backups`.
 2. It creates a new store, `converoom2.sqlite`, in the same data folder, with your identity as owner, the credentials of your connected agents and your settings. Connected agents keep working.
 3. It prints what it carried over and how many earlier rooms stay in the old file.
 
-The old file is never opened, changed or deleted by 0.5.0, and the clones and checkpoints of old rooms stay in the data folder. Rooms, saved room templates, registered repositories, the people of shared rooms and connections to other people's rooms are not carried over. To read an old room later, stop Converoom, run `converoom recover --rollback` and start `converoom` again: after the rollback the bundle's launcher points at the earlier version, which reads its own store. Run the 0.5.0 bundle's `install.ps1` again to come back. Nothing is copied a second time, and rooms made in 0.5.0 are kept. `converoom doctor` names both store files, and Settings shows an Earlier rooms line under About with how many rooms stay in the old file.
+The old file is never opened, changed or deleted by 0.5.0 or later, and the clones and checkpoints of old rooms stay in the data folder. Rooms, saved room templates, registered repositories, the people of shared rooms and connections to other people's rooms are not carried over. To read an old room later, stop Converoom, run `converoom recover --rollback` and start `converoom` again: after the rollback the bundle's launcher points at the earlier version, which reads its own store. Run the newer bundle's `install.ps1` again to come back. Nothing is copied a second time, and rooms made since are kept. `converoom doctor` names both store files, and Settings shows an Earlier rooms line under About with how many rooms stay in the old file.
 
 To remove Converoom, run `converoom uninstall` to see what would change, then `converoom uninstall --confirm`. It removes Converoom's registrations, unedited room skills, runtime files, launchers and PATH entry. Git, Tailscale, the bundled Node and the agent CLIs under `tools`, and room data remain. Add `--delete-data` followed by the data folder's path to delete room data as well.
 

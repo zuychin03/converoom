@@ -2,13 +2,14 @@ import { createHash } from 'node:crypto';
 import { mkdtemp, mkdir, writeFile, rm, readFile, realpath } from 'node:fs/promises';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
-import { createServer as createHttpServer, request as proxyRequest } from 'node:http';
+import { createServer as createHttpServer, request as proxyRequest, type IncomingMessage, type ServerResponse } from 'node:http';
 import { createServer as createTlsServer, Agent, request as tlsRequest } from 'node:https';
 import { createRuntime } from '../apps/daemon/src/runtime.js';
 import { createServer, humanIdentity, issueBridgeCredential } from '../apps/daemon/src/server.js';
 import { createSharedServer } from '../apps/daemon/src/shared-server.js';
 import { ENDED_ROOMS, type Actor, type Conductor, type Room, type Seat, type ToolArgs, type Turn } from '../packages/shared/src/contracts.js';
 import { run } from '../packages/adapters/src/process.js';
+import { approveChecks } from '../packages/core/src/conductor.js';
 import type { Attempt } from '../packages/workspace/src/index.js';
 // The real path: a CI runner spells its temp folder with an 8.3 short name, and Converoom stores a project folder by its real path.
 const dir = await realpath(await mkdtemp(join(tmpdir(), 'converoom-browser-')));
@@ -18,12 +19,17 @@ const uiDir = process.env.CONVEROOM_E2E_UI_DIR ?? join(process.cwd(), 'dist', 'u
 // flow never opens a window on the machine that runs it.
 async function project(files: Record<string, string>) {
   const path = join(dir, 'project-' + crypto.randomUUID());
+  // R42: a Git step that fails or times out stops here with its output, not later as a project with no commit.
+  const git = async (...args: string[]) => {
+    const done = await run('git', args, path);
+    if (done.exitCode !== 0) throw new Error(`git ${args.join(' ')} failed in ${path}${done.timedOut ? ' (timed out)' : ''}: ${done.output.trim()}`);
+  };
   await mkdir(path);
-  await run('git', ['init'], path);
-  await run('git', ['config', 'core.autocrlf', 'false'], path);
+  await git('init');
+  await git('config', 'core.autocrlf', 'false');
   for (const [file, text] of Object.entries(files)) await writeFile(join(path, file), text);
-  await run('git', ['add', '.'], path);
-  await run('git', ['-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.invalid', 'commit', '-m', 'Fixture'], path);
+  await git('add', '.');
+  await git('-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.invalid', 'commit', '-m', 'Fixture');
   return path;
 }
 const picked = await project({ 'README.md': 'Picked project\n' }), plain = join(dir, 'plain-folder'), openedFolders: string[] = [];
@@ -70,7 +76,7 @@ async function body(request: AsyncIterable<Buffer>) {
   for await (const chunk of request) chunks.push(chunk);
   return chunks.length ? JSON.parse(Buffer.concat(chunks).toString('utf8')) as unknown : {};
 }
-const fixtureControl = createHttpServer(async (request, response) => {
+async function control(request: IncomingMessage, response: ServerResponse) {
   const requestUrl = new URL(request.url ?? '/', 'http://127.0.0.1');
   if (requestUrl.pathname === '/native-count') { response.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify({ nativeStarts })); return; }
   // V2: the new interface starts clean. Every room is closed, earlier conducted rooms leave its list, and the owner's
@@ -238,7 +244,7 @@ const fixtureControl = createHttpServer(async (request, response) => {
   if (request.method === 'POST' && requestUrl.pathname === '/conducted') {
     const o = await body(request) as { stage: string; goal?: string; timerMs?: number; waiting?: boolean; blocked?: string; ask?: boolean; later?: number;
       written?: boolean; people?: boolean; chat?: boolean; wake?: boolean; paused?: boolean; context?: boolean; tool?: boolean; woken?: boolean;
-      stuck?: 'stopping' | 'unconfirmed' | 'stopped'; guest?: boolean; lost?: boolean };
+      stuck?: 'stopping' | 'unconfirmed' | 'stopped'; guest?: boolean; lost?: boolean; newChecks?: boolean; reviewing?: boolean };
     const owner = humanIdentity(runtime), store = runtime.core.store, written = o.stage === 'answer' || o.written === true, debating = o.stage.startsWith('debate');
     const call = (name: string, args: ToolArgs, actor: Actor = owner) => runtime.core.dispatch(actor, name, { ...args, clientKey: crypto.randomUUID() }) as Promise<ToolArgs>;
     const folder = written || debating ? undefined : await project({ 'README.md': 'Gallery\n', 'notes.txt': 'Notes\n' });
@@ -312,7 +318,9 @@ const fixtureControl = createHttpServer(async (request, response) => {
       text: `Mira's Codex is left out of ${what}: ${why}.`, at: Date.now() });
     if (o.guest) await share();
     store.append(roomId, 'discussion.round', 'runtime', { round: 1, turns: 3 });
-    await say(lead, 'One setting with three values: System, Light and Dark.');
+    // 0.6.0 P5: the lead's first view came from a turn that ran 72 seconds, with the tokens Claude Code reported for it.
+    const view = await say(lead, 'One setting with three values: System, Light and Dark.') as { id: string };
+    turn(lead, 'completed', { completedAt: Date.now(), responseEventId: view.id, usage: { input: 9, output: 612, cacheRead: 41210, cacheWrite: 5234 } });
     await say(codex, 'A dark set of the colour variables covers most screens.');
     await say(opencode, 'The early script must stay small.');
     // What the runtime tells the chat that opened the room is for that chat, not for the room page.
@@ -369,22 +377,38 @@ const fixtureControl = createHttpServer(async (request, response) => {
     }
     phase('decision_proposed');
     store.put('conductor', roomId, { ...con(), stage: 'plan', turnIds: [] });
+    // A timer approves a build plan only when the owner approved its checks by hand for this folder before. With `newChecks` the owner has not.
+    const checks = [{ executable: 'npm', args: ['ci'], timeoutMs: 600000 }, { executable: 'npm', args: ['test'], timeoutMs: 600000 }];
+    if (o.timerMs && !written && !o.newChecks) approveChecks(store, store.get<{ path: string }>('repo', String(room.repoId))!.path, checks);
     const plan = await call('plan_submit', { roomId, type: written ? 'answer' : 'build', summary: 'A theme setting with System, Light and Dark, saved per browser.',
       parts: [{ id: 'p1', title: 'Theme store and early script', detail: 'A small store that reads and saves the choice.', ownerSeatId: codex.id, reviewerSeatId: lead.id,
         ...(written ? {} : { paths: ['README.md'] }) },
       { id: 'p2', title: 'Toggle on the settings page', detail: 'A three-way control wired to the store.', ownerSeatId: opencode.id, reviewerSeatId: o.guest ? guestSeat : codex.id,
         dependsOn: ['p1'], ...(written ? {} : { paths: ['notes.txt'] }) }],
-      ...(written ? {} : { checks: [{ executable: 'npm', args: ['ci'], timeoutMs: 600000 }, { executable: 'npm', args: ['test'], timeoutMs: 600000 }] }) }, agent(lead));
+      ...(written ? {} : { checks }) }, agent(lead));
     if (o.stage === 'plan') {
       if (o.guest) skip('round two of the discussion', 'its owner has not given standing consent for turns the room owner asks');
       return done({ planId: plan.id });
     }
     await call('plan_approve', { roomId, planId: plan.id, digest: plan.digest });
+    // 0.6.0 P1: both parts were accepted and the combined checks passed, but no agent reviewed part 1, so the branch waits for the owner.
+    if (o.stage === 'held') {
+      store.put('conductor', roomId, { ...con(), parts: { p1: { status: 'accepted', reworks: 0, unreviewed: true, review: 'none' },
+        p2: { status: 'accepted', reworks: 0, review: 'diff' } }, hold: { parts: ['p1'], at: Date.now() } });
+      phase('verification');
+      return done({ planId: plan.id });
+    }
     // The guest reviewer of part 2 was left out, so the lead reviews in its place; part 1 was accepted with no verdict.
     if (o.stage === 'build' && o.guest) {
       skip('the review of part "Toggle on the settings page"', 'its owner\'s Converoom is not connected to this room');
       store.put('conductor', roomId, { ...con(), parts: { p1: { status: 'accepted', reworks: 0, unreviewed: true },
         p2: { status: 'reviewing', reworks: 0, reviewSeatId: lead.id, reviewTurnId: turn(lead, 'running') } } });
+      return done({ planId: plan.id });
+    }
+    // R41: part 2's review is under way, for the owner to stop. This runtime runs no turns, so the stop stays asked.
+    if (o.stage === 'build' && o.reviewing) {
+      store.put('conductor', roomId, { ...con(), parts: { p1: { status: 'accepted', reworks: 0, review: 'diff' },
+        p2: { status: 'reviewing', reworks: 0, reviewTurnId: turn(codex, 'running') } } });
       return done({ planId: plan.id });
     }
     if (o.stage === 'build') {
@@ -419,7 +443,8 @@ const fixtureControl = createHttpServer(async (request, response) => {
           : { kind: 'read', title: 'Read the shared colour tokens', locations: [{ path: join(plain, 'colours.json') }] } } } }, agent(codex));
       return done({ turnId: building ?? stuckTurn, attemptId });
     }
-    let parts: Conductor['parts'] = { p1: { status: 'accepted', reworks: 0 }, p2: { status: 'accepted', reworks: 0 } };
+    // A written answer's parts are written, and nobody reviews them: the lead reads them all when it writes the answer.
+    let parts: Conductor['parts'] = { p1: { status: 'submitted', reworks: 0 }, p2: { status: 'submitted', reworks: 0 } };
     if (!written) {
       const profile = await call('profile_register', { name: 'Fixture checks', scopePaths: ['README.md', 'notes.txt'], generatedPaths: [],
         commands: [{ executable: process.execPath, args: ['-e', 'process.exit(0)'], timeoutMs: 5000 }] });
@@ -454,6 +479,15 @@ const fixtureControl = createHttpServer(async (request, response) => {
   });
   response.writeHead(rotated.status, { 'content-type': 'application/json' });
   response.end(JSON.stringify({ code: remote ? participantCode : terminalCode }));
+}
+// R42: a request that fails answers 500 with its reason, so only its own flow fails and the fixture serves the rest.
+const fixtureControl = createHttpServer((request, response) => {
+  control(request, response).catch((cause: unknown) => {
+    const reason = cause instanceof Error ? cause.message : String(cause);
+    console.error(`Fixture ${request.method} ${request.url} failed: ${reason}`);
+    if (!response.headersSent) response.writeHead(500, { 'content-type': 'application/json' });
+    response.end(JSON.stringify({ error: reason }));
+  });
 });
 await new Promise<void>((resolve, reject) => {
   fixtureControl.once('error', reject);

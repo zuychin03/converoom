@@ -6,6 +6,7 @@ import { PRODUCT_PROFILES } from '../../shared/src/products.js';
 import { redactPublic } from '../../store/src/index.js';
 import { MANAGED_TOOLS, type ManagedMcp } from '../../mcp/src/managed.js';
 import type { ManagedSession, PermissionHandler } from './index.js';
+import { tokenUsage } from './usage.js';
 import { mountAcpWorkspace } from './acp-workspace.js';
 import { offers, resolveEffort, unsupported, type Offered } from './profile.js';
 
@@ -95,7 +96,7 @@ export async function startAcp(
   product: Product, entry: { command: string; args: string[] }, cwd: string,
   onPermission: PermissionHandler, env: NodeJS.ProcessEnv, readOnly: boolean, mcp?: ManagedMcp, profile?: SeatProfile,
 ): Promise<ManagedSession> {
-  let id = '', reply = '', replyBytes = 0, active = false, closed = false, cancelled = false;
+  let id = '', reply = '', replyBytes = 0, active = false, closed = false, cancelled = false, usage: ReturnType<typeof tokenUsage>;
   const client = acp.client({ name: 'converoom' })
     .onRequest(acp.methods.client.session.requestPermission, async (ctx) => {
       if (!active || ctx.params.sessionId !== id || closed || cancelled)
@@ -144,7 +145,7 @@ export async function startAcp(
   try {
     const initParams: acp.InitializeRequest = {
       protocolVersion: acp.PROTOCOL_VERSION,
-      clientInfo: { name: 'converoom', version: '0.5.0' }, clientCapabilities: workspace.capabilities,
+      clientInfo: { name: 'converoom', version: '0.6.0' }, clientCapabilities: workspace.capabilities,
     };
     const init = await step('initialize', connection.agent.request(acp.methods.agent.initialize, initParams), 60000);
     if (init.protocolVersion !== acp.PROTOCOL_VERSION)
@@ -184,18 +185,23 @@ export async function startAcp(
       prompt: async (text) => {
         if (closed) throw notStarted(new ConveroomError('vendor_disconnected', 'Native session is closed'));
         if (active) throw notStarted(new ConveroomError('session_busy', 'A native prompt is already running'));
-        reply = ''; replyBytes = 0; active = true; cancelled = false;
+        reply = ''; replyBytes = 0; active = true; cancelled = false; usage = undefined;
         try {
           const result = await bounded(connection.agent.request(acp.methods.agent.session.prompt, {
             sessionId: id, prompt: [{ type: 'text', text }],
           // The runtime stops a turn at the room's own limit; this only bounds a prompt that nothing else is timing.
           }).catch(promptFailure), 86400000);
+          // ACP's prompt response may carry the turn's tokens (unstable in ACP 1.7). The runtime starts a session for each turn, so they are that turn's.
+          const counts = result.usage;
+          if (counts) usage = tokenUsage({ input: counts.inputTokens, output: counts.outputTokens, total: counts.totalTokens, thought: counts.thoughtTokens,
+            cacheRead: counts.cachedReadTokens, cacheWrite: counts.cachedWriteTokens });
           if (result.stopReason === 'cancelled') throw new ConveroomError('cancelled', 'Vendor confirmed cancellation');
           if (result.stopReason !== 'end_turn')
             throw new ConveroomError('vendor_turn_failed', 'Native turn stopped: ' + result.stopReason);
           return redactPublic(reply);
         } finally { active = false; await workspace.stop(); }
       },
+      usage: () => usage,
       cancel: async () => {
         if (active && !closed) { cancelled = true; await connection.agent.notify(acp.methods.agent.session.cancel, { sessionId: id }); }
         await workspace.stop();

@@ -24,7 +24,7 @@ npm run test:e2e
 
 - Build before `npm test`, because some tests start the compiled `dist/cli.js`.
 - Run `npm run release:manifest` after every build. Tests that connect or upgrade compare the installed copy against `RELEASE_MANIFEST.json`, and a stale manifest makes them slow or time out. The script also rewrites `THIRD_PARTY_NOTICES.md`. Commit both files if they change.
-- The full suite takes a few minutes. Keep the checkout out of synced folders such as OneDrive, which can make file-heavy tests time out.
+- `npm test` uses 6 workers on a developer machine and 2 in CI, where `CI` is set. On a 16-thread laptop it takes about 6 minutes. On a machine with fewer cores, run `npm test -- --maxWorkers=2`. Keep the checkout out of synced folders such as OneDrive, which can make file-heavy tests time out.
 - CI runs these checks on Node 24 and 26 for every push and pull request, plus `npm run pack:check` and a Windows bundle smoke test. See [windows-preview.yml](.github/workflows/windows-preview.yml).
 
 ## Where things live

@@ -11,11 +11,9 @@ import {
   type ToolArgs,
   type Room,
   type Review,
-  type ReviewAnnotation,
   type Seat,
   type Turn,
 } from '../../shared/src/contracts.js';
-import { splitLines } from '../../shared/src/diff.js';
 import { scopeDigest, redactPublic } from '../../store/src/index.js';
 import { cancelTurn, RESULT_EXPIRY_BATCH, RESULT_RETENTION_MS } from '../../core/src/index.js';
 import { authority, installationAuthority } from '../../core/src/audit.js';
@@ -93,9 +91,10 @@ export interface Attempt {
   resourceId: string;
   sessionId?: string;
   reworkReviewId?: string;
+  // The rejected submission this rework attempt started from (task_claim with keepRejected), and its tree.
+  reworkFrom?: { manifestId: string; treeDigest: string };
   treeDigest?: string;
   checkpointSeq?: number;
-  rollbackSeq?: number;
   // FR-61: seats whose earlier attempts this one continues, none of whom may review its submission.
   coProducerSeatIds?: string[];
   handoff?: ToolArgs;
@@ -203,15 +202,16 @@ export function mountWorkspace(
     return room;
   };
   const brokers = new Map<string, FixtureBroker>();
+  const resourcePaths = (id: string) => ({
+    TEMP: join(dataDir, 'resources', id, 'tmp'),
+    TMP: join(dataDir, 'resources', id, 'tmp'),
+    TMPDIR: join(dataDir, 'resources', id, 'tmp'),
+    CONVEROOM_BUILD_DIR: join(dataDir, 'resources', id, 'build'),
+    CONVEROOM_TEST_DATA: join(dataDir, 'resources', id, 'test-data'),
+    CONVEROOM_ATTEMPT_ID: id,
+  });
   const provision = async (id: string, p: Profile) => {
-    const paths = {
-      TEMP: join(dataDir, 'resources', id, 'tmp'),
-      TMP: join(dataDir, 'resources', id, 'tmp'),
-      TMPDIR: join(dataDir, 'resources', id, 'tmp'),
-      CONVEROOM_BUILD_DIR: join(dataDir, 'resources', id, 'build'),
-      CONVEROOM_TEST_DATA: join(dataDir, 'resources', id, 'test-data'),
-      CONVEROOM_ATTEMPT_ID: id,
-    };
+    const paths = resourcePaths(id);
     let broker: FixtureBroker | undefined;
     if (p.fixture) {
       broker = await provisionFixture(id, p.fixture);
@@ -754,6 +754,17 @@ export function mountWorkspace(
           await Promise.all(deps.map(async (m) => (await manifestData(m)).delta)),
         ),
         id = randomUUID();
+      // P3: with keepRejected the clone starts from the rejected submission, so the builder changes its own work and not a fresh copy.
+      // Its base stays the part's base, so a submission is still the whole change and the task's paths still apply.
+      let seed = base, rejectedId: string | undefined;
+      if (x.keepRejected === true) {
+        if (rework?.verdict !== 'reject') throw new E('invalid_argument', 'Only a task whose last submission was rejected can start from it', 409);
+        const rejected = get<Manifest>('manifest', rework.manifestId);
+        if (rejected.effectiveBase !== base.digest)
+          throw new E('dependency_changed', 'Prerequisites changed since the rejected submission; claim the task without keepRejected', 409);
+        seed = (await manifestData(rejected)).snapshot;
+        rejectedId = rejected.id;
+      }
       const attempt: Attempt = {
         id,
         roomId,
@@ -771,6 +782,7 @@ export function mountWorkspace(
         wallDeadline: 0,
         resourceId: id,
         ...(rework?.verdict === 'reject' ? { reworkReviewId: rework.id } : {}),
+        ...(rejectedId ? { treeDigest: seed.digest, reworkFrom: { manifestId: rejectedId, treeDigest: seed.digest } } : {}),
       };
       s.transaction(() => {
         if (
@@ -808,7 +820,7 @@ export function mountWorkspace(
         });
       });
       try {
-        await provisionAttempt(attempt, repo, base, base, p, t);
+        await provisionAttempt(attempt, repo, seed, base, p, t);
         ev(a, roomId, 'task.claimed', {
           attemptId: id,
           taskId: t.id,
@@ -966,41 +978,10 @@ export function mountWorkspace(
       });
     }),
   );
-  // NFR-19 caps annotations per review; quotes keep the annotated lines so the rework prompt needs no file reads.
-  const ANNOTATIONS = 100, COMMENT_BYTES = 1000, QUOTE_LINES = 20, QUOTE_CHARS = 300;
   const submissionSides = async (m: Manifest) => {
     const result = (await manifestData(m)).snapshot, base = await load(get<Attempt>('attempt', m.attemptId).basePath);
     if (base.digest !== m.effectiveBase) throw new E('digest_mismatch', 'Submission base changed');
     return { base, result };
-  };
-  const annotate = async (m: Manifest, raw: unknown): Promise<ReviewAnnotation[]> => {
-    if (raw === undefined) return [];
-    if (!Array.isArray(raw) || raw.length > ANNOTATIONS)
-      throw new E('annotation', 'A review takes at most ' + ANNOTATIONS + ' line comments');
-    if (!raw.length) return [];
-    const sides = await submissionSides(m);
-    return raw.map((item: unknown) => {
-      if (!item || typeof item !== 'object' || Array.isArray(item)) throw new E('annotation', 'Invalid line comment');
-      const n = item as ToolArgs, path = str(n, 'path', 1024), comment = str(n, 'comment', COMMENT_BYTES), digest = str(n, 'digest', 128);
-      const { side, startLine, endLine } = n;
-      if (side !== 'result' && side !== 'base') throw new E('annotation', 'A line comment\'s side is result or base');
-      if (typeof startLine !== 'number' || typeof endLine !== 'number' || !Number.isInteger(startLine) ||
-        !Number.isInteger(endLine) || startLine < 1 || endLine < startLine)
-        throw new E('annotation', 'A line comment needs a start line and an end line at or after it');
-      const changed = m.files.find((f) => f.path === path), expected = side === 'result' ? changed?.afterDigest : changed?.beforeDigest;
-      if (!expected)
-        throw new E('annotation', `${path} has no ${side === 'result' ? 'submitted' : 'previous'} version in this submission's changes`);
-      if (digest !== expected) throw new E('annotation_stale', `The comment on ${path} was written against different content`, 409);
-      const file = (side === 'result' ? sides.result : sides.base).files.find((f) => f.path === path && f.digest === digest);
-      if (!file) throw new E('digest_mismatch', 'Submission content changed');
-      const bytes = Buffer.from(file.bytes, 'base64');
-      if (bytes.includes(0)) throw new E('annotation', 'Binary files take no line comments');
-      const lines = splitLines(bytes.toString('utf8'));
-      if (endLine > lines.length) throw new E('annotation', `${path} has ${lines.length} lines in that version`);
-      const quote = lines.slice(startLine - 1, Math.min(endLine, startLine - 1 + QUOTE_LINES))
-        .map((line) => redactPublic(line).slice(0, QUOTE_CHARS));
-      return { path, side, startLine, endLine, comment, digest, quote };
-    });
   };
   core.register('artefact_diff', async (a, x) => {
     const roomId = str(x, 'roomId');
@@ -1020,7 +1001,7 @@ export function mountWorkspace(
     assertCurrent(m);
     if (!['accept', 'reject'].includes(String(x.verdict)))
       throw new E('review', 'Choose accept/reject');
-    const reason = str(x, 'reason'), annotations = await annotate(m, x.annotations);
+    const reason = str(x, 'reason');
     return s.transaction(() => {
       workspaceAccess(a, roomId);
       assertCurrent(m);
@@ -1046,7 +1027,6 @@ export function mountWorkspace(
         verdict: x.verdict as Review['verdict'],
         reason,
         createdAt: Date.now(),
-        ...(annotations.length ? { annotations } : {}),
       };
       s.put('review', review.id, review);
       putTask({
@@ -1083,9 +1063,7 @@ export function mountWorkspace(
           if (c.manifestIds.includes(m.id))
             s.put('candidate', c.id, { ...c, status: 'stale' });
       }
-      // The quoted lines stay in the review record; the event keeps the comments themselves.
-      ev(a, roomId, 'review.submitted', { ...review,
-        ...(annotations.length ? { annotations: annotations.map(({ quote: _quote, ...n }) => n) } : {}) });
+      ev(a, roomId, 'review.submitted', { ...review });
       return review;
     });
   }));
@@ -1468,7 +1446,9 @@ export function mountWorkspace(
         throw new E('admission', 'Hand over to a managed seat whose owner allows turns', 403);
       if (seat.id === prior.seatId) throw new E('admission', 'Hand over to a different seat', 409);
       const repo = repoAccess(a, prior.repoId), p = profile(a, prior.profileId), seq = x.checkpoint === undefined ? 0 : checkpointNumber(x, 'checkpoint');
-      const base = await basis(prior), seed = await checkpoints.tree(prior, seq, base), changes = delta(base, seed);
+      // Checkpoint 0 of a rework attempt is the rejected submission it started from, not the bare base.
+      const base = await basis(prior), seed = !seq && prior.reworkFrom ? (await manifestData(get<Manifest>('manifest', prior.reworkFrom.manifestId))).snapshot
+        : await checkpoints.tree(prior, seq, base), changes = delta(base, seed);
       const turns = s.list<Turn & { failure?: string }>('turn', { roomId }).filter((v) => v.attemptId === prior.id)
         .sort((p1, p2) => p1.createdAt - p2.createdAt);
       const last = turns.at(-1);
@@ -1482,7 +1462,7 @@ export function mountWorkspace(
       const attempt: Attempt = {
         id, roomId, taskId: t.id, repoId: prior.repoId, seatId: seat.id, path: join(dataDir, 'workspaces', id), status: 'provisioning', generation,
         effectiveBase: prior.effectiveBase, basePath: '', dependencies: prior.dependencies, profileId: p.id, leaseExpiresAt: 0, wallDeadline: 0,
-        resourceId: id, treeDigest: seed.digest, handoff,
+        resourceId: id, treeDigest: seed.digest, handoff, ...(prior.reworkFrom ? { reworkFrom: prior.reworkFrom } : {}),
         coProducerSeatIds: [...new Set([...(prior.coProducerSeatIds ?? []), prior.seatId])].filter((v) => v !== seat.id),
       };
       s.transaction(() => {
@@ -1573,7 +1553,7 @@ export function mountWorkspace(
     const at = checkpointReader(a, x);
     return {
       attemptId: at.id, treeDigest: at.treeDigest ?? at.effectiveBase, checkpoint: at.checkpointSeq ?? 0,
-      rollback: at.rollbackSeq ?? null, limit: CHECKPOINT_LIMIT, budgetBytes: checkpoints.budget,
+      limit: CHECKPOINT_LIMIT, budgetBytes: checkpoints.budget,
       usedBytes: await checkpoints.usedBytes(at.id), checkpoints: checkpoints.list(at.roomId, at.id),
     };
   });
@@ -1587,8 +1567,13 @@ export function mountWorkspace(
     return { attemptId: at.id, from: { checkpoint: against, treeDigest: from.digest },
       to: { checkpoint: seq, treeDigest: to.digest }, ...treeDiff(from, to) };
   });
+  // P3: a ready clone that no turn has started on has had no agent in it, so it stays ready over a restart and its part goes on.
+  // A test service started for it ended with the daemon, so one that had a service is locked as before.
+  const untouched = (at: Attempt) => at.status === 'ready' && !s.get<Profile>('profile', at.profileId)?.fixture &&
+    !s.list<Turn & { dispatchBoundaryAt?: number }>('turn', { roomId: at.roomId }).some((t) => t.attemptId === at.id && t.dispatchBoundaryAt !== undefined);
   for (const at of s.list<Attempt>('attempt'))
-    if (['provisioning', 'ready', 'running', 'checkpointing', 'rolling_back', 'submitting', 'draining'].includes(at.status)) {
+    if (untouched(at)) executionEnvironments.set(at.id, resourcePaths(at.id));
+    else if (['provisioning', 'ready', 'running', 'checkpointing', 'rolling_back', 'submitting', 'draining'].includes(at.status)) {
       s.put('attempt', at.id, { ...at, status: 'uncertain' });
       s.put('resource', at.resourceId, {
         ...(s.get('resource', at.resourceId) as ToolArgs),

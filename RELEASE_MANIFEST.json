@@ -3,27 +3,27 @@
   "assets": [
     {
       "path": "dist/cli.js",
-      "sha256": "996ebcbefcb65b9e4363e3000e3adfc3eaca7e0c63ffaf8c1ff163a56efa75d1"
+      "sha256": "9c864b29920778a00a0ee1422c228a01e06d8912485a5926bdd02aaa6b02ca7f"
     },
     {
       "path": "dist/cli.js.map",
-      "sha256": "f421af042a2323702d5460ddb8f8d551d3ae075a7c75ff089d7cdffc9a0d39a7"
+      "sha256": "25747c459701e0506cc2e830128bee83cd737ec0fc4868e2ac639f13e6730894"
     },
     {
       "path": "dist/cursor-hook.js",
-      "sha256": "39393f3299987080d1e87e4bde5965a6c6cc900d2fabc75d6450514bd7b48d91"
+      "sha256": "ec74df2ea8a0e8564c03167b1158350f4cc7da5f7ebd0ac8d7dc1d642874e7ce"
     },
     {
       "path": "dist/cursor-hook.js.map",
-      "sha256": "62978a73f8254764226c427674071abecdd04e4725c280f172aed89e09762be0"
+      "sha256": "a82e0b91ce36892366dced327b294248dd5af8f488149c6cae9643430d63e2bf"
     },
     {
       "path": "dist/server.js",
-      "sha256": "b684bfc54bf35b2278a19bc200de71ed51c392c6aec4a69bf5956f0c0a1672b3"
+      "sha256": "f9b4268bbe1f6f9db5f854da7c719f4c8069e1aa3a8dacf03a3a789a6465d2b5"
     },
     {
       "path": "dist/server.js.map",
-      "sha256": "a5eec142dec1204863701b3885f56bc0919a3bd3d765f22efed2e7cd2b23cf15"
+      "sha256": "df326ac413e32595e8a28c7d9bd677430c9fea201406d54b68045f9cacd74c38"
     },
     {
       "path": "dist/ui/assets/hubot-sans-latin-ext-wdth-normal-BuZvgPRv.woff2",
@@ -38,12 +38,12 @@
       "sha256": "809306f8444febde9c633c98531c6db7d3505735545b2369881e8cce511a31f9"
     },
     {
-      "path": "dist/ui/assets/index-D7b5Dpof.css",
-      "sha256": "2ed915be151f00d0401517bab07650b4fbd3d57ea147b76a4b4b4130c3464f93"
+      "path": "dist/ui/assets/index-D2WCIjZC.css",
+      "sha256": "a2258b6322951134d15bb05b0e8438fdd5d3ef8532f28a8cb39e3326389c47e8"
     },
     {
-      "path": "dist/ui/assets/index-HdL-rcbT.js",
-      "sha256": "a671bff14fff05c70929dd248b63d3b218e12049ab569ae9a4692ab2e291de16"
+      "path": "dist/ui/assets/index-KhwxVwft.js",
+      "sha256": "e0d4eaa337d2cca3a440576f8921a346972ef3be399bc6e7e355876dafe59ef5"
     },
     {
       "path": "dist/ui/assets/martian-mono-cyrillic-ext-wght-normal-DAknEryR.woff2",
@@ -75,7 +75,7 @@
     },
     {
       "path": "dist/ui/index.html",
-      "sha256": "1d3fb6345468bb81779f780d6e1069f815fc618bbe98b504ae65f9aaf2095ff1"
+      "sha256": "7c9f334458c77228fb51d783c6c906cf6a335a7f90de50709ed9378dd781f7a5"
     },
     {
       "path": "plugins/README.md",
@@ -83,7 +83,7 @@
     },
     {
       "path": "packages/plugin-content/skills/converoom-room/SKILL.md",
-      "sha256": "b02bbce7936b516cc240f23a10efc36234dc30044e0f853687387636d5cb7b4a"
+      "sha256": "31e6f2e163de6402c4df7e6e19e65de9a8e9d5e308a72b8c2ee31ad43f0ae1c8"
     },
     {
       "path": "native/bin/win32-x64/converoom-supervisor.exe",
@@ -91,27 +91,27 @@
     },
     {
       "path": "README.md",
-      "sha256": "1536c521a8acfd95e85cffe14cb30a5bb85c49e8ffed704ff2d1ef221bd44c0e"
+      "sha256": "a41b03ef494b16a16e68f7278ba18327ba02c87022fd0c7039fcbcd125ff890e"
     },
     {
       "path": "docs/WINDOWS_SHARED_PILOT.md",
-      "sha256": "debfa7c82feda9fb8e73c75e6493f3c78d6e468f4900c9daf09a15814c260b82"
+      "sha256": "a6199100efe60e2f679018e434a96c11c55c1c953cce9a1f0cc4e7f029c14428"
     },
     {
       "path": "docs/PREVIEW_ACCEPTANCE.md",
-      "sha256": "81f29397a5dd95173f2a6742d1b04d0bdcd84b676417ca3032d1e49f14532a29"
+      "sha256": "80b026b4af5377a9ca8f82808bc55c92cc831a36e56881e7208aea1b656b04d7"
     },
     {
       "path": "docs/AGENT_SUPPORT.md",
-      "sha256": "fee20055a62f7fe16ff1f579105d204c7f170943264493d97ff8526dcb837a89"
+      "sha256": "efca6ccc256f9eae8d21c033a5beff4ea9d75188fe6e18350b22e17ed16b5e3f"
     },
     {
       "path": "docs/REQUIREMENT_MATRIX.md",
-      "sha256": "8f189f55ed04dd8d995c2ecd520342a86ed1d546be4418cdd0607dd99bc871bd"
+      "sha256": "fa3cd014c389b44ee5993c4922abe6738446c4b9e039175fbb8134072e815883"
     },
     {
       "path": "docs/WINDOWS_INSTALL.md",
-      "sha256": "c66dc75d01890b9c554395ce6ae699a16c0121244fac995a106eddad78a2c8a9"
+      "sha256": "4fe1747c99f264f71e856bf3f0e536d49f2d632eaec22fb7cb65c3bd24964617"
     },
     {
       "path": "scripts/install-windows.ps1",
@@ -122,9 +122,9 @@
       "sha256": "699eace9c7854fc1317f26009c59387a9f2f5df6820c6ffe7d7c02b6a4f54fb7"
     }
   ],
-  "version": "0.5.0",
+  "version": "0.6.0",
   "date": "08/12/2026",
-  "status": "Windows 0.5.0 preview; live vendor acceptance, the real shared-room pilot and mandatory acceptance gates remain open",
+  "status": "Windows 0.6.0 preview; live vendor acceptance, the real shared-room pilot and mandatory acceptance gates remain open",
   "supportedPreview": {
     "os": "Windows 11",
     "arch": "x64",
@@ -135,7 +135,7 @@
     ]
   },
   "lockfile": "npm-shrinkwrap.json",
-  "lockfileSha256": "199965ec9c1f3c05a58b03d697eb655a5d1b77eb613725a9782a92dfc9051d40",
+  "lockfileSha256": "6afd4e0474e4241897b759942377dcc4e898efd4189d7a1d1df341d35b876ad7",
   "native": [
     {
       "path": "native/bin/win32-x64/converoom-supervisor.exe",

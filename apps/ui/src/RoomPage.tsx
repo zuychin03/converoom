@@ -12,7 +12,7 @@ import { DebateResult } from './Debate.js';
 import { Markdown } from './Markdown.js';
 import {
   acceptedCount, allowedTools, buildGoal, canShare, checkCommands, debateView, roomTeam, stagesOf, type TeamSeat, closeQuestion, conductorOf, confirmQuestion, contextView, discussion, durationChoices, guestOf, limitsPolicy, mergeDiffs, openerOf, partViews, partsMeta, peopleOf,
-  planMeta, unstopped,
+  planMeta, unstopped, holdText, notReviewed, REVIEW_WORDS, SKIPPED_LINE, skipQuestion, approvalGrants, timerOffText,
   planOf, pendingContexts, requestView, requestsLabel, resultOf, resultView, roomLimits, roomState, seatName, skipLines, stageAbout, stageName, talkMeta, teamOf, toolsMeta, wokenChats, writing,
   type Mate, type PartView, type RequestView, type RoomState, type TalkEntry,
 } from './conduct.js';
@@ -181,7 +181,7 @@ export function PartRows({ parts, seats, mode, act, ask, carry = false, answer =
     <>
       {mode === 'plan' && (
         <div className="cols" aria-hidden="true">
-          <span /><span className="field-label">Part</span><span className="field-label">{does}</span><span className="field-label">Reviews</span><span />
+          <span /><span className="field-label">Part</span><span className="field-label">{does}</span>{answer ? <span /> : <span className="field-label">Reviews</span>}<span />
         </div>
       )}
       <ol className="rows">
@@ -193,8 +193,10 @@ export function PartRows({ parts, seats, mode, act, ask, carry = false, answer =
                 <span className="row-title">{part.title}</span>
                 <span className="row-cell"><span className="cell-label">{mode === 'done' ? did : does}</span><Seat id={part.builderId} seats={seats} /></span>
                 <span className="row-cell">
-                  {mode === 'plan' ? <><span className="cell-label">Reviews</span><Seat id={part.reviewerId} seats={seats} /></>
-                    : <State kind={part.kind} extra={part.since ? <Since since={part.since} /> : part.unreviewed ? <span className="aside">Not reviewed</span> : undefined}>{part.label}</State>}
+                  {mode === 'plan' ? (answer || !part.reviewerId ? null : <><span className="cell-label">Reviews</span><Seat id={part.reviewerId} seats={seats} /></>)
+                    : <State kind={part.kind} extra={part.since ? <Since since={part.since} /> : part.reviewKind || part.unreviewed
+                      ? <span className={part.reviewKind && part.reviewKind !== 'none' ? 'aside quiet' : 'aside'}>{part.reviewKind ? REVIEW_WORDS[part.reviewKind][0] : 'Not reviewed'}</span>
+                      : undefined}>{part.label}</State>}
                 </span>
                 <Chev />
               </summary>
@@ -214,11 +216,20 @@ export function PartRows({ parts, seats, mode, act, ask, carry = false, answer =
                 {mode !== 'plan' && part.stoodIn && (
                   <p className="review-line"><Seat id={part.stoodIn} seats={seats} /><span className="muted">Reviews in place of {seats.name(part.reviewerId)}</span></p>
                 )}
+                {mode !== 'plan' && part.reviewKind && REVIEW_WORDS[part.reviewKind][1] && <p className="quiet-line">
+                  {part.reviewKind === 'none' && part.reviewSkipped ? SKIPPED_LINE : REVIEW_WORDS[part.reviewKind][1]}</p>}
                 {mode !== 'plan' && part.note && <p>{part.note}</p>}
+                {mode !== 'plan' && part.spent && <p className="spent-line">Last turn · {part.spent}</p>}
                 {mode !== 'plan' && part.held && <p>Its copy keeps these paths reserved until its agent is confirmed stopped.</p>}
                 {mode !== 'plan' && part.checking && <p className="quiet-line">Converoom is checking whether its agent has stopped.</p>}
-                {act && (part.stop || part.confirm || (carry && part.waiting) || part.release) && (
+                {act && (part.stop || part.confirm || (carry && part.waiting) || part.release || (part.skipReview && ask)) && (
                   <div className="row-actions">
+                    {part.skipReview && ask && (
+                      <button type="button" className="button small" onClick={(event) => ask({ question: skipQuestion(seats.name(part.skipReview ?? part.reviewerId), part.n), label: 'Stop review',
+                        run: () => void act('review_skip', { partId: part.id }) }, event.currentTarget)}>
+                        Stop review
+                      </button>
+                    )}
                     {part.stop && <RowAction label="Stop agent" about="Ends this agent's process on this computer. The work it has done stays in its copy of the project."
                       run={() => act('managed_stop', { turnId: part.stop })} />}
                     {part.confirm && ask && (
@@ -251,7 +262,7 @@ export function Entries({ entries }: { entries: TalkEntry[] }) {
           <span className="entry-num num">{String(entry.seq).padStart(4, '0')}</span>
           <div>
             <div className="entry-head">
-              {entry.seatId && <SeatCode id={entry.seatId} />}<span className="entry-author">{entry.name}</span>{entry.round > 0 && <span className="entry-meta">Round {entry.round}</span>}
+              {entry.seatId && <SeatCode id={entry.seatId} />}<span className="entry-author">{entry.name}</span>{entry.round > 0 && <span className="entry-meta">Round {entry.round}</span>}{entry.spent && <span className="entry-meta spent">{entry.spent}</span>}
               <time dateTime={new Date(entry.at).toISOString()}>{fmtClock(entry.at)}</time>
             </div>
             <Markdown className="entry-text" text={entry.text} />
@@ -340,6 +351,8 @@ function PlanCard({ room, plan, parts, state, seats, paused, act, fail }: { room
       <p className="card-text">{string(plan, 'summary')}</p>
       <div><PartRows parts={parts} seats={seats} mode="plan" answer={plan.kind === 'answer'} /></div>
       <Checks plan={plan} />
+      {timerOffText(plan) && <p className="quiet-line timer-off">{timerOffText(plan)}</p>}
+      <p className="quiet-line grants">{approvalGrants(plan)}</p>
       {!still && (
         <div className="card-actions first">
           <button type="button" className="button" ref={sendBack} onClick={() => hold(true)}>Send back</button>
@@ -381,6 +394,28 @@ function RequestCard({ view, permission, run, fail }: { view: RequestView; permi
   );
 }
 
+// The combined result passed its checks, but no agent reviewed some of its parts, so no branch is made until the owner chooses.
+function HoldCard({ parts, act, fail, close }: { parts: PartView[]; act: (command: string, args?: RecordData) => Promise<unknown>; fail: (cause: unknown) => void;
+  close: (opener: HTMLElement) => void }) {
+  const [asking, setAsking] = useState(false), request = useRef<HTMLButtonElement>(null), left = useRef(false);
+  useEffect(() => {
+    if (!asking && left.current) request.current?.focus();
+    left.current = asking;
+  }, [asking]);
+  return (
+    <section className={`card needs${asking ? ' returning' : ''}`} aria-label="Result waits for you">
+      <div className="card-head"><Status kind="needs">Needs you</Status><h2 className="card-title">{notReviewed(parts) === 1 ? 'A part was not reviewed' : 'Parts were not reviewed'}</h2></div>
+      <p className="card-text">{holdText(parts)}</p>
+      <div className="card-actions first">
+        <button type="button" className="button primary" onClick={() => void act('result_export_anyway').catch(fail)}>Export anyway</button>
+        <button type="button" className="button" ref={request} onClick={() => setAsking(true)}>Request changes</button>
+        <button type="button" className="button" onClick={(event) => close(event.currentTarget)}>Close room</button>
+      </div>
+      {asking && <CommentBox action="Request changes" cancel={() => setAsking(false)} send={(comment) => act('result_request_changes', { comment }).then(() => undefined, fail)} />}
+    </section>
+  );
+}
+
 function ResultCard({ room, state, result, plan, con, parts, read, act, fail, close, ended }: { room: RecordData; state: Snapshot; result: RecordData;
   plan?: RecordData; con?: RecordData; parts: PartView[]; read: Run; act: (command: string, args?: RecordData) => Promise<unknown>; fail: (cause: unknown) => void;
   close: (opener: HTMLElement) => void; ended: boolean }) {
@@ -405,7 +440,7 @@ function ResultCard({ room, state, result, plan, con, parts, read, act, fail, cl
       if (!file.omitted) for (const line of lineDiff(string(file, 'before'), string(file, 'after'))) { if (line.kind === 'add') added++; else if (line.kind === 'del') removed++; }
     return { added, removed };
   }, [diff]);
-  const accepted = acceptedCount(parts), leftOut = parts.filter((p) => p.label === 'Left out').length;
+  const accepted = acceptedCount(parts), leftOut = parts.filter((p) => p.label === 'Left out').length, bare = notReviewed(parts);
   const passed = view.checks.filter((c) => c.passed).length, failed = view.checks.length - passed, build = view.kind === 'build';
   const copy = () => void navigator.clipboard.writeText(view.branch).then(() => { setCopied(true); setTimeout(() => setCopied(false), 2000); }, fail);
   return (
@@ -428,7 +463,7 @@ function ResultCard({ room, state, result, plan, con, parts, read, act, fail, cl
             </dd>
           </div>
         )}
-        {parts.length > 0 && <div><dt>Parts</dt><dd>{accepted} {build ? 'accepted' : 'reviewed'}{leftOut > 0 && <State kind="fail">{leftOut} left out</State>}</dd></div>}
+        {parts.length > 0 && <div><dt>Parts</dt><dd>{accepted} {build ? 'accepted' : 'written'}{bare > 0 && <State kind="warn">{bare} not reviewed</State>}{leftOut > 0 && <State kind="fail">{leftOut} left out</State>}</dd></div>}
         {build && (
           <div>
             <dt>Checks</dt>
@@ -635,7 +670,7 @@ export function RoomPage({ room, state, run, read, wide, back, loadEarlier, star
     // The discussion is read again only when its own events change, not on every refresh of the room.
   }, [found, count, firstSeq, kept.rounds, roomId]);
   const requests = s.ended ? [] : pendingPermissions(state, now, roomId), contexts = s.ended ? [] : pendingContexts(state, now, roomId);
-  const blocked = string(isRecord(con?.blocked) ? con.blocked : {}, 'reason');
+  const blocked = string(isRecord(con?.blocked) ? con.blocked : {}, 'reason'), held = isRecord(con?.hold);
   const title = string(room, 'title', 'Untitled room'), goal = string(room, 'goal', string(room, 'objective')), folder = string(room, 'projectDir');
   const answer = s.type === 'answer', debate = s.type === 'debate', opener = openerOf(state, roomId);
   const fail = (cause: unknown) => setError(failure(cause));
@@ -728,6 +763,7 @@ export function RoomPage({ room, state, run, read, wide, back, loadEarlier, star
               <div className="card-actions"><button type="button" className="button primary" onClick={lifecycle('conductor_retry')}>Try again</button></div>
             </section>
           )}
+          {held && !s.ended && <HoldCard parts={parts} act={act} fail={fail} close={ask} />}
           {waitingPlan && <PlanCard key={string(plan, 'id')} room={room} plan={plan} parts={parts} state={state} seats={seats} paused={s.kind === 'paused'} act={act} fail={fail} />}
           {requests.map((p) => <RequestCard key={string(p, 'id')} permission={p} view={requestView(state, room, p, parts, con)} run={run} fail={fail} />)}
           {contexts.map((request) => <ContextCard key={string(request, 'id')} view={contextView(state, request)} run={run} read={read} fail={fail} />)}

@@ -18,7 +18,7 @@ export const LEFT_KINDS = [
   'task', 'attempt', 'checkpoint', 'manifest', 'verification', 'review', 'candidate', 'repo', 'profile', 'resource', 'command', 'cleanup', 'exported',
   'human_membership', 'owner_consent', 'invitation', 'invitation_intent', 'shared_artefact', 'shared_oauth_request', 'shared_oauth_code',
   'shared_oauth_access', 'shared_oauth_refresh', 'shared_oauth_revoked', 'shared_browser_session', 'remote_connection', 'remote_proposal', 'template',
-  'authority_audit', 'result_marks', 'revoked',
+  'authority_audit', 'result_marks', 'revoked', 'approved_checks',
 ];
 // What old rooms leave in the data folder beside the store.
 const LEFTOVERS = [['workspaces', 'attempt-1', 'work.txt'], ['workspaces', 'candidate-candidate-1', 'result.txt'], ['checkpoints', 'attempt-1', 'blobs', 'blob'],

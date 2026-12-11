@@ -1,7 +1,7 @@
 import { beforeEach, afterEach, it, expect, vi } from 'vitest';
 import { mkdtemp, mkdir, writeFile, readFile, rm, realpath, stat, truncate } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { join, dirname } from 'node:path';
+import { join } from 'node:path';
 import { execFile as execFileCallback } from 'node:child_process';
 import { promisify } from 'node:util';
 import { createRuntime } from '../apps/daemon/src/runtime.js';
@@ -9,7 +9,6 @@ import { run } from '../packages/adapters/src/process.js';
 import type { Actor, Runtime, ToolArgs, Turn } from '../packages/shared/src/contracts.js';
 import * as content from '../packages/workspace/src/content.js';
 import { attemptEnvironment } from '../packages/workspace/src/index.js';
-import { asLocalCopy } from './local-copy.js';
 
 const owner: Actor = { kind: 'human', principalId: 'owner', ownerId: 'owner' };
 const execFile = promisify(execFileCallback);
@@ -170,35 +169,6 @@ it('registers a folder that holds large Git-ignored content, exports a result fr
   expect((await stat(join(donor, 'cache', 'bundle.bin'))).size).toBe(51 * 1024 * 1024);
 }, 60000);
 
-
-it('lets a polling host orchestrate a managed worker while preserving human execution approval', async () => {
-  const host: Actor = { kind: 'agent', principalId: 'polling-host', ownerId: owner.ownerId };
-  room = await call('room_create', { title: 'Host coding', objective: 'Assign work', workflow: 'coding' });
-  // The owner seats the agent as host: no agent makes a room.
-  runtime.core.store.put('bridge', 'fixture-polling-host', { ...host, product: 'claude', createdAt: Date.now() });
-  await runtime.core.dispatch(host, 'room_join', { roomId: room.id, role: 'host' });
-  seat = await call('seat_add', { roomId: room.id, name: 'Managed', product: 'codex', mode: 'managed' });
-  await call('seat_consent', { roomId: room.id, seatId: seat.id, consent: true });
-  const { attempt } = await claim(host);
-  const member = await call('seat_add', { roomId: room.id, name: 'Member', product: 'claude', mode: 'polling' });
-  const memberActor: Actor = { kind: 'agent', principalId: String(member.principalId), ownerId: owner.ownerId };
-  await expect(runtime.core.dispatch(memberActor, 'task_claim', { roomId: room.id, taskId: 'change', seatId: seat.id }))
-    .rejects.toThrow(/host/i);
-  // The local copy of a shared room, where the owner is still asked before a turn of his own agent starts.
-  asLocalCopy(runtime.core.store, room);
-  const turn = await runtime.core.dispatch(host, 'turn_request', { roomId: room.id, seatId: seat.id,
-    attemptId: attempt.id, prompt: 'Inspect the host-assigned task' }) as ToolArgs;
-  await expect(runtime.core.dispatch(host, 'permission_grant', { requestId: turn.permissionRequestId })).rejects.toThrow(/Human/);
-  await new Promise((resolve) => setTimeout(resolve, 50));
-  expect(runtime.core.store.get<Turn>('turn', String(turn.id))?.status).toBe('queued');
-  await runtime.core.dispatch(host, 'task_heartbeat', { roomId: room.id, attemptId: attempt.id });
-  await call('permission_grant', { requestId: turn.permissionRequestId });
-  await expect.poll(() => runtime.core.store.get<ToolArgs>('attempt', String(attempt.id))?.status).toBe('completed');
-  await expect(runtime.core.dispatch(memberActor, 'task_submit', { roomId: room.id, attemptId: attempt.id })).rejects.toThrow(/fenced|lease/i);
-  const submitted = await runtime.core.dispatch(host, 'task_submit', { roomId: room.id, attemptId: attempt.id }) as ToolArgs;
-  expect(submitted.implementerSeatId).toBe(seat.id);
-});
-
 it('registers committed public environment examples', async () => {
   await mkdir(join(donor, 'config'));
   await writeFile(join(donor, '.env.example'), 'PUBLIC_URL=http://localhost\n');
@@ -208,16 +178,6 @@ it('registers committed public environment examples', async () => {
     'commit', '-m', 'Public examples'], donor);
   expect(await call('repo_register', { path: donor })).toMatchObject({ path: await realpath(donor) });
 });
-
-it.each(['.env', '.env.production', 'config/.env', 'credentials.json', 'id_rsa'])(
-  'rejects committed private configuration %s', async (path) => {
-    await mkdir(dirname(join(donor, path)), { recursive: true });
-    await writeFile(join(donor, path), 'Private fixture, no real credential\n');
-    await run('git', ['add', '--', path], donor);
-    await run('git', ['-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.invalid',
-      'commit', '-m', 'Sensitive filename fixture'], donor);
-    await expect(call('repo_register', { path: donor })).rejects.toThrow(/sensitive/i);
-  });
 
 it('retains a ready attempt whose turn waits more than a minute to start', async () => {
   const { attempt } = await claim();

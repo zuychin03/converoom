@@ -40,6 +40,17 @@ const profile = (v: unknown) => {
   return [p.model ? code(p.model) : '', p.effort ? inline(p.effort) + ' effort' : ''].filter(Boolean).join(' at ');
 };
 const plural = (n: number, word: string) => n + ' ' + word + (n === 1 ? '' : 's');
+const count = (n: number) => String(n).replace(/\B(?=(\d{3})+(?!\d))/g, ',');
+const listed = (words: string[]) => words.length > 1 ? words.slice(0, -1).join(', ') + ' and ' + words.at(-1) : words[0] ?? '';
+const TOKENS: [string, string][] = [['input', 'input'], ['cacheRead', 'cache read'], ['cacheWrite', 'cache write'], ['output', 'output'], ['thought', 'reasoning']];
+// P5: how long a turn ran and the tokens its vendor reported, as the event that ended it recorded them. Nothing is added up here.
+const after = (d: ToolArgs) => (typeof d.durationMs === 'number' ? ' after ' + duration(d.durationMs) : '');
+const tokens = (d: ToolArgs) => {
+  const u = record(d.usage), n = (k: string) => (typeof u[k] === 'number' ? u[k] as number : undefined);
+  const counts = TOKENS.filter(([k]) => n(k) !== undefined).map(([k, word]) => count(n(k)!) + ' ' + word);
+  return n('total') !== undefined ? ` The agent reported ${count(n('total')!)} tokens${counts.length ? ': ' + listed(counts) : ''}.`
+    : counts.length ? ` The agent reported ${listed(counts)} tokens.` : '';
+};
 const FINDINGS: Record<string, string> = { acted: 'the agent acted', not_acted: 'the agent did not act', unclear: 'still unclear' };
 
 export function transcriptMarkdown(t: TranscriptSource): string {
@@ -144,10 +155,10 @@ export function transcriptMarkdown(t: TranscriptSource): string {
     'turn.dispatching': (d) => `Dispatch committed for ${turn(d.turnId)}.`,
     'turn.started': (d) => `${capital(turn(d.turnId))} started${d.externalPolling ? ', claimed by a polling agent' : ''}${
       profile(d.applied) ? ' on ' + profile(d.applied) : ''}.`,
-    'turn.completed': (d) => `${capital(turn(d.turnId))} completed.`,
-    'turn.failed': (d) => reason(`${capital(turn(d.turnId))} failed`, d.error),
-    'turn.cancelled': (d) => `${capital(turn(d.turnId))} was cancelled.`,
-    'turn.uncertain': (d) => reason(`${capital(turn(d.turnId))} is uncertain`, d.error),
+    'turn.completed': (d) => `${capital(turn(d.turnId))} completed${after(d)}.${tokens(d)}`,
+    'turn.failed': (d) => reason(`${capital(turn(d.turnId))} failed${after(d)}`, d.error) + tokens(d),
+    'turn.cancelled': (d) => `${capital(turn(d.turnId))} was cancelled${after(d)}.${tokens(d)}`,
+    'turn.uncertain': (d) => reason(`${capital(turn(d.turnId))} is uncertain`, d.error) + tokens(d),
     'turn.cancel_requested': (d) => `Cancellation requested for ${turn(d.turnId)}.`,
     'turn.inspected': (d) => `${capital(turn(d.turnId))} was inspected: ${FINDINGS[String(d.finding)] ?? 'finding recorded'}.`,
     'permission.granted': (d) => `Approved ${outcome(d, true)}${d.roundRobinId ? ' under the approved round robin' : ''}.`,
@@ -179,6 +190,7 @@ export function transcriptMarkdown(t: TranscriptSource): string {
     'task.claimed': (d) => `Task ${inline(d.taskId)} claimed by attempt ${code(String(d.attemptId).slice(0, 8))}, generation ${Number(d.generation)}.`,
     'task.submitted': (d) => `Submission recorded with result ${code(d.resultDigest)}.`,
     'verification.completed': (d) => `Checks ${d.status === 'passing' ? 'passed' : d.status === 'blocked' ? 'were blocked' : 'failed'} on content ${code(d.contentDigest)}.`,
+    // Line comments were removed in 0.6.0; an export restored from an earlier version can still carry them.
     'review.submitted': (d) => reason(d.verdict === 'accept' ? 'Review accepted the work' : 'Review requested rework', d.reason) +
       (items(d.annotations).length ? ' ' + capital(plural(items(d.annotations).length, 'line comment')) + ' on ' +
         [...new Set(items(d.annotations).map((n) => inline(record(n).path)))].join(', ') + '.' : ''),

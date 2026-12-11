@@ -389,13 +389,6 @@ it('keeps accepting remote proposals after the local proxy room outlives the dis
   await call(participant, 'remote_refresh', { connectionId: connection.id }, localB);
   expect(host.core.store.get<Turn>('turn', pending.remoteTurnId)?.status).toBe('completed');
 });
-it('repairs a proxy room created before the duration exemption when the daemon restarts', async () => {
-  const proxy = participant.core.store.get<Room>('room', connection.localRoomId!)!;
-  participant.core.store.put('room', proxy.id, { ...proxy, remoteConnectionId: undefined });
-  await participant.stop();
-  participant = await createRuntime(join(dir, 'participant'), { noScheduler: true });
-  expect(participant.core.store.get<Room>('room', proxy.id)?.remoteConnectionId).toBe(connection.id);
-});
 it('gives a remote proposal the shared objective and recent conversation instead of the local proxy room', async () => {
   await call(participant, 'remote_refresh', { connectionId: connection.id }, localB);
   await call(host, 'room_post', { roomId: room.id, text: 'Earlier host position on the review' });

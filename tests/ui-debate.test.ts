@@ -74,15 +74,19 @@ describe('a debate room', () => {
 });
 
 describe('an answer room', () => {
-  it('counts its parts as reviewed, since its review cannot send a part back', () => {
+  it('counts its parts once they are written, says when the lead sent one back, and has no review stage', () => {
     const plan = { id: 'plan1', roomId: 'r1', version: 1, status: 'approved', kind: 'answer', summary: 'Write it.', createdBySeatId: 's1', checks: [],
       parts: [{ id: 'p1', title: 'Write', detail: 'Write it.', ownerSeatId: 's3', reviewerSeatId: 's2', paths: [], dependsOn: [] },
         { id: 'p2', title: 'More', detail: 'More.', ownerSeatId: 's2', reviewerSeatId: 's3', paths: [], dependsOn: [] }] };
-    const s = snap({ rooms: [room({ resultType: 'answer' })], plans: [plan], conductors: [con('work', { planId: 'plan1', parts: { p1: { status: 'accepted', reworks: 0 }, p2: { status: 'submitted', reworks: 0 } } })] });
+    const s = snap({ rooms: [room({ resultType: 'answer' })], plans: [plan], conductors: [con('work', { planId: 'plan1', parts: { p1: { status: 'submitted', reworks: 0 }, p2: { status: 'working', reworks: 0, reopened: true, note: 'The lead asked for this part again: the cost.' } } })] });
     const views = partViews(s, room({ resultType: 'answer' }), plan, s.conductors[0], NOW);
-    expect(views.map((v) => v.label)).toEqual(['Reviewed', 'In review']);
-    expect([partsMeta(views, false, true), partsMeta(views, true, true), partsMeta(views, false)]).toEqual(['1 of 2 reviewed', '1 reviewed', '1 of 2 accepted']);
-    expect(roomState(s, room({ resultType: 'answer' }), NOW).label).toBe('Reviewing');
+    expect(views.map((v) => [v.label, v.kind, v.note])).toEqual([['Written', 'ok', ''], ['Writing again', 'live', 'The lead asked for this part again: the cost.']]);
+    expect([partsMeta(views, false, true), partsMeta(views, true, true), partsMeta(views, false)]).toEqual(['1 of 2 written', '1 written', '1 of 2 accepted']);
+    expect(roomState(s, room({ resultType: 'answer' }), NOW)).toMatchObject({ label: 'Writing', stage: 3, count: 5 });
+    // A part reviewed before 0.6.0 reads as written.
+    const old = snap({ rooms: [room({ resultType: 'answer' })], plans: [plan], conductors: [con('summary', { planId: 'plan1', parts: { p1: { status: 'accepted', reworks: 0 }, p2: { status: 'accepted', reworks: 0 } } })] });
+    expect(partViews(old, room({ resultType: 'answer' }), plan, old.conductors[0], NOW).map((v) => v.label)).toEqual(['Written', 'Written']);
+    expect(roomState(old, room({ resultType: 'answer' }), NOW)).toMatchObject({ label: 'Writing the answer', stage: 4 });
   });
 });
 

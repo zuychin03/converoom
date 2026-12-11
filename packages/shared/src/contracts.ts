@@ -62,7 +62,8 @@ export interface PlanPart {
   title: string;
   detail: string;
   ownerSeatId: string;
-  reviewerSeatId: string;
+  // The seat that reviews a build part. From 0.6.0 an answer part has none: the lead reads every part when it writes the answer.
+  reviewerSeatId?: string;
   paths: string[];
   dependsOn: string[];
 }
@@ -82,6 +83,8 @@ export interface Plan {
   approvedBy?: string;
   approvedAt?: number;
   autoApproveAt?: number;
+  // The room has a timer, but it did not start: the owner has not approved these check commands by hand for this folder before.
+  unapprovedChecks?: string[];
   // The timer stands still from this moment, while the owner is writing a reply to the plan.
   heldAt?: number;
   // The room's pause made the hold, so its resume ends it. A hold the owner made himself carries no mark.
@@ -90,6 +93,12 @@ export interface Plan {
   returnComment?: string;
 }
 export type PartStatus = 'pending' | 'working' | 'submitted' | 'reviewing' | 'accepted' | 'unresolved' | 'waiting';
+// How an accepted part of a build plan was reviewed: `diff` by its reviewer reading the change, `account` by a reviewer of another
+// owner judging the builder's account, `stand-in` by one of the owner's agents in the planned reviewer's place, `none` by no agent.
+export type ReviewKind = 'diff' | 'account' | 'stand-in' | 'none';
+// A part accepted before 0.6.0 has no `review`: it reads from what was recorded then.
+export const reviewKindOf = (s: Pick<PartState, 'status' | 'review' | 'unreviewed' | 'reviewSeatId'>): ReviewKind | undefined =>
+  s.status !== 'accepted' ? undefined : s.review ?? (s.unreviewed ? 'none' : s.reviewSeatId ? 'stand-in' : 'diff');
 // What the conductor has started for one part and where it stands.
 export interface PartState {
   status: PartStatus;
@@ -107,7 +116,13 @@ export interface PartState {
   seatId?: string;
   // The seat reviewing the part, when the plan's reviewer belongs to another owner and was left out.
   reviewSeatId?: string;
+  // Kept beside `review: 'none'`, so a part reads the same to a Converoom before 0.6.0.
   unreviewed?: true;
+  review?: ReviewKind;
+  // An answer part the lead sent back to its owner with part_reopen.
+  reopened?: true;
+  // The owner stopped the part's review with review_skip, so its reviewer is not asked again.
+  reviewSkipped?: true;
   note?: string;
 }
 export type ConductorStage = 'start' | 'discuss1' | 'discuss2' | 'plan' | 'approval' | 'work' | 'summary' | 'signoff' | 'revise' | 'more' | 'done';
@@ -133,6 +148,15 @@ export interface Conductor {
   branch?: string;
   commit?: string;
   blocked?: { reason: string; at: number };
+  // How often the owner started a stopped room again with Try again; part of each build command's key.
+  retried?: number;
+  // An answer room: the one part the lead sent back to its owner, in which plan, and the gap it named. A room reopens one part once,
+  // so a later plan after Request changes has none to reopen.
+  reopened?: { planId: string; partId: string; gap: string; at: number; by: string };
+  // The combined result passed its checks, and the branch waits for the owner because these accepted parts had no review.
+  hold?: { parts: string[]; at: number };
+  // The owner's word to make the branch anyway, which ended that hold.
+  exportAnyway?: { at: number; by: string };
   // A debate room: the positions of the current round, the marks on the summary, the turn that wrote the summary, and the owner's
   // follow-up rounds so far with the question of the latest.
   positions?: Record<string, DebatePosition>;
@@ -190,7 +214,7 @@ export interface ConductedView {
     heldAt?: number;
     // `status` is there once the plan is approved. `builderSeatId` and `reviewSeatId` name the seat doing the work or the review
     // when it is no longer the plan's.
-    parts: Array<PlanPart & { status?: PartStatus; reworks?: number; unreviewed?: true; builderSeatId?: string; reviewSeatId?: string }>;
+    parts: Array<PlanPart & { status?: PartStatus; reworks?: number; unreviewed?: true; review?: ReviewKind; reopened?: true; builderSeatId?: string; reviewSeatId?: string }>;
     checks: PlanCheck[];
   };
   result?: {
@@ -291,6 +315,17 @@ export interface OwnerConsent {
   status: 'active' | 'revoked';
   updatedAt: number;
 }
+// P5: the tokens a vendor reported for one turn, each as that vendor counts it (Codex counts cached input inside `input`, Claude Code
+// does not). A count it did not report is absent; nothing is estimated. `thought` is the reasoning count: transport redaction drops a
+// key named reasoning.
+export interface TurnUsage {
+  input?: number;
+  output?: number;
+  cacheRead?: number;
+  cacheWrite?: number;
+  thought?: number;
+  total?: number;
+}
 export interface Turn {
   id: string;
   roomId: string;
@@ -341,6 +376,8 @@ export interface Turn {
   error?: string;
   // FR-57: the review whose notes were added to this rework turn's prompt.
   reworkReviewId?: string;
+  // P5: what the agent's vendor reported for this turn, when it reported anything.
+  usage?: TurnUsage;
   // FR-63: imported contexts and artefacts this turn receives, bound by digest into its approval.
   contextRefs?: { ref: string; digest: string }[];
   // FR-64: the sub-thread whose messages form this turn's recent-message layer.
@@ -352,16 +389,6 @@ export interface Turn {
   // V2: the owner paused the room under this turn, so the conductor asks for it again when the room resumes.
   paused?: true;
 }
-// FR-57: `side` names the file version the lines belong to; `digest` is that version's content digest.
-export interface ReviewAnnotation {
-  path: string;
-  side: 'result' | 'base';
-  startLine: number;
-  endLine: number;
-  comment: string;
-  digest: string;
-  quote: string[];
-}
 export interface Review {
   id: string;
   roomId: string;
@@ -371,7 +398,6 @@ export interface Review {
   verdict: 'accept' | 'reject';
   reason: string;
   createdAt: number;
-  annotations?: ReviewAnnotation[];
 }
 export interface RecordFilter {
   roomId?: string;

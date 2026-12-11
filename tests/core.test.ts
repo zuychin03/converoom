@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createStore } from '../packages/store/src/index.js';
-import { createCore } from '../packages/core/src/index.js';
+import { createCore, titleFromGoal } from '../packages/core/src/index.js';
 import { TOOL_DEFINITIONS } from '../packages/mcp/src/tools.js';
 import type {
   Actor,
@@ -171,6 +171,23 @@ describe('room authority and interactions', () => {
       await expect(call('room_post', { roomId: r.id, text: 'Reply', replyToId, clientKey }, reader))
         .rejects.toMatchObject({ code: 'interaction', message: expect.stringMatching(/interactionId from room_inbox/) });
   });
+  it('says why it refuses a mention: an unknown or foreign seat, the sender\'s own, one that left, a repeat or an unknown intent', async () => {
+    const r = await room(), other = await room();
+    const reviewer = await seat(r.id, 'polling'), gone = await seat(r.id, 'polling'), elsewhere = await seat(other.id, 'polling');
+    store.put('seat', gone.id, { ...store.get<Seat>('seat', gone.id)!, name: 'Gone', status: 'left' });
+    const host = store.list<Seat>('seat').find((s) => s.roomId === r.id && s.principalId === agent.principalId)!;
+    const refused = (mentions: ToolArgs[]) => call('room_post', { roomId: r.id, text: 'Look', mentions, clientKey: crypto.randomUUID() }, agent)
+      .then(() => 'posted', (error: { code: string; message: string }) => error.code + ': ' + error.message);
+    const unknown = 'recipient: Mentions must name a seat of this room by its seat ID; room_read lists them';
+    expect(await refused([{ seatId: 'no-such-seat', intent: 'question' }])).toBe(unknown);
+    expect(await refused([{ seatId: elsewhere.id, intent: 'question' }])).toBe(unknown);
+    expect(await refused([{ seatId: host.id, intent: 'question' }])).toMatch(/^recipient: You cannot mention your own seat\. .*interactionId as replyToId$/);
+    expect(await refused([{ seatId: gone.id, intent: 'question' }])).toBe('recipient: Gone has left the room and cannot be mentioned');
+    expect(await refused([{ seatId: reviewer.id, intent: 'question' }, { seatId: reviewer.id, intent: 'review' }]))
+      .toBe('recipient: Reviewer is mentioned more than once; mention each seat once');
+    expect(await refused([{ seatId: reviewer.id, intent: 'praise' }])).toBe('recipient: A mention\'s intent must be question, review or challenge');
+    expect(await refused([{ seatId: reviewer.id, intent: 'question' }])).toBe('posted');
+  });
   it('tells an agent that reused a clientKey for a different write to use a fresh one', async () => {
     const r = await room();
     await call('room_post', { roomId: r.id, text: 'First point', clientKey: 'reused' }, agent);
@@ -296,7 +313,7 @@ describe('room authority and interactions', () => {
     ]);
     await expect(call('permission_grant', { requestId: t.permissionRequestId })).rejects.toThrow();
   });
-  it('cancels a queued turn when its owner denies the approval, and one an earlier version left queued after a denial', async () => {
+  it('cancels a queued turn when its owner denies the approval', async () => {
     const r = asLocalCopy(store, await room());
     const s = await seat(r.id);
     await call('seat_consent', { roomId: r.id, seatId: s.id, consent: true });
@@ -306,12 +323,7 @@ describe('room authority and interactions', () => {
     expect(store.get<ToolArgs>('permission', t.permissionRequestId!)?.status).toBe('denied');
     expect(store.events(r.id, 0, 100).filter((e) => e.type === 'permission.cancelled')).toEqual([]);
     await expect(call('permission_grant', { requestId: t.permissionRequestId })).rejects.toThrow(/expired or resolved/);
-    const stuck = await call<Turn>('turn_request', { roomId: r.id, seatId: s.id, prompt: 'Run again' }, agent);
-    store.put('permission', stuck.permissionRequestId!, { ...store.get<ToolArgs>('permission', stuck.permissionRequestId!)!, status: 'denied' });
-    await call('room_post', { roomId: r.id, text: 'Anyone there?' }, agent);
-    expect(store.get<Turn>('turn', stuck.id)).toMatchObject({ status: 'cancelled', error: 'Approval denied before the turn started' });
-    expect(store.events(r.id, 0, 100).filter((e) => e.type === 'turn.cancelled').map((e) => e.data))
-      .toEqual([{ turnId: t.id, reason: 'permission_denied' }, { turnId: stuck.id, reason: 'permission_denied' }]);
+    expect(store.events(r.id, 0, 100).filter((e) => e.type === 'turn.cancelled').map((e) => e.data)).toEqual([{ turnId: t.id, reason: 'permission_denied' }]);
   });
   it.each<[string, (t: Turn) => Promise<unknown>, string, string]>([
     ['granted', (t) => call('permission_grant', { requestId: t.permissionRequestId }), 'queued', 'granted'],
@@ -359,4 +371,19 @@ it('creates a room with the owner\'s chosen roster in one step, and refuses a ro
   await expect(call('room_create', { title: 'Unseatable', objective: 'Unknown product', seats: [{ product: 'codex', mode: 'managed' }, { product: 'copilot', mode: 'managed' }] }))
     .rejects.toMatchObject({ code: 'invalid_product' });
   expect(store.list<Room>('room').map((room) => room.title)).toEqual(['Roster']);
+});
+
+it('titles a room from its goal\'s first line of text, without the Markdown marks that open it, cut at a word', () => {
+  expect(titleFromGoal('# Add percentage discounts\n\nMore detail.')).toBe('Add percentage discounts');
+  expect(titleFromGoal('### Fix the parser ###')).toBe('Fix the parser');
+  expect(titleFromGoal('\n#\n- **Rename the CLI**')).toBe('Rename the CLI');
+  expect(titleFromGoal('> 1. Write the docs')).toBe('Write the docs');
+  expect(titleFromGoal('- [ ] Write  the\ttests')).toBe('Write the tests');
+  for (const kept of ['#hashtag goal', '**Bold** part of a goal', '-5 degrees is cold', 'Close issue #']) expect(titleFromGoal(kept)).toBe(kept);
+  const exact = 'A'.repeat(71) + ' ninechar';
+  expect(titleFromGoal(exact)).toBe(exact);
+  expect(titleFromGoal('Add two independent helpers to wordtools, as two parts, each in its own files: countSentences(text) and more'))
+    .toBe('Add two independent helpers to wordtools, as two parts, each in its own files…');
+  expect(titleFromGoal('x'.repeat(100))).toBe('x'.repeat(79) + '…');
+  expect(titleFromGoal('#')).toBe('#');
 });

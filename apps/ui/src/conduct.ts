@@ -1,6 +1,6 @@
 import { isRecord, list, objects, string, type RecordData, type Snapshot } from './api.js';
 import { OPEN_TURN, agentWaitEnds, data, discoveredModels, fmtBytes, num, pendingPermissions, roomEnded, roomEvents, roomSeats, type Kind } from './model.js';
-import { connectedTool } from '../../../packages/shared/src/contracts.js';
+import { connectedTool, reviewKindOf, type PartStatus, type ReviewKind } from '../../../packages/shared/src/contracts.js';
 import { PRODUCT_PROFILES, isProduct, type Product } from '../../../packages/shared/src/products.js';
 
 // V2: what the new screens show, worked out from a snapshot. Nothing here touches the page, so it is unit tested (tests/ui-conducted.test.ts).
@@ -16,10 +16,11 @@ export const STAGES: readonly (readonly [string, string])[] = [
 ];
 // What a room delivers: a code change, a written answer from a plan, or a debate's summary with no plan.
 export type RoomType = 'build' | 'answer' | 'debate';
-// A room ends with a written answer, so its stages say writing and reviewing where a build says building and checking.
+// A room that ends with a written answer has five stages: each agent writes its part, then the lead reads them all and writes the answer.
 const ANSWER: readonly (readonly [string, string])[] = [STAGES[0]!, STAGES[1]!,
   ['Your OK', 'The work starts when you approve the plan, or when an auto-approval timer you set runs out.'],
-  ['Write', 'Each agent writes its part of the answer.'], ['Review', 'Another agent reviews each part.'], ['Result', 'The lead writes the answer.']];
+  ['Write', 'Each agent writes its part of the answer.'],
+  ['Answer', 'The lead reads every part, may send one back once to fill a gap, and writes the answer.']];
 const DEBATE: readonly (readonly [string, string])[] = [['Discuss', 'Every agent writes its own view first.'],
   ['Positions', 'Each agent answers the others and gives its position.'], ['Summary', 'The lead sums up the positions and where the agents disagree.'],
   ['Sign-off', 'Each other agent checks how the summary describes its view.'], ['Result', 'Advice for you to read. Nothing is planned or built.']];
@@ -46,7 +47,7 @@ const PHASE_STAGE: Record<string, string> = { deliberation: 'discuss1', decision
 const WORDS: [Kind, string][] = [['live', 'Discussing'], ['live', 'Planning'], ['needs', 'Needs you'], ['live', 'Building'], ['live', 'Checking'],
   ['live', 'Finishing'], ['ok', 'Ready to review']];
 const WORDS_OF: Record<RoomType, [Kind, string][]> = { build: WORDS,
-  answer: [WORDS[0]!, WORDS[1]!, WORDS[2]!, ['live', 'Writing'], ['live', 'Reviewing'], WORDS[5]!, WORDS[6]!],
+  answer: [WORDS[0]!, WORDS[1]!, WORDS[2]!, ['live', 'Writing'], ['live', 'Writing the answer'], ['ok', 'Ready to review']],
   debate: [['live', 'Discussing'], ['live', 'Giving positions'], ['live', 'Summing up'], ['live', 'Signing off'], ['live', 'Revising'], ['ok', 'Ready to review']] };
 const BUILDING = ['pending', 'working', 'waiting'];
 const record = (value: unknown): RecordData => (isRecord(value) ? value : {});
@@ -85,8 +86,10 @@ export interface RoomState {
 }
 // 0 to 5 on the stage strip, 6 when all six are done. Building becomes checking once no part is still being built.
 // A debate room: discussion, positions (and a follow-up round), summary, sign-off, revision, then 5 when it is done.
+// An answer room: discussion, plan, approval, the parts being written, the lead writing the answer, then 5 when it is done.
 const DEBATE_STAGE: Record<string, number> = { start: 0, discuss1: 0, discuss2: 1, more: 1, summary: 2, signoff: 3, revise: 4, done: 5, handoff: 5 };
-const stageOf = (name: string, parts: string[], type: RoomType = 'build') => (type === 'debate' ? DEBATE_STAGE[name] ?? 0
+const ANSWER_STAGE: Record<string, number> = { plan: 1, approval: 2, work: 3, check: 4, summary: 4, done: 5 };
+const stageOf = (name: string, parts: string[], type: RoomType = 'build') => (type === 'debate' ? DEBATE_STAGE[name] ?? 0 : type === 'answer' ? ANSWER_STAGE[name] ?? 0
   : name === 'done' ? 6 : name === 'summary' ? 5 : name === 'check' ? 4 : name === 'approval' ? 2 : name === 'plan' ? 1
     : name === 'work' ? (!parts.length || parts.some((s) => BUILDING.includes(s)) ? 3 : 4) : 0);
 export function roomState(state: Snapshot, room: RecordData, now: number): RoomState {
@@ -95,12 +98,13 @@ export function roomState(state: Snapshot, room: RecordData, now: number): RoomS
   const parts = Object.values(record(con?.parts)).map((p) => string(record(p), 'status'));
   const stage = stageOf(name, parts, type);
   const ended = roomEnded(room), paused = ['paused', 'pausing'].includes(string(room, 'lifecycle'));
-  const blocked = isRecord(con?.blocked);
-  const waits = blocked || (type !== 'debate' && name === 'approval' && (!plan || plan.status === 'proposed')) || parts.includes('waiting');
+  // A held result waits for the owner like a stop, but its agents have finished.
+  const blocked = isRecord(con?.blocked), held = isRecord(con?.hold);
+  const waits = blocked || held || (type !== 'debate' && name === 'approval' && (!plan || plan.status === 'proposed')) || parts.includes('waiting');
   const [kind, label] = ended ? ['closed', 'Closed'] as const : paused ? ['paused', 'Paused'] as const : waits ? WORDS[2]! : WORDS_OF[type][stage]!;
   const requests = ended || paused ? 0 : pendingPermissions(state, now, id).length + pendingContexts(state, now, id).length;
   return { kind, label, stage, count, type, ended, requests: kind === 'live' ? requests : 0, stageKind: paused ? 'paused' : waits ? 'needs' : 'live',
-    running: !ended && !paused && !blocked && stage < count && (type === 'debate' || stage !== 2), needs: kind === 'needs' || (kind === 'live' && requests > 0) };
+    running: !ended && !paused && !blocked && !held && stage < count && (type === 'debate' || stage !== 2), needs: kind === 'needs' || (kind === 'live' && requests > 0) };
 }
 export const requestsLabel = (n: number) => plural(n, 'request');
 // One phrase for the rooms list: a working room with requests reads "Building · 1 request" in the needs colour.
@@ -116,13 +120,15 @@ export function closeQuestion(s: RoomState, plan: RecordData | undefined, result
   const lead = s.running ? 'Stop the agents and close this room?' : 'Close this room?';
   if (s.type === 'debate') return s.stage < s.count ? lead + ' No summary is written.' : lead;
   const after = s.stage < 2 ? 'No plan is made.' : s.stage === 2 ? 'Nothing has been built.'
-    : s.stage < 6 ? (plan?.kind === 'answer' ? 'No answer is written.' : 'No branch is made.') : result && string(result, 'branch') ? 'The branch stays in your project.' : '';
+    : s.stage < s.count ? (plan?.kind === 'answer' ? 'No answer is written.' : 'No branch is made.') : result && string(result, 'branch') ? 'The branch stays in your project.' : '';
   return after ? lead + ' ' + after : lead;
 }
 
 // `guest` names the other person a seat belongs to; `mine` marks the reader's own agent in someone else's room.
 export interface Mate { id: string; name: string; lead: boolean; about: string; mark?: 'live' | 'needs'; guest?: string; mine?: boolean }
-const GUEST = 'It takes part in the discussion and may review a part. It never builds.';
+// What a guest's agent does: in a room that ends with a written answer it takes part only in the discussion.
+const guestDoes = (type: RoomType) => (type === 'answer' ? 'It takes part in the discussion only. It never writes a part.'
+  : 'It takes part in the discussion and may review a part. It never builds.');
 export function teamOf(state: Snapshot, room: RecordData, now: number): Mate[] {
   const id = string(room, 'id'), con = conductorOf(state, id), plan = planOf(state, con), states = record(con?.parts);
   const asking = new Set(pendingPermissions(state, now, id).map((p) => string(state.turns.find((t) => t.id === record(p.scope).turnId) ?? {}, 'seatId')));
@@ -137,7 +143,7 @@ export function teamOf(state: Snapshot, room: RecordData, now: number): Mate[] {
     const about = model && effort ? `Model ${model}, effort ${effort}.` : model ? `Model ${model}, default effort.`
       : effort ? `Default model, effort ${effort}.` : 'Default model and effort.';
     const seatId = string(s, 'id'), guest = guestOf(state, room, seatId);
-    return { id: seatId, name: string(s, 'name'), lead, about: guest ? `${guest}'s agent, a guest in this room. ${GUEST}` : lead ? about + ' Leads: writes the plan and the result summary.' : about,
+    return { id: seatId, name: string(s, 'name'), lead, about: guest ? `${guest}'s agent, a guest in this room. ${guestDoes(roomType(room, plan))}` : lead ? about + ' Leads: writes the plan and the result summary.' : about,
       ...(guest ? { guest } : {}),
       ...(roomEnded(room) ? {} : asking.has(seatId) ? { mark: 'needs' as const } : busy.has(seatId) ? { mark: 'live' as const } : {}) };
   });
@@ -147,7 +153,19 @@ export const openerOf = (state: Snapshot, roomId: string) =>
   string(state.seats.find((s) => s.roomId === roomId && s.id === record(conductorOf(state, roomId)?.opener).seatId) ?? {}, 'name');
 export const seatName = (state: Snapshot, id: unknown, fallback = 'An agent') => string(state.seats.find((s) => s.id === id) ?? {}, 'name', fallback);
 
-export interface TalkEntry { seq: number; seatId: string; name: string; round: number; at: number; text: string }
+// P5: a turn's running time and the tokens its vendor reported. The total is the vendor's own, or the sum of the counts it reported;
+// nothing is estimated, and a turn whose vendor reported nothing shows its time alone.
+const grouped = (n: number) => String(n).replace(/\B(?=(\d{3})+(?!\d))/g, ',');
+const ran = (ms: number) => (ms < 60000 ? `${Math.max(1, Math.round(ms / 1000))} s` : `${Math.round(ms / 60000)} min`);
+export function turnSpent(turn: RecordData | undefined): string {
+  if (!turn) return '';
+  const started = num(turn, 'startedAt'), ended = num(turn, 'completedAt'), usage = record(turn.usage);
+  const count = (key: string) => (typeof usage[key] === 'number' ? usage[key] as number : undefined);
+  const counts = ['input', 'cacheRead', 'cacheWrite', 'output'].map(count).filter((n): n is number => n !== undefined);
+  const total = count('total') ?? (counts.length ? counts.reduce((a, b) => a + b, 0) : undefined);
+  return [started && ended && ended >= started ? ran(ended - started) : '', total !== undefined ? `${grouped(total)} tokens` : ''].filter(Boolean).join(' · ');
+}
+export interface TalkEntry { seq: number; seatId: string; name: string; round: number; at: number; text: string; spent?: string }
 // The agents' messages between the first round's start and the lead's plan turn.
 export function discussion(state: Snapshot, roomId: string): { entries: TalkEntry[]; rounds: number } {
   const events = roomEvents(state, roomId), seq = (e?: RecordData) => (e ? num(e, 'seq') ?? 0 : 0);
@@ -158,15 +176,18 @@ export function discussion(state: Snapshot, roomId: string): { entries: TalkEntr
   // An observer, such as the chat that opened the room, is not part of the discussion.
   const seats = new Map(state.seats.filter((s) => s.roomId === roomId && s.role !== 'observer').map((s) => [string(s, 'id'), string(s, 'name')]));
   const said = (e: RecordData) => e.type === 'message' && seats.has(string(data(e), 'senderId'));
-  const entries = events.filter((e) => said(e) && seq(e) > seq(first) && (!end || seq(e) < seq(end)))
+  // The turn that posted a message, by the event it published.
+  const spent = (e: RecordData) => { const text = turnSpent(state.turns.find((t) => t.roomId === roomId && t.responseEventId === e.id)); return text ? { spent: text } : {}; };
+  const entries: TalkEntry[] = events.filter((e) => said(e) && seq(e) > seq(first) && (!end || seq(e) < seq(end)))
     .map((e) => ({ seq: seq(e), seatId: string(data(e), 'senderId'), name: seats.get(string(data(e), 'senderId'))!, round: second && seq(e) > seq(second) ? 2 : 1,
-      at: num(e, 'at') ?? 0, text: string(data(e), 'text') }));
+      at: num(e, 'at') ?? 0, text: string(data(e), 'text'), ...spent(e) }));
   // Each follow-up the owner asked of a debate is one more round, up to the summary it ends with.
   const more = events.filter((e) => e.type === 'debate.followup');
   more.forEach((ask, i) => {
     const stop = events.find((e) => e.type === 'room.phase' && data(e).phase === 'decision_proposed' && seq(e) > seq(ask));
     for (const e of events.filter((v) => said(v) && seq(v) > seq(ask) && (!stop || seq(v) < seq(stop))))
-      entries.push({ seq: seq(e), seatId: string(data(e), 'senderId'), name: seats.get(string(data(e), 'senderId'))!, round: 3 + i, at: num(e, 'at') ?? 0, text: string(data(e), 'text') });
+      entries.push({ seq: seq(e), seatId: string(data(e), 'senderId'), name: seats.get(string(data(e), 'senderId'))!, round: 3 + i, at: num(e, 'at') ?? 0, text: string(data(e), 'text'),
+        ...spent(e) });
   });
   return { entries, rounds: (second ? 2 : 1) + more.length };
 }
@@ -222,12 +243,20 @@ export interface PartView {
   release?: string;
   // Its copy stays reserved because the agent's stop is not confirmed.
   held: boolean;
+  // P5: the time and reported tokens of the part's last turn by its builder or writer, once that turn has ended.
+  spent?: string;
   // P5: the seat that reviews in place of the plan's reviewer, a guest that was left out.
   stoodIn?: string;
   // Accepted with no agent's verdict on it.
   unreviewed?: boolean;
+  // How an accepted part of a build plan was reviewed.
+  reviewKind?: ReviewKind;
   // The engine's sentences about a guest reviewer of this part that was left out.
   skips?: string[];
+  // R41: the seat whose review is under way, which the owner may stop (review_skip).
+  skipReview?: string;
+  // The owner stopped this part's review.
+  reviewSkipped?: boolean;
 }
 // The engine's own test of a copy (workerStopped in packages/workspace/src/index.ts): no turn in it can still be running, and
 // its process stop was recorded after each time an agent was started in it. Only then does the engine release it.
@@ -245,6 +274,23 @@ function copyOf(state: Snapshot, attemptId: unknown) {
 }
 const PART: Record<string, [Kind, string]> = { pending: ['idle', 'Waiting its turn'], working: ['live', 'Building'], submitted: ['live', 'Checking'],
   reviewing: ['live', 'In review'], accepted: ['ok', 'Accepted'], unresolved: ['fail', 'Left out'], waiting: ['needs', 'Needs you'] };
+// An answer part is written once, or a second time when the lead sends it back. One reviewed before 0.6.0 reads as written too.
+const answerWord = (status: string, reopened: boolean): [Kind, string] | undefined => (status === 'working' ? ['live', reopened ? 'Writing again' : 'Writing']
+  : ['submitted', 'reviewing', 'accepted'].includes(status) ? ['ok', 'Written'] : undefined);
+// R40: a pausing or paused room stands still, so a part under way reads Paused instead of the step it stopped in. A written answer part is done.
+const PAUSED: [Kind, string] = ['paused', 'Paused'];
+const standsStill = (room: RecordData, plan: RecordData | undefined, status: string) => ['paused', 'pausing'].includes(string(room, 'lifecycle'))
+  && (plan?.kind === 'answer' ? status === 'working' : ['working', 'submitted', 'reviewing'].includes(status));
+const KINDS: ReviewKind[] = ['diff', 'account', 'stand-in', 'none'];
+const reviewOf = (s: RecordData) => reviewKindOf({ status: string(s, 'status') as PartStatus, ...(KINDS.includes(s.review as ReviewKind) ? { review: s.review as ReviewKind } : {}),
+  ...(s.unreviewed === true ? { unreviewed: true } : {}), ...(typeof s.reviewSeatId === 'string' ? { reviewSeatId: s.reviewSeatId } : {}) });
+// The words beside an accepted part, and the sentence its row adds. A stand-in already has its own line there.
+export const REVIEW_WORDS: Record<ReviewKind, [string, string]> = { diff: ['Change reviewed', ''],
+  account: ['Account reviewed', 'Its reviewer belongs to another person, so it judged the builder\'s account of the change, not the change itself.'],
+  'stand-in': ['Stand-in reviewed', ''], none: ['Not reviewed', 'No agent reviewed this part. It was accepted on its checks alone.'] };
+export const SKIPPED_LINE = 'You stopped its review, so it was accepted on its checks alone.';
+export const skipQuestion = (name: string, n: number) => `Stop ${name}'s review of part ${n}? It will not be asked again, so the part counts as Not reviewed, ` +
+  'and the room asks you before it makes the branch.';
 const afterParts = (numbers: number[]) => (!numbers.length ? '' : numbers.length === 1 ? `After part ${numbers[0]}`
   : `After parts ${numbers.slice(0, -1).join(', ')} and ${numbers.at(-1)}`);
 export function partViews(state: Snapshot, room: RecordData, plan: RecordData, con: RecordData | undefined, now: number): PartView[] {
@@ -264,9 +310,10 @@ export function partViews(state: Snapshot, room: RecordData, plan: RecordData, c
     const lost = own.find((t) => t?.status === 'uncertain' && string(t, 'stopState')) ?? (turn?.status === 'uncertain' && copy && !copy.stopped && !turn.stopConfirmed ? turn : undefined);
     const stopState = lost ? string(lost, 'stopState', 'unknown') : '';
     const stop = slow ?? (stopState === 'alive' ? lost : undefined);
-    const [kind, word] = asks ? PART.waiting! : slow ? ['needs', 'Stop not confirmed'] as [Kind, string] : PART[status] ?? PART.pending!;
-    const label = status === 'working' && !asks && !slow ? (plan.kind === 'answer' ? 'Writing' : reworks ? 'Reworking' : 'Building')
-      : status === 'accepted' && plan.kind === 'answer' && !asks && !slow ? 'Reviewed' : status === 'submitted' && plan.kind === 'answer' && !asks && !slow ? 'In review' : word;
+    const still = !asks && !slow && standsStill(room, plan, status);
+    const written = plan.kind === 'answer' && !asks && !slow && !still ? answerWord(status, s.reopened === true) : undefined;
+    const [kind, word] = still ? PAUSED : written ?? (asks ? PART.waiting! : slow ? ['needs', 'Stop not confirmed'] as [Kind, string] : PART[status] ?? PART.pending!);
+    const label = !still && !written && status === 'working' && !asks && !slow ? (reworks ? 'Reworking' : 'Building') : word;
     const manifests = state.manifests.filter((m) => m.roomId === roomId && m.taskId === `v${String(plan.version)}-${id}`).map((m) => m.id);
     const rejected = state.reviews.filter((v) => manifests.includes(v.manifestId) && v.verdict === 'reject')
       .sort((a, b) => (num(a, 'createdAt') ?? 0) - (num(b, 'createdAt') ?? 0));
@@ -274,24 +321,51 @@ export function partViews(state: Snapshot, room: RecordData, plan: RecordData, c
     return { id, n: i + 1, title: string(part, 'title'), detail: string(part, 'detail'), paths: list(part, 'paths'),
       after: afterParts(list(part, 'dependsOn').map((d) => parts.findIndex((p) => p.id === d) + 1).filter((n) => n > 0).sort((a, b) => a - b)),
       builderId: string(s, 'seatId', string(part, 'ownerSeatId')), reviewerId: string(part, 'reviewerSeatId'), kind, label,
-      ...(status === 'working' && !asks && turn?.status === 'running' && num(turn, 'startedAt') ? { since: num(turn, 'startedAt') } : {}),
+      ...(status === 'working' && !asks && !still && turn?.status === 'running' && num(turn, 'startedAt') ? { since: num(turn, 'startedAt') } : {}),
       waiting: status === 'waiting', note: string(s, 'note'),
       ...(stop ? { stop: string(stop, 'id') } : {}), ...(stopState === 'unknown' ? { confirm: string(lost!, 'id') } : {}), ...(stopState === 'checking' ? { checking: true } : {}),
       ...(slow ?? lost ? { stopSeat: string((slow ?? lost)!, 'seatId') } : {}),
       ...(copy?.reserving && copy.stopped ? { release: copy.id } : {}), held: !!copy && copy.reserving && !copy.stopped,
-      ...(typeof s.reviewSeatId === 'string' ? { stoodIn: s.reviewSeatId } : {}), ...(s.unreviewed === true ? { unreviewed: true } : {}), ...(left[id] ? { skips: left[id] } : {}),
+      ...(turn && !OPEN_TURN.includes(string(turn, 'status')) && turnSpent(turn) ? { spent: turnSpent(turn) } : {}),
+      ...(typeof s.reviewSeatId === 'string' ? { stoodIn: s.reviewSeatId } : {}), ...(s.unreviewed === true ? { unreviewed: true } : {}), ...(plan.kind === 'build' && reviewOf(s) ? { reviewKind: reviewOf(s) } : {}),
+      ...(left[id] ? { skips: left[id] } : {}),
+      ...(status === 'reviewing' && !asks && !slow && !still && s.reviewSkipped !== true && own[1] && ['queued', 'dispatching', 'running'].includes(string(own[1], 'status'))
+        ? { skipReview: string(own[1], 'seatId') } : {}),
+      ...(s.reviewSkipped === true ? { reviewSkipped: true } : {}),
       ...(last && reworks ? { review: { seatId: string(state.seats.find((seat) => seat.roomId === roomId && seat.principalId === last.reviewerId) ?? {}, 'id'),
         line: `Review ${rejected.length} · rework ${reworks} of ${max}`, text: string(last, 'reason') } } : {}) };
   });
 }
-// An answer room's review is advice to the lead and cannot send a part back, so its parts count as reviewed.
-export const acceptedCount = (parts: PartView[]) => parts.filter((p) => p.label === 'Accepted' || p.label === 'Reviewed').length;
+// An answer room's parts count once they are written: the lead reads them all when it writes the answer.
+export const acceptedCount = (parts: PartView[]) => parts.filter((p) => p.label === 'Accepted' || p.label === 'Written').length;
+export const notReviewed = (parts: PartView[]) => parts.filter((p) => p.reviewKind === 'none').length;
 export function partsMeta(parts: PartView[], done: boolean, answer = false) {
-  const accepted = acceptedCount(parts), left = parts.filter((p) => p.label === 'Left out').length, word = answer ? 'reviewed' : 'accepted';
-  return done ? [`${accepted} ${word}`, ...(left ? [`${left} left out`] : [])].join(' · ') : `${accepted} of ${parts.length} ${word}`;
+  const accepted = acceptedCount(parts), left = parts.filter((p) => p.label === 'Left out').length, word = answer ? 'written' : 'accepted';
+  const bare = notReviewed(parts) ? [`${notReviewed(parts)} not reviewed`] : [];
+  return (done ? [`${accepted} ${word}`, ...bare, ...(left ? [`${left} left out`] : [])] : [`${accepted} of ${parts.length} ${word}`, ...bare]).join(' · ');
+}
+// The card that holds a result's branch for the owner, because no agent reviewed some of its parts.
+export function holdText(parts: PartView[]) {
+  const named = parts.filter((p) => p.reviewKind === 'none').map((p) => `part ${p.n} (${p.title})`);
+  const which = named.length > 1 ? named.slice(0, -1).join(', ') + ' and ' + named.at(-1) : named[0] ?? 'some parts';
+  return `The combined checks passed, but no agent reviewed ${which}. Export anyway makes the branch as it is, and the room's record says you chose it. ` +
+    'Request changes sends the room back to the lead for a new plan, which must do the unreviewed parts again.';
 }
 export const planMeta = (plan: RecordData) => `Version ${String(plan.version ?? 1)} · ${plural(objects(plan, 'parts').length, 'part')}`;
 export const checkCommands = (plan: RecordData) => objects(plan, 'checks').map((c) => [string(c, 'executable'), ...list(c, 'args')].join(' '));
+// What approving a plan allows: the builders' turns under the standing rule for their own folders, and for a build the checks.
+export const approvalGrants = (plan: RecordData) => (plan.kind === 'answer'
+  ? 'Approving starts the agents\' turns for the parts. A command an agent starts in its own folder runs without asking you; anything outside it still asks.'
+  : 'Approving starts the builders. Each works in its own copy of the project, where any command it starts runs without asking you; anything outside its copy ' +
+    'still asks. The checks run on this computer. Your folder stays as it is, and the result is a new branch.');
+// Why a room's plan timer did not start for this plan.
+export function timerOffText(plan: RecordData) {
+  const fresh = list(plan, 'unapprovedChecks');
+  if (!fresh.length) return '';
+  const named = fresh.length > 1 ? fresh.slice(0, -1).join(', ') + ' and ' + fresh.at(-1) : fresh[0];
+  return `The timer is off for this plan, because you have not approved ${named} for this folder before. ` +
+    'Approve this plan yourself, and later plans with the same checks can approve themselves.';
+}
 
 const VERBS: Record<string, string> = { read: 'read', search: 'search', edit: 'change files', delete: 'delete files', move: 'move files',
   execute: 'run a command', fetch: 'fetch from the web' };
@@ -404,7 +478,7 @@ export interface TeamSeat { product: string; model: string; effort: string }
 export interface Draft { goal: string; folder: string; team: TeamSeat[]; lead: number; models: boolean; timerMs: number; preset: string; changed: boolean; result: RoomType }
 export const RESULTS: [RoomType, string, string][] = [
   ['debate', 'Debate summary', 'The agents discuss, give their positions and check the lead\'s summary. No plan, nothing built.'],
-  ['answer', 'Written answer', 'The agents discuss, the lead plans the answer for your approval, and each part is written and reviewed.'],
+  ['answer', 'Written answer', 'The agents discuss, the lead plans the answer for your approval, each part is written, and the lead combines them into the answer.'],
   ['build', 'Code change', 'Needs a Git project. The work is planned for your approval and arrives as a new local branch.']];
 export const EFFORT_LABELS: Record<string, string> = { low: 'Low', medium: 'Medium', high: 'High', max: 'Max' };
 export const TIMERS: [number, string][] = [[0, 'Wait for me'], [300000, 'Approve itself after 5 minutes'], [900000, 'Approve itself after 15 minutes'],
@@ -695,21 +769,23 @@ export function guestView(room: RecordData, mine: (seat: RecordData) => boolean,
   const view = record(room.conducted), plan = isRecord(view.plan) ? view.plan : undefined, raw = plan ? objects(plan, 'parts') : [];
   const seats = objects(view, 'seats'), names = Object.fromEntries(seats.map((s) => [string(s, 'id'), string(s, 'name')]));
   const left = skipLines(objects(view, 'skipped'), raw), result = isRecord(view.result) ? view.result : undefined;
+  const does = guestDoes(roomType({ resultType: view.resultType }, plan));
   const team = seats.filter((s) => s.role !== 'observer').map((s): Mate => {
     const own = mine(s), lead = s.role === 'host';
     const whose = own ? 'Your agent.' : s.ownerId === room.ownerId ? 'The room owner\'s agent.' : 'Another guest\'s agent.';
-    return { id: string(s, 'id'), name: string(s, 'name'), lead, about: lead ? whose + ' Leads: writes the plan and the result summary.' : s.ownerId === room.ownerId ? whose : `${whose} ${GUEST}`,
+    return { id: string(s, 'id'), name: string(s, 'name'), lead, about: lead ? whose + ' Leads: writes the plan and the result summary.' : s.ownerId === room.ownerId ? whose : `${whose} ${does}`,
       ...(own ? { mine: true } : {}) };
   });
   const parts = raw.map((part, i): PartView => {
     const id = string(part, 'id'), status = string(part, 'status', 'pending'), reworks = num(part, 'reworks') ?? 0;
-    const [kind, word] = GUEST_PART[status] ?? GUEST_PART.pending!;
+    const still = standsStill(room, plan, status);
+    const [kind, word] = still ? PAUSED : (plan?.kind === 'answer' ? answerWord(status, part.reopened === true) : undefined) ?? GUEST_PART[status] ?? GUEST_PART.pending!;
     return { id, n: i + 1, title: string(part, 'title'), detail: string(part, 'detail'), paths: list(part, 'paths'),
       after: afterParts(list(part, 'dependsOn').map((d) => raw.findIndex((p) => p.id === d) + 1).filter((n) => n > 0).sort((a, b) => a - b)),
       builderId: string(part, 'builderSeatId', string(part, 'ownerSeatId')), reviewerId: string(part, 'reviewerSeatId'), kind,
-      label: status === 'working' ? (plan?.kind === 'answer' ? 'Writing' : reworks ? 'Reworking' : 'Building')
-        : status === 'accepted' && plan?.kind === 'answer' ? 'Reviewed' : status === 'submitted' && plan?.kind === 'answer' ? 'In review' : word, waiting: false, note: '', held: false,
-      ...(typeof part.reviewSeatId === 'string' ? { stoodIn: part.reviewSeatId } : {}), ...(part.unreviewed === true ? { unreviewed: true } : {}), ...(left.parts[id] ? { skips: left.parts[id] } : {}) };
+      label: !still && status === 'working' && plan?.kind !== 'answer' ? (reworks ? 'Reworking' : 'Building') : word, waiting: false, note: '', held: false,
+      ...(typeof part.reviewSeatId === 'string' ? { stoodIn: part.reviewSeatId } : {}), ...(part.unreviewed === true ? { unreviewed: true } : {}),
+      ...(plan?.kind === 'build' && reviewOf(part) ? { reviewKind: reviewOf(part) } : {}), ...(left.parts[id] ? { skips: left.parts[id] } : {}) };
   });
   const now = guestState(room);
   return { state: away ? { ...now, kind: away[0], label: away[1], stageKind: 'idle' } : now, answer: plan ? plan.kind === 'answer' : false, team, names, mine: seats.filter(mine).map((s) => string(s, 'id')), ...(plan ? { plan } : {}), parts,

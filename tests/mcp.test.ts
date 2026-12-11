@@ -68,7 +68,7 @@ it('runs the same stdio room corpus for all eight vendor bridge identities', asy
     await runtime.stop();
     await rm(dir, { recursive: true, force: true });
   }
-}, 30000);
+});
 it('answers runtime_unavailable through the stdio bridge, and starts nothing, when the runtime is not running and auto-start is off', async () => {
   const dir = await mkdtemp(join(tmpdir(), 'converoom-mcp-'));
   const c = new Client({ name: 'fixture-unavailable', version: '1.0' }, { capabilities: {} });
@@ -86,4 +86,4 @@ it('answers runtime_unavailable through the stdio bridge, and starts nothing, wh
     await c.close();
     await rm(dir, { recursive: true, force: true });
   }
-}, 30000);
+});

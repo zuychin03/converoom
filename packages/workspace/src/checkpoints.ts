@@ -38,7 +38,6 @@ interface AttemptTree {
   effectiveBase: string;
   treeDigest?: string;
   checkpointSeq?: number;
-  rollbackSeq?: number;
 }
 // run() keeps only the last 256 KiB of output, so a longer listing is incomplete.
 const LISTING_LIMIT = 262144;
@@ -97,7 +96,7 @@ export function checkpointStore(store: Store, dataDir: string, budget = CHECKPOI
       for (const d of own(files)) if (!size.has(d)) size.set(d, await blobBytes(at.id, d));
     const used = (seqs: number[]) => [...new Set([...seqs.flatMap((s) => own(trees.get(s)!)), ...own(current.files)])]
       .reduce((n, d) => n + size.get(d)!, 0);
-    const held = new Set([kept[0]?.seq, kept.at(-1)?.seq, at.rollbackSeq]);
+    const held = new Set([kept[0]?.seq, kept.at(-1)?.seq]);
     let remaining = kept.map((c) => c.seq);
     const pruned: number[] = [];
     while (remaining.length + 1 > CHECKPOINT_LIMIT || used(remaining) > budget) {

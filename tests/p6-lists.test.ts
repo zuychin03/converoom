@@ -12,7 +12,7 @@ const REMOVED = ['room_create', 'template_list', 'room_start', 'room_set_phase',
   'room_pause', 'room_resume', 'room_close'];
 
 it('offers an agent only the tools a seat in a conducted room can use', () => {
-  expect(tools).toEqual(['adapter_discover', 'artefact_diff', 'artefact_get', 'checkpoint_diff', 'checkpoint_list', 'permission_request', 'plan_submit',
+  expect(tools).toEqual(['adapter_discover', 'artefact_diff', 'artefact_get', 'checkpoint_diff', 'checkpoint_list', 'part_reopen', 'permission_request', 'plan_submit',
     'position_submit', 'review_verdict', 'room_get', 'room_inbox', 'room_join', 'room_leave', 'room_list', 'room_members', 'room_open', 'room_panel', 'room_post', 'room_read',
     'room_usage', 'room_wait', 'runtime_capabilities', 'seat_attach', 'seat_detach', 'session_context_get', 'session_context_import', 'session_context_list',
     'shared_artefact_get', 'shared_artefact_list', 'summary_mark', 'task_get', 'task_heartbeat', 'thread_list', 'turn_cancel', 'turn_claim', 'turn_complete', 'turn_request']);
@@ -30,7 +30,7 @@ it('tells an agent that calls a removed tool what took its place', () => {
 });
 
 it('leaves a managed seat its tools and a participant what a visiting seat needs', () => {
-  expect([...MANAGED_TOOLS].sort()).toEqual(['artefact_diff', 'artefact_get', 'checkpoint_diff', 'checkpoint_list', 'permission_request', 'plan_submit', 'position_submit', 'review_verdict',
+  expect([...MANAGED_TOOLS].sort()).toEqual(['artefact_diff', 'artefact_get', 'checkpoint_diff', 'checkpoint_list', 'part_reopen', 'permission_request', 'plan_submit', 'position_submit', 'review_verdict',
     'room_get', 'room_inbox', 'room_post', 'room_read', 'room_usage', 'room_wait', 'runtime_capabilities', 'session_context_get', 'session_context_import',
     'session_context_list', 'shared_artefact_get', 'shared_artefact_list', 'summary_mark', 'task_get', 'task_heartbeat', 'thread_list']);
   expect([...MANAGED_TOOLS].filter((name) => !tools.includes(name))).toEqual([]);

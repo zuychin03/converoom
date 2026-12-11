@@ -4,6 +4,7 @@ import { tmpdir } from 'node:os';
 import { delimiter, join } from 'node:path';
 import { createRuntime } from '../apps/daemon/src/runtime.js';
 import { run } from '../packages/adapters/src/process.js';
+import { scopeDigest } from '../packages/store/src/index.js';
 import { ConveroomError, type Actor, type Conductor, type Event, type Plan, type Room, type RoomResult, type Runtime, type Seat, type ToolArgs, type Turn } from '../packages/shared/src/contracts.js';
 
 const owner: Actor = { kind: 'human', principalId: 'owner', ownerId: 'owner' };
@@ -11,6 +12,8 @@ let dir: string, donor: string, runtime: Runtime, room: Room, lead: Seat, second
 // The stand-in agents: what each builder writes, what each reviewer decides, and which turns fail or hang.
 type Work = (cwd: string, task: string, product: string) => Promise<void>;
 let work: Work, verdicts: Record<string, ('accept' | 'reject')[]>, fail: (product: string, task: string) => string | undefined, hang: (product: string, task: string) => boolean;
+// Reviewers that end their turn without a verdict.
+let mute: (product: string) => boolean;
 let plan: () => ToolArgs, tasks: { product: string; task: string }[], coding: number, most: number, release: () => void;
 const call = <T = ToolArgs>(name: string, args: ToolArgs = {}, actor = owner) =>
   runtime.core.dispatch(actor, name, { ...args, clientKey: crypto.randomUUID() }) as Promise<T>;
@@ -30,7 +33,7 @@ const onePart = (): ToolArgs => ({ type: 'build', summary: 'Change one file.', c
 
 beforeEach(async () => {
   work = async (cwd, task) => writeFile(join(cwd, task.includes('"Alpha"') ? 'a.txt' : 'b.txt'), 'changed\n');
-  verdicts = {}; fail = () => undefined; hang = () => false; plan = twoParts; tasks = []; coding = 0; most = 0; release = () => {};
+  verdicts = {}; fail = () => undefined; hang = () => false; mute = () => false; plan = twoParts; tasks = []; coding = 0; most = 0; release = () => {};
   dir = await mkdtemp(join(tmpdir(), 'converoom-build-'));
   donor = join(dir, 'donor');
   await mkdir(donor);
@@ -40,6 +43,10 @@ beforeEach(async () => {
   await writeFile(join(donor, 'b.txt'), 'b\n');
   await run('git', ['add', '.'], donor);
   await run('git', ['-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.invalid', 'commit', '-m', 'Fixture'], donor);
+  await boot();
+});
+// Starts Converoom on the test's data folder, again after a stop in a test that restarts it.
+async function boot() {
   runtime = await createRuntime(join(dir, 'data'), { tickMs: 10,
     startSession: async (product, cwd) => ({ id: 'fixture-' + product, product, capabilities: [],
       prompt: async (text: string) => {
@@ -50,6 +57,12 @@ beforeEach(async () => {
           return 'The plan is submitted.';
         }
         if (task.includes('review_verdict')) {
+          if (mute(product)) return 'I looked at it.';
+          // A reviewer still at work until its turn is stopped, which then ends with no verdict.
+          if (hang(product, task)) {
+            await new Promise<void>((resolve) => { release = resolve; });
+            return 'Stopped before a verdict.';
+          }
           const manifestId = /manifestId ([0-9a-f-]+)/.exec(task)![1]!, verdict = (verdicts[product] ?? []).shift() ?? 'accept';
           await call('review_verdict', { roomId: room.id, manifestId, verdict, reason: verdict === 'accept' ? 'Sound.' : 'Use upper case.' }, agentOf(seat));
           return 'Decided: ' + verdict;
@@ -68,21 +81,22 @@ beforeEach(async () => {
         }
         return 'Answer from ' + product;
       }, cancel: async () => release(), close: async () => true }) });
-});
+}
 afterEach(async () => {
   vi.unstubAllEnvs();
   release();
   await runtime?.stop();
   await rm(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
 });
-async function open(policy: ToolArgs = {}) {
+async function open(policy: ToolArgs = {}, extra: ToolArgs = {}, approve = true) {
   const repo = await call('repo_register', { path: donor });
   room = await call<Room>('room_create', { goal: 'Change the files', workflow: 'coding', repoId: repo.id,
-    seats: [{ product: 'codex', mode: 'managed', role: 'host' }, { product: 'cursor', mode: 'managed' }, { product: 'claude', mode: 'managed' }] });
+    seats: [{ product: 'codex', mode: 'managed', role: 'host' }, { product: 'cursor', mode: 'managed' }, { product: 'claude', mode: 'managed' }], ...extra });
   await call('policy_update', { roomId: room.id, policy: { cooldownMs: 1, ...policy } });
   const seats = store().list<Seat>('seat', { roomId: room.id });
   lead = seats.find((s) => s.product === 'codex')!; second = seats.find((s) => s.product === 'cursor')!; third = seats.find((s) => s.product === 'claude')!;
   await expect.poll(() => conductor().stage, { timeout: 30000 }).toBe('approval');
+  if (!approve) return;
   const [proposed] = store().list<Plan>('plan', { roomId: room.id }).filter((p) => p.status === 'proposed');
   await call('plan_approve', { roomId: room.id, planId: proposed!.id, digest: proposed!.digest });
 }
@@ -108,9 +122,14 @@ it('builds an approved plan\'s parts at once, checks and reviews each, and deliv
   expect(asked('claude', 'Build your part. Part "Beta"')).toHaveLength(1);
   expect(asked('claude', 'Review part "Alpha"')).toHaveLength(1);
   expect(asked('cursor', 'Review part "Beta"')).toHaveLength(1);
-  expect(conductor().parts).toMatchObject({ p1: { status: 'accepted', reworks: 0 }, p2: { status: 'accepted', reworks: 0 } });
+  expect(conductor().parts).toMatchObject({ p1: { status: 'accepted', reworks: 0, review: 'diff' }, p2: { status: 'accepted', reworks: 0, review: 'diff' } });
+  expect(conductor()).not.toHaveProperty('hold');
   const delivered = result();
   expect(delivered).toMatchObject({ kind: 'build', branch: 'converoom/' + room.id.slice(0, 4) + '-change-the-files', unresolved: [], tested: true });
+  // The combined review's reason and the commit message are built from each part's record.
+  expect(events('candidate.accepted').map((e) => e.data.reason)).toEqual(['2 of 2 parts accepted: 2 reviewed by reading the change. The combined checks passed.']);
+  expect(await git('log', '-1', '--format=%B', String(delivered.branch)))
+    .toBe('Change the files\n\nParts and how each was reviewed:\n- Alpha: reviewed by reading the change\n- Beta: reviewed by reading the change');
   expect(store().get<Turn>('turn', delivered.turnId)).toMatchObject({ seatId: lead.id, status: 'completed' });
   // The branch holds both parts as one commit on the owner's commit; the owner's folder and branch are as they were.
   expect(await git('show', delivered.branch + ':a.txt')).toBe('changed');
@@ -130,22 +149,45 @@ it('builds an approved plan\'s parts at once, checks and reviews each, and deliv
   await expect(call('review_verdict', { roomId: room.id, manifestId, verdict: 'accept', reason: 'Mine.' }, owner)).rejects.toMatchObject({ code: 'agent_required' });
 }, 120000);
 
-it('sends a rejected part and a part with failing checks back to its builder, and leaves out a part still rejected after two rounds', async () => {
+it('names the branch and its commit from a long Markdown goal by whole words', async () => {
+  plan = onePart;
+  await open({}, { goal: '## Add two independent helpers to wordtools, as two parts, each in its own files: countSentences(text) and more\n\nThe rest.' });
+  expect(room.title).toBe('Add two independent helpers to wordtools, as two parts, each in its own files…');
+  await finished();
+  const delivered = result();
+  expect(delivered.branch).toBe('converoom/' + room.id.slice(0, 4) + '-add-two-independent-helpers-to');
+  expect(await git('log', '-1', '--format=%s', String(delivered.branch))).toBe(room.title);
+}, 120000);
+
+it('sends a rejected part and a part with failing checks back to its builder in a copy of the rejected work, and leaves out a part still rejected after two rounds', async () => {
   plan = onePart;
   verdicts = { claude: ['reject', 'accept'] };
+  // What each turn found in a.txt before it wrote. The second rework first leaves the rejected file as it was.
+  const seen: string[] = [];
   let turn = 0;
-  work = async (cwd) => writeFile(join(cwd, 'a.txt'), ['BROKEN\n', 'lower\n', 'UPPER\n'][turn++] ?? 'UPPER\n');
+  work = async (cwd) => {
+    seen.push(await readFile(join(cwd, 'a.txt'), 'utf8'));
+    await writeFile(join(cwd, 'a.txt'), ['BROKEN\n', 'lower\n', 'lower\n', 'UPPER\n'][turn++] ?? 'UPPER\n');
+  };
   await open();
   await finished();
-  // First the checks failed, then the reviewer rejected, then it was accepted: two rework rounds.
+  // First the checks failed, then the reviewer rejected, then it was accepted: two rework rounds. Each rework started from the
+  // rejected file, and a turn that left the rejected change as it was changed no files.
   expect(conductor().parts.p1).toMatchObject({ status: 'accepted', reworks: 2 });
+  expect(seen).toEqual(['a\n', 'BROKEN\n', 'lower\n', 'lower\n']);
   expect(asked('cursor', 'Rework your part')).toHaveLength(2);
+  expect(asked('cursor', 'Rework your part')[0]!.task).toContain('This folder already holds the change that was rejected');
   expect(asked('cursor', 'Rework your part')[0]!.task).toContain('The checks did not pass');
   expect(asked('cursor', 'Rework your part')[1]!.task).toContain('Use upper case.');
+  expect(asked('cursor', 'Your last turn changed no files.')).toHaveLength(1);
   expect(await git('show', result().branch + ':a.txt')).toBe('UPPER');
+  // Only a task whose last submission was rejected can start from it.
+  const [accepted] = store().list<{ id: string }>('task', { roomId: room.id });
+  await expect(call('task_claim', { roomId: room.id, taskId: accepted!.id, seatId: second.id, keepRejected: true }))
+    .rejects.toMatchObject({ code: 'invalid_argument' });
 
   verdicts = { claude: ['reject', 'reject', 'reject'] };
-  turn = 1;
+  work = async (cwd) => writeFile(join(cwd, 'a.txt'), 'try ' + turn++ + '\n');
   await open();
   await finished();
   expect(conductor().parts.p1).toMatchObject({ status: 'unresolved', reworks: 2 });
@@ -153,6 +195,178 @@ it('sends a rejected part and a part with failing checks back to its builder, an
   expect(result()).toMatchObject({ unresolved: ['p1'] });
   expect(result().branch).toBeUndefined();
   expect(asked('codex', 'These parts were not finished, so say so plainly: Alpha.')).toHaveLength(1);
+}, 240000);
+
+it('repeats no build step when Converoom restarts after a command and before the room recorded it, and makes one branch', async () => {
+  plan = onePart;
+  await open({}, {}, false);
+  // Converoom stops once after each of these commands, before the room records what the command returned. verification_request
+  // stops while it runs instead: its entry is left as started, as a crash in the middle of the checks leaves it.
+  const left = ['profile_register', 'task_plan', 'task_claim', 'task_submit', 'verification_request', 'integration_prepare', 'candidate_review',
+    'candidate_export_branch'];
+  const stops: string[] = [];
+  let stopped: (name: string) => void = () => {};
+  const watch = () => {
+    const real = runtime.core.dispatch;
+    runtime.core.dispatch = async (a, n, x) => {
+      if (!String(x.clientKey).startsWith('conductor:') || n !== left[0]) return real(a, n, x);
+      left.shift();
+      if (n === 'verification_request')
+        store().put('command', a.principalId + ':' + n + ':' + String(x.clientKey), { hash: scopeDigest(x), status: 'working', startedAt: Date.now() });
+      else await real(a, n, x);
+      stopped(n);
+      return new Promise<never>(() => {});
+    };
+    return new Promise<string>((resolve) => { stopped = resolve; });
+  };
+  // The next stop, or the reason the room stopped instead.
+  const next = async (stop: Promise<string>) => {
+    for (const end = Date.now() + 90000; Date.now() < end;) {
+      const name = await Promise.race([stop, new Promise<undefined>((resolve) => setTimeout(resolve, 100))]);
+      if (name) return name;
+      const con = conductor();
+      if (con.blocked || Object.values(con.parts).some((p) => p.status === 'waiting')) throw new Error('The room stopped: ' + JSON.stringify(con.blocked ?? con.parts));
+    }
+    throw new Error('Converoom did not reach ' + left[0]);
+  };
+  let stop = watch();
+  const [proposed] = store().list<Plan>('plan', { roomId: room.id }).filter((p) => p.status === 'proposed');
+  await call('plan_approve', { roomId: room.id, planId: proposed!.id, digest: proposed!.digest });
+  while (left.length) {
+    stops.push(await next(stop));
+    await runtime.stop();
+    await boot();
+    stop = watch();
+    // A command that was running when Converoom stopped may or may not have finished, so the room stops for the owner. Try again
+    // runs it again.
+    if (stops.at(-1) === 'verification_request') {
+      await expect.poll(() => conductor().blocked?.reason, { timeout: 30000 })
+        .toBe('Converoom stopped while a build step was running, so it is not known whether that step finished. Try again runs it again.');
+      await call('conductor_retry', { roomId: room.id });
+    }
+  }
+  await finished();
+  expect(stops).toEqual(['profile_register', 'task_plan', 'task_claim', 'task_submit', 'verification_request', 'integration_prepare', 'candidate_review',
+    'candidate_export_branch']);
+  // Each step was done once: one profile, one task, one clone, one submission and one run of its checks, one combined candidate
+  // accepted once, and one branch with one commit.
+  const [manifest, ...more] = store().list<{ id: string }>('manifest', { roomId: room.id });
+  expect([store().list('profile').length, store().list('task', { roomId: room.id }).length, store().list('attempt', { roomId: room.id }).length, more.length])
+    .toEqual([1, 1, 1, 0]);
+  expect(store().list<{ manifestId?: string }>('verification', { roomId: room.id }).filter((v) => v.manifestId === manifest!.id)).toHaveLength(1);
+  expect(store().list('candidate', { roomId: room.id })).toHaveLength(1);
+  expect([events('candidate.accepted').length, events('candidate.exported').length]).toEqual([1, 1]);
+  expect(asked('cursor', 'Build your part.')).toHaveLength(1);
+  expect(asked('claude', 'Review part "Alpha"')).toHaveLength(1);
+  expect(conductor().parts.p1).toMatchObject({ status: 'accepted', reworks: 0, review: 'diff' });
+  const branch = result().branch!;
+  expect(await git('branch', '--list', 'converoom/*')).toBe(branch);
+  expect(await git('rev-list', '--count', 'main..' + branch)).toBe('1');
+  // The checks left as started are named for the owner to clear.
+  expect((await call<{ command: string }[]>('interrupted_command_list')).map((e) => e.command)).toEqual(['verification_request']);
+}, 240000);
+
+it('stops a review at the owner\'s word, asks that reviewer no more and holds the branch for the owner', async () => {
+  plan = onePart;
+  hang = (product, task) => product === 'claude' && task.includes('Review part "Alpha"');
+  await open();
+  await expect.poll(() => conductor().parts.p1?.status, { timeout: 60000, interval: 100 }).toBe('reviewing');
+  const turnId = conductor().parts.p1!.reviewTurnId!;
+  await expect.poll(() => store().get<Turn>('turn', turnId)?.status, { timeout: 30000, interval: 50 }).toBe('running');
+  // Only the room owner stops a review, and only one under way.
+  await expect(call('review_skip', { roomId: room.id, partId: 'p1' }, agentOf(lead))).rejects.toMatchObject({ code: 'human_required' });
+  await expect(call('review_skip', { roomId: room.id, partId: 'p9' })).rejects.toMatchObject({ code: 'stage' });
+  await call('review_skip', { roomId: room.id, partId: 'p1' });
+  await expect(call('review_skip', { roomId: room.id, partId: 'p1' })).rejects.toMatchObject({ code: 'stage' });
+  await expect.poll(() => conductor().hold, { timeout: 60000, interval: 100 }).toMatchObject({ parts: ['p1'] });
+  expect(conductor().parts.p1).toMatchObject({ status: 'accepted', review: 'none', unreviewed: true, reviewSkipped: true });
+  expect(store().get<Turn>('turn', turnId)?.status).toBe('cancelled');
+  expect(asked('claude', 'Review part "Alpha"')).toHaveLength(1);
+  expect(asked('claude', 'ended without a verdict')).toHaveLength(0);
+  expect(events('review.skipped')).toMatchObject([{ data: { partId: 'p1', turnId } }]);
+  expect(events('review.submitted').map((e) => e.data.reason)).toEqual(['Accepted without a review: the room owner stopped the review. The checks passed.']);
+}, 120000);
+
+it('holds the branch when no agent reviewed a part, makes it only at the owner\'s word, and drops that part\'s work on a request for changes', async () => {
+  // The reviewer of Alpha ends both of its turns without a verdict, so Alpha is accepted on its checks alone.
+  mute = (product) => product === 'claude';
+  const held = async () => {
+    await expect.poll(() => conductor().hold, { timeout: 110000, interval: 100 }).toMatchObject({ parts: ['p1'] });
+    expect(conductor()).toMatchObject({ stage: 'work', parts: { p1: { status: 'accepted', review: 'none', unreviewed: true }, p2: { status: 'accepted', review: 'diff' } } });
+    expect(asked('claude', 'Your last turn ended without a verdict on part "Alpha"')).toHaveLength(1);
+  };
+  await open();
+  await held();
+  // Nothing goes on while it waits: no branch, no result, no review of the combined result.
+  await new Promise((resolve) => setTimeout(resolve, 500));
+  expect(conductor().stage).toBe('work');
+  expect(await git('branch', '--list', 'converoom/*')).toBe('');
+  expect(store().list<RoomResult>('result', { roomId: room.id })).toEqual([]);
+  expect(events('candidate.accepted')).toEqual([]);
+  expect(events('result.held').map((e) => e.data.parts)).toEqual([['p1']]);
+  // Only the room owner makes the branch anyway, and only while a result waits.
+  await expect(call('result_export_anyway', { roomId: room.id }, agentOf(lead))).rejects.toMatchObject({ code: 'human_required' });
+  await call('result_export_anyway', { roomId: room.id });
+  await expect(call('result_export_anyway', { roomId: room.id })).rejects.toMatchObject({ code: 'stage' });
+  await finished();
+  expect(conductor()).toMatchObject({ exportAnyway: { by: owner.principalId } });
+  expect(events('result.export_anyway')).toMatchObject([{ data: { parts: ['p1'] } }]);
+  expect(events('candidate.accepted').map((e) => e.data.reason)).toEqual(['2 of 2 parts accepted: 1 reviewed by reading the change, 1 not reviewed. ' +
+    'The owner chose to make the branch without a review of every part. The combined checks passed.']);
+  expect(await git('log', '-1', '--format=%B', String(result().branch))).toBe('Change the files\n\nParts and how each was reviewed:\n' +
+    '- Alpha: not reviewed\n- Beta: reviewed by reading the change\n\nThe owner made this branch without a review of every part.');
+  expect(asked('codex', 'No agent reviewed these parts; they were accepted on their checks alone, so say so plainly: Alpha.')).toHaveLength(1);
+
+  // Asked for changes instead, the lead plans again. Beta's reviewed work is carried over and Alpha's is not.
+  tasks = [];
+  await open();
+  await held();
+  await call('result_request_changes', { roomId: room.id, comment: 'Review Alpha properly' });
+  await expect.poll(() => conductor().stage, { timeout: 30000 }).toBe('approval');
+  expect(conductor()).not.toHaveProperty('hold');
+  expect(conductor().carried).toEqual(['v1-p2']);
+  expect(asked('codex', 'No agent reviewed these parts of the last plan, so their work was dropped and the new plan must do them again: Alpha.')).toHaveLength(1);
+  expect(await git('branch', '--list', 'converoom/' + room.id.slice(0, 4) + '*')).toBe('');
+
+  // A reviewed part built on top of the unreviewed one is dropped with it, since its work starts from that work.
+  tasks = [];
+  plan = () => {
+    const both = twoParts();
+    return { ...both, parts: (both.parts as ToolArgs[]).map((p) => (p.id === 'p2' ? { ...p, dependsOn: ['p1'] } : p)) };
+  };
+  await open();
+  await held();
+  await call('result_request_changes', { roomId: room.id, comment: 'Review Alpha properly' });
+  await expect.poll(() => conductor().stage, { timeout: 30000 }).toBe('approval');
+  expect(conductor().carried).toEqual([]);
+  expect(asked('codex', 'No agent reviewed these parts of the last plan, or they build on one that no agent reviewed, so their work was dropped ' +
+    'and the new plan must do them again: Alpha; Beta.')).toHaveLength(1);
+}, 300000);
+
+it('lets a plan timer approve a build plan only when the owner approved each of its checks by hand for this folder before', async () => {
+  plan = onePart;
+  const proposed = () => store().get<Plan>('plan', conductor().planId!)!, command = [process.execPath, ...passes.args].join(' ');
+  // Nothing was approved here yet, so the timer does not start and the plan says which checks kept it off.
+  await open({}, { planTimerMs: 60000 }, false);
+  expect(proposed()).not.toHaveProperty('autoApproveAt');
+  expect(proposed().unapprovedChecks).toEqual([command]);
+  runtime.core.conductor.advance(room.id, Date.now() + 120000);
+  expect(conductor().stage).toBe('approval');
+  await call('plan_approve', { roomId: room.id, planId: proposed().id, digest: proposed().digest });
+  await finished();
+  // The owner approved that check by hand, so the next room on this folder with the same check approves itself when its timer ends.
+  await open({}, { planTimerMs: 60000 }, false);
+  expect(proposed().autoApproveAt).toBeGreaterThan(Date.now() + 50000);
+  expect(proposed()).not.toHaveProperty('unapprovedChecks');
+  runtime.core.conductor.advance(room.id, Date.now() + 61000);
+  expect(proposed()).toMatchObject({ status: 'approved', approvedBy: 'runtime', timer: true });
+  await finished();
+  // A plan with one more check, never approved here, waits again and names only that check.
+  const extra = { executable: process.execPath, args: ['-e', 'process.exit(0)'], timeoutMs: 20000 };
+  plan = () => ({ ...onePart(), checks: [passes, extra] });
+  await open({}, { planTimerMs: 60000 }, false);
+  expect(proposed()).not.toHaveProperty('autoApproveAt');
+  expect(proposed().unapprovedChecks).toEqual([process.execPath + ' -e process.exit(0)']);
 }, 240000);
 
 it('continues a turn stopped at the limit, hands over when the builder runs out of usage, and waits for the owner on anything else', async () => {
@@ -174,6 +388,22 @@ it('continues a turn stopped at the limit, hands over when the builder runs out 
   expect(asked('codex', 'You are taking this part over from another agent.')).toHaveLength(1);
   expect(events('attempt.taken_over')).toHaveLength(1);
 
+  // Out of usage in a rework turn before it changed anything: the agent taking over starts from the rejected work as well.
+  tasks = [];
+  verdicts = { claude: ['reject'] };
+  const held: string[] = [];
+  work = async (cwd, _task, product) => {
+    held.push(product + ': ' + await readFile(join(cwd, 'a.txt'), 'utf8'));
+    await writeFile(join(cwd, 'a.txt'), product === 'cursor' ? 'first\n' : 'second\n');
+  };
+  fail = (product, task) => (product === 'cursor' && task.includes('Rework your part') ? 'before' : undefined);
+  await open();
+  await finished();
+  expect(held).toEqual(['cursor: a\n', 'codex: first\n']);
+  expect(conductor().parts.p1).toMatchObject({ status: 'accepted', handedOver: true, reworks: 1 });
+  expect(await git('show', result().branch + ':a.txt')).toBe('second');
+  work = async (cwd, task) => writeFile(join(cwd, task.includes('"Alpha"') ? 'a.txt' : 'b.txt'), 'changed\n');
+
   // Any other failure waits for the owner on that part; the owner lets it carry on.
   tasks = [];
   let crashed = false;
@@ -186,7 +416,7 @@ it('continues a turn stopped at the limit, hands over when the builder runs out 
   await finished();
   expect(conductor().parts.p1).toMatchObject({ status: 'accepted' });
   expect(asked('cursor', 'Carry on with part "Alpha"')).toHaveLength(1);
-}, 240000);
+}, 300000);
 
 it('stops a builder that changes nothing or reaches outside its part, and builds a requested change on top of the accepted work', async () => {
   plan = onePart;

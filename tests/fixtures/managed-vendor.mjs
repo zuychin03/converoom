@@ -116,7 +116,12 @@ async function claudeCli(args) {
   if (scenario === 'output-limit') answer = '中'.repeat(400000);
   if (!scenario) { await bridge(servers.converoom); await post(); await client.close(); }
   emit({ type: 'assistant', message: { role: 'assistant', content: [{ type: 'text', text: answer }] }, session_id });
-  emit({ type: 'result', subtype: 'success', is_error: false, result: answer, session_id });
+  // P5: the result line as Claude Code prints it in stream-json, with the whole process's tokens and fields Converoom does not read.
+  const used = scenario !== 'usage' ? {} : { duration_ms: 8123, duration_api_ms: 7010, num_turns: 3, total_cost_usd: 0.0812,
+    usage: { input_tokens: 9, cache_creation_input_tokens: 5234, cache_read_input_tokens: 41210, output_tokens: 612,
+      server_tool_use: { web_search_requests: 0, web_fetch_requests: 0 }, service_tier: 'standard' },
+    modelUsage: { 'claude-fixture': { inputTokens: 9, outputTokens: 612, cacheReadInputTokens: 41210, cacheCreationInputTokens: 5234, costUSD: 0.0812 } } };
+  emit({ type: 'result', subtype: 'success', is_error: false, result: answer, session_id, ...used });
   clearInterval(idle);
   process.exit(0);
 }
@@ -214,6 +219,13 @@ async function request(message) {
     if (scenario === 'broken') { process.stdout.write('{"jsonrpc": broken\n'); return; }
     send({ id: message.id, result: { turn: { id: 'fixture-turn' } } });
     if (!scenario) await post();
+    // P5: Codex 0.173.0's running total for the thread after each model call; another thread's total is not this turn's.
+    if (scenario === 'usage') {
+      const totals = codexTotals.splice(0, codexTurns++ ? 1 : 2);
+      send({ method: 'thread/tokenUsage/updated', params: { threadId: 'other-thread', turnId: 'other-turn', tokenUsage: { total: codexBreakdown([999999, 0, 0, 1, 0, 1000000]), last: codexBreakdown([1, 0, 0, 0, 0, 1]), modelContextWindow: 272000 } } });
+      for (const total of totals)
+        send({ method: 'thread/tokenUsage/updated', params: { threadId: 'fixture-thread', turnId: 'fixture-turn', tokenUsage: { total: codexBreakdown(total), last: codexBreakdown(total), modelContextWindow: 272000 } } });
+    }
     // As Codex marks its messages: a working note first, then the answer in one or two parts.
     if (scenario === 'phases') for (const [phase, text] of [['commentary', 'I will read the file first.'], ['partial_answer', 'The name is fixture.'], ['final_answer', 'The version is 1.0.0.\n']])
       send({ method: 'item/completed', params: { item: { type: 'agentMessage', text, phase } } });
@@ -338,8 +350,17 @@ async function request(message) {
     send({ method: 'session/update', params: { sessionId: 'fixture-session', update: {
       sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'Public protocol fixture answer' },
     } } });
-    send({ id: message.id, result: { stopReason: 'end_turn' } });
+    // P5: the prompt response's usage, as OpenCode's ACP agent fills it in; `usage-odd` sends counts that are not whole numbers of tokens.
+    const usage = scenario === 'usage' ? { inputTokens: 1830, outputTokens: 412, totalTokens: 48722, thoughtTokens: 96, cachedReadTokens: 46100, cachedWriteTokens: 284 }
+      : scenario === 'usage-odd' ? { inputTokens: 1.5, outputTokens: -3, totalTokens: 700, cachedReadTokens: '9' } : undefined;
+    send({ id: message.id, result: { stopReason: 'end_turn', ...(usage ? { usage } : {}) } });
   } else send({ id: message.id, result: {} });
+}
+let codexTurns = 0;
+// Totals of input, cached input, cache write, output, reasoning and all tokens: two model calls in the first turn, one in the second.
+const codexTotals = [[12000, 9000, 0, 400, 120, 12400], [25000, 20000, 0, 900, 300, 25900], [40000, 33000, 0, 1300, 410, 41300]];
+function codexBreakdown([inputTokens, cachedInputTokens, cacheWriteInputTokens, outputTokens, reasoningOutputTokens, totalTokens]) {
+  return { totalTokens, inputTokens, cachedInputTokens, cacheWriteInputTokens, outputTokens, reasoningOutputTokens };
 }
 const input = createInterface({ input: process.stdin });
 input.on('line', (line) => {

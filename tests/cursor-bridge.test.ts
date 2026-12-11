@@ -1,6 +1,6 @@
 import { it, expect } from 'vitest';
-import { execFile } from 'node:child_process';
-import { mkdtemp, rm, mkdir, writeFile } from 'node:fs/promises';
+import { execFile, spawn } from 'node:child_process';
+import { mkdtemp, rm, mkdir, readFile, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { promisify } from 'node:util';
@@ -10,7 +10,8 @@ import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js'
 import { CallToolResultSchema } from '@modelcontextprotocol/sdk/types.js';
 import { createRuntime } from '../apps/daemon/src/runtime.js';
 import { createServer, humanIdentity, issueBridgeCredential, VERSION } from '../apps/daemon/src/server.js';
-import { cursorHookCommand } from '../apps/cli/src/cursor-hooks.js';
+import { cursorHookCommand, installCursorHooks } from '../apps/cli/src/cursor-hooks.js';
+import { FIRST_BYTE_MS } from '../apps/cli/src/cursor-hook.js';
 import type { Attachment } from '../packages/core/src/attachments.js';
 import type { Seat, ToolArgs } from '../packages/shared/src/contracts.js';
 
@@ -28,7 +29,10 @@ async function until<T>(read: () => T | undefined | false | Promise<T | undefine
   }
 }
 
+// R37: the first PowerShell on a loaded machine starts slowly, which is what Cursor's own pipe meets, but the first hook call need not.
+let warmed: Promise<unknown> | undefined;
 async function fixture() {
+  await (warmed ??= run('powershell.exe', ['-NoProfile', '-Command', 'exit'], { timeout: 60000, windowsHide: true }));
   const dir = await mkdtemp(join(tmpdir(), 'converoom-cursor-'));
   const runtime = await createRuntime(dir, { noScheduler: true });
   const server = await createServer(runtime, { port: 0, wakeTickMs: 50, controlToken: 'control' });
@@ -142,3 +146,29 @@ it('attaches a chat, wakes it as a turn ends or while its stop hook waits, and l
     await f.close();
   }
 }, 120000);
+
+it('waits for an event that reaches the hook late, and answers a hook whose input never ends before the timeout Cursor is given', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'converoom-cursor-late-'));
+  try {
+    await writeFile(join(dir, 'runtime.json'), JSON.stringify({ url: 'http://127.0.0.1:9', controlToken: 'control' }));
+    // The timeout Converoom writes for the hook, which must outlast the wait for the event's first byte.
+    const file = join(dir, 'hooks.json');
+    await installCursorHooks({ file, node: process.execPath, script: HOOK, dataDir: dir, holdMs: 0, tools: ['room_list'] });
+    const timeout = (JSON.parse(await readFile(file, 'utf8')) as { hooks: { preToolUse: { timeout: number }[] } }).hooks.preToolUse[0]!.timeout;
+    expect(FIRST_BYTE_MS + 1000).toBeLessThan(timeout * 1000);
+    const hook = (input?: { text: string; after: number }) => new Promise<{ out: ToolArgs; ms: number }>((resolve, reject) => {
+      const started = Date.now(), child = spawn(process.execPath, [HOOK, 'preToolUse', '--data-dir', dir], { windowsHide: true });
+      let out = '';
+      child.stdout.setEncoding('utf8').on('data', (chunk: string) => { out += chunk; });
+      child.once('error', reject).once('close', () => resolve({ out: JSON.parse(out) as ToolArgs, ms: Date.now() - started }));
+      if (input) setTimeout(() => child.stdin.end(input.text), input.after);
+    });
+    const event = JSON.stringify({ hook_event_name: 'preToolUse', conversation_id: CHAT, tool_name: 'MCP:room_list', tool_input: { clientKey: 'late' } });
+    // Six seconds late, past the five the hook used to wait; and an input that stays open with nothing on it.
+    const [late, open] = await Promise.all([hook({ text: event, after: 6000 }), hook()]);
+    expect(late.out).toMatchObject({ updated_input: { clientKey: 'late', _converoomCursor: { conversationId: CHAT } } });
+    expect(open.out).toEqual({});
+    expect(open.ms).toBeGreaterThanOrEqual(FIRST_BYTE_MS - 100);
+    expect(open.ms).toBeLessThan(timeout * 1000);
+  } finally { await rm(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 }); }
+}, 60000);

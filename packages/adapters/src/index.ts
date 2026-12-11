@@ -5,8 +5,9 @@ import { executable, launch, run } from './process.js';
 import { notStarted, startAcp, stopped } from './acp.js';
 import { startClaude } from './claude.js';
 import { offers, resolveEffort, unsupported } from './profile.js';
+import { tokenUsage } from './usage.js';
 import { RpcPeer, VENDOR_ERROR } from './rpc.js';
-import { ConveroomError, type AppliedProfile, type Effort, type Product, type SeatProfile, type ToolArgs } from '../../shared/src/contracts.js';
+import { ConveroomError, type AppliedProfile, type Effort, type Product, type SeatProfile, type ToolArgs, type TurnUsage } from '../../shared/src/contracts.js';
 import { redactPublic } from '../../store/src/index.js';
 import { MANAGED_TOOLS, type ManagedMcp } from '../../mcp/src/managed.js';
 import { PRODUCT_PROFILES, isManagedProduct } from '../../shared/src/products.js';
@@ -17,6 +18,8 @@ export interface ManagedSession {
   profile?: AppliedProfile;
   // A rejection marked notStarted proves the prompt never began; any other rejection after sending leaves the outcome unknown.
   prompt(text: string): Promise<string>;
+  // P5: the tokens the vendor reported for the last prompt, read once that prompt has settled. Absent when it reported none.
+  usage?(): TurnUsage | undefined;
   cancel(): Promise<void>;
   close(): Promise<boolean>;
 }
@@ -157,7 +160,7 @@ export async function startManaged(
     };
     try {
       await rpc.request('initialize', {
-        clientInfo: { name: 'converoom', version: '0.5.0' },
+        clientInfo: { name: 'converoom', version: '0.6.0' },
         capabilities: { experimentalApi: false },
       });
       rpc.notify('initialized');
@@ -208,6 +211,15 @@ export async function startManaged(
       let finish: ((result: string) => void) | undefined;
       let fail: ((e: Error) => void) | undefined;
       let parts: { text: string; phase?: unknown }[] = [], reported = '';
+      // Codex reports the thread's running total, so a turn's usage is the total at its end less the total before it started.
+      let total: ToolArgs | undefined, before: ToolArgs | undefined, counted = false;
+      rpc.events.on('thread/tokenUsage/updated', (p: ToolArgs) => {
+        const usage = p.tokenUsage as ToolArgs | undefined;
+        if (p.threadId !== id || !usage?.total || typeof usage.total !== 'object') return;
+        total = usage.total as ToolArgs;
+        counted = true;
+      });
+      const since = (key: string) => typeof total?.[key] === 'number' ? (total[key] as number) - (typeof before?.[key] === 'number' ? before[key] as number : 0) : undefined;
       // Codex reports a turn's error in its own notification, and says whether it will try again.
       rpc.events.on(VENDOR_ERROR, (p: ToolArgs) => {
         const e = (p.error ?? {}) as ToolArgs;
@@ -240,6 +252,8 @@ export async function startManaged(
           parts = [];
           turnId = '';
           interrupt = false;
+          before = total;
+          counted = false;
           const completed = new Promise<string>((resolve, reject) => {
             finish = resolve;
             fail = reject;
@@ -264,6 +278,8 @@ export async function startManaged(
             throw e instanceof ConveroomError && e.code === 'vendor_error' ? notStarted(e) : e;
           }
         },
+        usage: () => counted ? tokenUsage({ input: since('inputTokens'), cacheRead: since('cachedInputTokens'), cacheWrite: since('cacheWriteInputTokens'),
+          output: since('outputTokens'), thought: since('reasoningOutputTokens'), total: since('totalTokens') }) : undefined,
         cancel: async () => {
           interrupt = true;
           if (turnId) await rpc.request('turn/interrupt', { threadId: id, turnId });

@@ -47,6 +47,7 @@ const mutationNames = new Set([
   'review_verdict',
   'position_submit',
   'summary_mark',
+  'part_reopen',
   'room_open',
 ]);
 const corpus: Record<string, { required: string[]; fields?: Record<string, unknown> }> = {
@@ -133,6 +134,11 @@ const corpus: Record<string, { required: string[]; fields?: Record<string, unkno
     required: ['roomId', 'fair'],
     fields: { fair: { type: 'boolean' }, note: { type: 'string', maxLength: 600, description: 'Required when fair is false: what the summary gets wrong about your view.' } },
   },
+  // P4: the lead of an answer room, in its turn writing the result, sends one written part back to its owner once.
+  part_reopen: {
+    required: ['roomId', 'partId', 'gap'],
+    fields: { partId: small, gap: { type: 'string', maxLength: 1000, description: 'What the part is missing, which its owner fills in.' } },
+  },
   review_verdict: {
     required: ['roomId', 'manifestId', 'verdict', 'reason'],
     fields: { verdict: { type: 'string', enum: ['accept', 'reject'] }, reason: string },
@@ -147,7 +153,7 @@ const corpus: Record<string, { required: string[]; fields?: Record<string, unkno
       type: { type: 'string', enum: ['build', 'answer'] },
       summary: { ...string, maxLength: 2000 },
       parts: { type: 'array', minItems: 1, maxItems: 8, items: { type: 'object', additionalProperties: false,
-        required: ['id', 'title', 'detail', 'ownerSeatId', 'reviewerSeatId'],
+        required: ['id', 'title', 'detail', 'ownerSeatId'],
         properties: { id: small, title: small, detail: { ...string, maxLength: 4000 }, ownerSeatId: small, reviewerSeatId: small,
           paths: { type: 'array', items: { ...string, maxLength: 512 }, maxItems: 50 }, dependsOn: { type: 'array', items: small, maxItems: 8 } } } },
       checks: { type: 'array', maxItems: 10, items: { type: 'object', additionalProperties: false, required: ['executable', 'args'],

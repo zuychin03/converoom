@@ -361,7 +361,8 @@ export async function main(argv = process.argv.slice(2)): Promise<void> {
   }
   if (command === 'remote-connect') {
     const result = await call('remote_connection_prepare', { origin: flag('--origin'), remoteRoomId: flag('--room'), product: flag('--product') }) as ToolArgs;
-    console.log('Open this private authorisation URL in your browser:\n' + result.authorizationUrl + '\nConnection: ' + result.connectionId);
+    console.log('Open this private authorisation URL in your browser:\n' + result.authorizationUrl + '\nConnection: ' + result.connectionId +
+      (result.callbackNote ? '\n' + result.callbackNote : ''));
     console.log('After approval, use connect PRODUCT --remote-connection ID. Native execution requires separate local approval.');
     return;
   }

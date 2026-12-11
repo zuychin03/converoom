@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { isProduct, isManagedProduct } from '../../shared/src/products.js';
 import { createServer as callbackServer, type Server as CallbackServer } from 'node:http';
+import type { AddressInfo } from 'node:net';
 import { join } from 'node:path';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { auth as oauth } from '@modelcontextprotocol/sdk/client/auth.js';
@@ -48,7 +49,7 @@ const proposalAuthority = (t: Turn, c: RemoteConnection) => scopeDigest({ sender
   membershipGeneration: t.membershipGeneration ?? null, requesterMembershipGeneration: t.requesterMembershipGeneration ?? null,
   maxTurnMs: t.maxTurnMs ?? null, ownerConsentDigest: t.ownerConsentDigest ?? '' });
 export async function connectRoom(connection: RemoteConnection, credentials: RemoteCredentials, fetchImpl: FetchLike = fetch): Promise<RemoteTransport> {
-  const fetcher = pinnedFetch(connection.origin, fetchImpl), sdk = new Client({ name: 'converoom-participant', version: '0.5.0' });
+  const fetcher = pinnedFetch(connection.origin, fetchImpl), sdk = new Client({ name: 'converoom-participant', version: '0.6.0' });
   await sdk.connect(new StreamableHTTPClientTransport(new URL(connection.origin + '/mcp'), {
     fetch: fetcher, requestInit: { headers: { authorization: 'Bearer ' + credentials.accessToken } },
     reconnectionOptions: { maxRetries: 0, maxReconnectionDelay: 30000, initialReconnectionDelay: 1000, reconnectionDelayGrowFactor: 1.5 },
@@ -70,17 +71,39 @@ export async function connectRoom(connection: RemoteConnection, credentials: Rem
     }, close: () => sdk.close(),
   };
 }
+// The port a room's Converoom registers for this bridge's approval to come back on.
+export const CALLBACK_PORT = 50181;
+const callbackUrl = (port: number) => `http://127.0.0.1:${port}/oauth/callback`;
+// R36: Windows can reserve a range of ports that covers 50181 (netsh interface ipv4 show excludedportrange protocol=tcp), and another
+// program can hold it. A room's Converoom from 0.6.0 accepts any loopback port for this bridge (RFC 8252 7.3), so a taken port falls
+// back to one the system picks.
+export async function listenForCallback(listener: CallbackServer, port = CALLBACK_PORT) {
+  const listen = (at: number) => new Promise<number>((resolve, reject) => {
+    listener.once('error', reject);
+    listener.listen(at, '127.0.0.1', () => { listener.off('error', reject); resolve((listener.address() as AddressInfo).port); });
+  });
+  const code = (error: unknown) => String((error as NodeJS.ErrnoException).code ?? 'unknown');
+  try { return await listen(port); } catch (error) {
+    if (!['EACCES', 'EADDRINUSE'].includes(code(error))) throw error;
+    try { return await listen(0); } catch (second) {
+      throw new E('oauth_callback_port', `Converoom could not listen on this computer for the room's approval: port ${port} is taken ` +
+        `(${code(error)}) and no other port could be opened (${code(second)})`, 503);
+    }
+  }
+}
+// The approval comes back to the address the room's Converoom was given, which the saved authorisation link holds.
+const savedCallback = (state: RoomOAuthState) => {
+  const given = state.authorizationUrl ? new URL(state.authorizationUrl).searchParams.get('redirect_uri') : null;
+  return given ?? callbackUrl(CALLBACK_PORT);
+};
 export function mountParticipant(core: Core, dataDir: string, factory: RemoteTransportFactory | undefined = undefined, fetchImpl: FetchLike = fetch) {
   const transportFactory = factory ?? ((c: RemoteConnection, credentials: RemoteCredentials) => connectRoom(c, credentials, fetchImpl));
   const { store } = core, clients = new Map<string, RemoteTransport>(), refreshing = new Set<string>();
   const opening = new Map<string, Promise<RemoteTransport>>();
   let stopped = false;
-  let callback: CallbackServer | undefined;
-  for (const c of store.list<RemoteConnection>('remote_connection')) {
+  let callback: CallbackServer | undefined, callbackPort = CALLBACK_PORT;
+  for (const c of store.list<RemoteConnection>('remote_connection'))
     if (c.status === 'authorizing') store.put('remote_connection', c.id, { ...c, status: 'uncertain', updatedAt: Date.now() });
-    const proxy = c.localRoomId ? store.get<Room>('room', c.localRoomId) : undefined;
-    if (proxy && !proxy.remoteConnectionId) store.put('room', proxy.id, { ...proxy, remoteConnectionId: c.id });
-  }
   for (const p of store.list<RemoteProposal>('remote_proposal')) {
     if (!['accepted', 'claimed'].includes(p.status)) continue;
     store.put('remote_proposal', p.id, { ...p, status: 'uncertain' });
@@ -297,14 +320,14 @@ export function mountParticipant(core: Core, dataDir: string, factory: RemoteTra
     const origin = privateOrigin(str(x, 'origin', 2048)), roomId = str(x, 'remoteRoomId', 256), product = str(x, 'product', 256);
     if (!isProduct(product) || store.count('remote_connection') >= 20)
       throw new E('remote_setup', 'Supported product and available connection capacity required');
-    const id = randomUUID(), clientId = 'participant-bridge', provider = new RoomOAuthClient(origin, roomId, clientId, 'http://127.0.0.1:50181/oauth/callback');
+    const id = randomUUID(), clientId = 'participant-bridge';
     if (!callback) {
       const listener = callbackServer((request, response) => {
         response.setHeader('Content-Type', 'text/plain; charset=utf-8'); response.setHeader('Cache-Control', 'no-store');
         void (async () => {
-          if (request.method !== 'GET' || request.headers.host !== '127.0.0.1:50181' || request.headers.origin || !request.url || request.url.length > 2048)
+          if (request.method !== 'GET' || request.headers.host !== '127.0.0.1:' + callbackPort || request.headers.origin || !request.url || request.url.length > 2048)
             throw new E('oauth_callback', 'Exact loopback navigation required', 403);
-          const url = new URL(request.url, 'http://127.0.0.1:50181');
+          const url = new URL(request.url, 'http://127.0.0.1:' + callbackPort);
           if (url.pathname !== '/oauth/callback') throw new E('oauth_callback', 'Callback path required', 404);
           for (const pending of store.list<RemoteConnection>('remote_connection').filter((c) => c.status === 'authorizing')) {
             const state = await readCredential<RoomOAuthState>(oauthPath(pending.id));
@@ -315,20 +338,23 @@ export function mountParticipant(core: Core, dataDir: string, factory: RemoteTra
           throw new E('oauth_callback', 'Current local authorization required', 403);
         })().catch(() => { response.statusCode = 403; response.end('Authorization could not be completed. Review it in Converoom.'); });
       });
-      await new Promise<void>((resolve, reject) => { listener.once('error', reject); listener.listen(50181, '127.0.0.1', resolve); });
+      callbackPort = await listenForCallback(listener);
       callback = listener;
     }
+    const provider = new RoomOAuthClient(origin, roomId, clientId, callbackUrl(callbackPort));
     const c: RemoteConnection = { id, origin, remoteRoomId: roomId, localOwnerId: a.ownerId, remoteOwnerId: '', generation: 0, status: 'authorizing',
       product: product as RemoteConnection['product'], mode: 'polling', clientId, credentialRef: id + '.json', maxTurns: 3, maxTurnMs: 60000, cursor: 0, updatedAt: Date.now() };
     await oauth(provider, { serverUrl: origin + '/mcp', scope: 'room:' + roomId, fetchFn: pinnedFetch(origin, fetchImpl) });
     const stored = await writeCredential(oauthPath(id), { ...provider.snapshot() }, OAUTH_SECRETS); store.put('remote_connection', id, c);
-    return { connectionId: id, authorizationUrl: provider.authorizationUrl, storage: stored === 'credential-manager' ? 'Windows Credential Manager' : 'private files' };
+    return { connectionId: id, authorizationUrl: provider.authorizationUrl, storage: stored === 'credential-manager' ? 'Windows Credential Manager' : 'private files',
+      callbackPort, ...(callbackPort === CALLBACK_PORT ? {} : { callbackNote: `Port ${CALLBACK_PORT} is taken on this computer, so Converoom waits for the ` +
+        `approval on port ${callbackPort}. The room's Converoom must be 0.6.0 or later to send it there.` }) };
   });
   core.register('remote_connection_finish', async (a, x) => {
     human(a); const c = connection(str(x, 'connectionId', 256));
     if (c.localOwnerId !== a.ownerId || c.status !== 'authorizing') throw new E('remote_setup', 'Own pending connection required', 403);
     const statePath = oauthPath(c.id), state = await readCredential<RoomOAuthState>(statePath);
-    const provider = new RoomOAuthClient(c.origin, c.remoteRoomId, c.clientId, 'http://127.0.0.1:50181/oauth/callback', state);
+    const provider = new RoomOAuthClient(c.origin, c.remoteRoomId, c.clientId, savedCallback(state), state);
     const code = provider.acceptCallback(new URL(str(x, 'callback', 2048)));
     await writeCredential(statePath, { ...provider.snapshot() }, OAUTH_SECRETS);
     try {

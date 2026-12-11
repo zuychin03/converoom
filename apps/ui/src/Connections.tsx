@@ -129,7 +129,7 @@ export function Connections({ state, run, read }: { state: Snapshot; run: Run; r
   const now = useNow(5000), views = connectionViews(state, now), confirm = useConfirm();
   const [error, setError] = useState(''), [busy, setBusy] = useState(false);
   const [connecting, setConnecting] = useState(false), [origin, setOrigin] = useState(''), [room, setRoom] = useState(''), [product, setProduct] = useState('codex');
-  const [missing, setMissing] = useState(false), [prepared, setPrepared] = useState<{ url: string; storage: string }>();
+  const [missing, setMissing] = useState(false), [prepared, setPrepared] = useState<{ url: string; storage: string; note: string }>();
   const first = useRef<HTMLInputElement>(null), id = useId(), connectTip = useId(), approveTip = useId();
   useEffect(() => { if (connecting) first.current?.focus(); }, [connecting]);
   const fail = (cause: unknown) => setError(failure(cause));
@@ -142,7 +142,7 @@ export function Connections({ state, run, read }: { state: Snapshot; run: Run; r
     if (!origin.trim() || !room.trim()) return setMissing(true);
     send('remote_connection_prepare', { origin: origin.trim(), remoteRoomId: room.trim(), product }, (result) => {
       if (!isRecord(result)) return;
-      setPrepared({ url: string(result, 'authorizationUrl'), storage: string(result, 'storage') });
+      setPrepared({ url: string(result, 'authorizationUrl'), storage: string(result, 'storage'), note: string(result, 'callbackNote') });
       setConnecting(false);
     });
   };
@@ -194,6 +194,7 @@ export function Connections({ state, run, read }: { state: Snapshot; run: Run; r
           <button type="button" className="button small" onClick={() => setPrepared(undefined)}>Hide</button>
         </p>
       )}
+      {prepared?.note && <p className="quiet-line" role="status">{prepared.note}</p>}
       <ul className="rows">
         {views.length === 0 && (
           <li className="set-row">

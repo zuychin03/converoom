@@ -3,10 +3,10 @@ import { parseSnapshot } from '../apps/ui/src/api.js';
 import {
   agentChoices, agentRows, allowedTools, awayWord, backLabel, budgetLine, canShare, clock, closeQuestion, conductedRooms, confirmQuestion, connectAbout, connectFailures, connectable, connectionViews, connectionsNeed,
   consentArgs, consentView, contextView, disconnectQuestion, earlierRooms, exportAuthor,
-  guestOf, guestState, guestView, openerOf, pendingContexts, peopleOf, publicMessages, removeQuestion, sharedAddress, sharedRoomOf, sharedRooms, skipLines, stageName,
+  guestOf, guestState, guestView, openerOf, pendingContexts, peopleOf, publicMessages, removeQuestion, sharedAddress, sharedRoomOf, sharedRooms, skipLines, stageName, stagesOf, turnSpent,
   requestPrompt, discussion, durationChoices, emptyDraft, limitsOf, listState, mergeDiffs, needsCount, openArgs,
-  limitsPolicy, partViews, partsMeta, planMeta, requestView, resultView, roomLimits, roomState, roomTeam, savedTeam, seatSummary, stageAbout, suggestedTeam, talkMeta, teamNote, teamOf,
-  toolsMeta, unstopped, wokenChats, writing,
+  approvalGrants, holdText, limitsPolicy, partViews, partsMeta, planMeta, timerOffText, requestView, resultView, roomLimits, roomState, roomTeam, savedTeam, seatSummary, stageAbout, suggestedTeam, talkMeta, teamNote, teamOf,
+  toolsMeta, unstopped, wokenChats, writing, skipQuestion, SKIPPED_LINE,
 } from '../apps/ui/src/conduct.js';
 
 const NOW = 1_000_000;
@@ -63,9 +63,9 @@ describe('the state of a conducted room', () => {
   it('falls back to the room phase for a room whose conductor is not in the snapshot', () => {
     const phases = ['deliberation', 'decision_proposed', 'owner_review', 'execution', 'verification', 'handoff'];
     expect(phases.map((phase) => word(snap({}), room({ phase, repoId: 'repo1' })).label)).toEqual(['Discussing', 'Planning', 'Needs you', 'Building', 'Checking', 'Ready to review']);
-    // With no repository and no plan to read, such a room ends with a written answer, so it writes and reviews.
-    expect(phases.map((phase) => word(snap({}), room({ phase })).label)).toEqual(['Discussing', 'Planning', 'Needs you', 'Writing', 'Reviewing', 'Ready to review']);
-    expect(roomState(snap({}), room({ phase: 'handoff' }), NOW).stage).toBe(6);
+    // With no repository and no plan to read, such a room ends with a written answer: its parts are written, then the lead writes the answer.
+    expect(phases.map((phase) => word(snap({}), room({ phase })).label)).toEqual(['Discussing', 'Planning', 'Needs you', 'Writing', 'Writing the answer', 'Ready to review']);
+    expect(roomState(snap({}), room({ phase: 'handoff' }), NOW)).toMatchObject({ stage: 5, count: 5 });
   });
   it('lists only conducted rooms, newest first, and counts the others that need the owner', () => {
     const rooms = [room(), room({ id: 'r2', createdAt: 30, phase: 'owner_review' }), room({ id: 'old', flow: undefined, createdAt: 40 }),
@@ -90,8 +90,9 @@ describe('the state of a conducted room', () => {
   });
   it('says what the last three stages do in a room with no project folder', () => {
     expect(stageAbout(5, false)).toBe('The accepted work arrives as one new local branch.');
-    expect([stageAbout(2, true), stageAbout(5, true)]).toEqual(['The work starts when you approve the plan, or when an auto-approval timer you set runs out.', 'The lead writes the answer.']);
-    expect([stageName(3, false, 'answer'), stageName(4, false, 'answer')]).toEqual(['Write', 'Review']);
+    expect([stageAbout(2, true), stageAbout(4, true)]).toEqual(['The work starts when you approve the plan, or when an auto-approval timer you set runs out.',
+      'The lead reads every part, may send one back once to fill a gap, and writes the answer.']);
+    expect([stageName(3, false, 'answer'), stageName(4, false, 'answer'), stagesOf('answer').length]).toEqual(['Write', 'Answer', 5]);
   });
 });
 
@@ -119,6 +120,25 @@ describe('the room page', () => {
     expect(discussion(snap({ events: events.slice(0, 3) }), 'r1')).toMatchObject({ rounds: 1, entries: [{ seq: 3 }] });
     expect(discussion(snap({}), 'r1')).toEqual({ entries: [], rounds: 0 });
   });
+  it('says beside each message and on each part how long its turn ran and the tokens its vendor reported, and estimates nothing', () => {
+    const event = (seq: number, type: string, data: Record<string, unknown>) => ({ id: 'e' + seq, roomId: 'r1', seq, type, at: seq * 1000, data });
+    const events = [event(2, 'discussion.round', { round: 1 }), event(3, 'message', { senderId: 's1', text: 'My view' }), event(4, 'message', { senderId: 's2', text: 'Mine' }),
+      event(5, 'message', { senderId: 's3', text: 'Late' })];
+    const turns = [
+      // Claude Code reports no total, so the line adds up the counts it did report.
+      { id: 't1', roomId: 'r1', seatId: 's1', status: 'completed', startedAt: NOW - 72000, completedAt: NOW, responseEventId: 'e3',
+        usage: { input: 9, output: 612, cacheRead: 41210, cacheWrite: 5234 } },
+      // Codex reports its own total, which is shown as it is.
+      { id: 't2', roomId: 'r1', seatId: 's2', status: 'completed', startedAt: NOW - 9400, completedAt: NOW, responseEventId: 'e4', usage: { input: 25000, cacheRead: 20000, output: 900, total: 25900 } },
+      // A vendor that reported nothing: the time alone.
+      { id: 't3', roomId: 'r1', seatId: 's3', status: 'completed', startedAt: NOW - 200, completedAt: NOW, responseEventId: 'e5' }];
+    expect(discussion(snap({ events, turns }), 'r1').entries.map((e) => e.spent)).toEqual(['1 min · 47,065 tokens', '9 s · 25,900 tokens', '1 s']);
+    expect([turnSpent(undefined), turnSpent({ status: 'failed', usage: { thought: 40 } }), turnSpent({ status: 'failed', usage: { output: 12 } })]).toEqual(['', '', '12 tokens']);
+    // A part shows its builder's last turn once that turn has ended, and nothing while it runs.
+    const parts = { p1: { status: 'accepted', reworks: 0, turnId: 't1', seatId: 's1' }, p2: { status: 'working', reworks: 0, turnId: 't4', seatId: 's2' } };
+    const s = state('work', parts, { turns: [turns[0], { id: 't4', roomId: 'r1', seatId: 's2', status: 'running', startedAt: NOW - 5000, usage: { total: 3 } }] });
+    expect(partViews(s, room(), s.plans[0]!, s.conductors[0], NOW).map((p) => p.spent)).toEqual(['1 min · 47,065 tokens', undefined, undefined]);
+  });
   it('gives each part one state, its order and the review it is reworking', () => {
     const parts = { p1: { status: 'accepted', reworks: 0 }, p2: { status: 'working', reworks: 1, turnId: 't2', seatId: 's1' }, p3: { status: 'pending', reworks: 0 } };
     const s = state('work', parts, { turns: [{ id: 't2', roomId: 'r1', seatId: 's1', status: 'running', startedAt: NOW - 9000 }],
@@ -129,8 +149,50 @@ describe('the room page', () => {
     expect(views[1]).toMatchObject({ builderId: 's1', reviewerId: 's2', since: NOW - 9000, waiting: false, review: { seatId: 's2', line: 'Review 1 · rework 1 of 2', text: 'Raise the contrast.' } });
     expect(views[0]!.review).toBeUndefined();
     expect([partsMeta(views, false), planMeta(s.plans[0]!)]).toEqual(['1 of 3 accepted', 'Version 1 · 3 parts']);
+    // R40: while the room pauses or is paused, a part under way reads Paused with no clock; the others keep their words.
+    for (const lifecycle of ['pausing', 'paused'])
+      expect(partViews(s, room({ lifecycle }), s.plans[0]!, s.conductors[0], NOW).map((v) => [v.label, v.kind, v.since]))
+        .toEqual([['Accepted', 'ok', undefined], ['Paused', 'paused', undefined], ['Waiting its turn', 'idle', undefined]]);
+    const steps = state('work', { p1: { status: 'submitted' }, p2: { status: 'reviewing' }, p3: { status: 'working' } });
+    expect(partViews(steps, room({ lifecycle: 'paused' }), steps.plans[0]!, steps.conductors[0], NOW).map((v) => v.label)).toEqual(['Paused', 'Paused', 'Paused']);
+    // R41: the owner may stop a review under way, once, and not while the room is paused; a part whose review was stopped says so.
+    const reviewing = state('work', { p1: { status: 'reviewing', reworks: 0, reviewTurnId: 't9' }, p2: { status: 'accepted', reworks: 0, review: 'none', unreviewed: true, reviewSkipped: true } },
+      { turns: [{ id: 't9', roomId: 'r1', seatId: 's2', status: 'running', startedAt: NOW - 1000 }] });
+    const [under, skipped] = partViews(reviewing, room(), reviewing.plans[0]!, reviewing.conductors[0], NOW);
+    expect([under!.label, under!.skipReview, under!.reviewSkipped, skipped!.skipReview, skipped!.reviewSkipped, skipped!.reviewKind]).toEqual(['In review', 's2', undefined, undefined, true, 'none']);
+    expect(partViews(reviewing, room({ lifecycle: 'paused' }), reviewing.plans[0]!, reviewing.conductors[0], NOW)[0]!.skipReview).toBeUndefined();
+    expect([skipQuestion('Claude Code', 2), SKIPPED_LINE]).toEqual(['Stop Claude Code\'s review of part 2? It will not be asked again, so the part counts as Not reviewed, ' +
+      'and the room asks you before it makes the branch.', 'You stopped its review, so it was accepted on its checks alone.']);
+    // A written answer part is done, so only the one still being written stands still.
+    expect(partViews(steps, room({ lifecycle: 'paused' }), { ...steps.plans[0]!, kind: 'answer' }, steps.conductors[0], NOW).map((v) => v.label)).toEqual(['Written', 'Written', 'Paused']);
     const ended = state('done', { p1: { status: 'accepted' }, p2: { status: 'unresolved', note: 'Left.' }, p3: { status: 'accepted' } });
     expect(partsMeta(partViews(ended, room(), ended.plans[0]!, ended.conductors[0], NOW), true)).toBe('2 accepted · 1 left out');
+  });
+  it('says on the plan card what approving allows, and why the room\'s timer did not start', () => {
+    expect(approvalGrants(plan())).toBe('Approving starts the builders. Each works in its own copy of the project, where any command it starts runs without asking you; ' +
+      'anything outside its copy still asks. The checks run on this computer. Your folder stays as it is, and the result is a new branch.');
+    expect(approvalGrants(plan({ kind: 'answer' }))).toBe('Approving starts the agents\' turns for the parts. A command an agent starts in its own folder runs without asking you; ' +
+      'anything outside it still asks.');
+    expect(timerOffText(plan())).toBe('');
+    expect(timerOffText(plan({ unapprovedChecks: ['npm test'] }))).toBe('The timer is off for this plan, because you have not approved npm test for this folder before. ' +
+      'Approve this plan yourself, and later plans with the same checks can approve themselves.');
+    expect(timerOffText(plan({ unapprovedChecks: ['npm ci', 'npm run lint', 'npm test'] }))).toContain('you have not approved npm ci, npm run lint and npm test for this folder before.');
+  });
+  it('reads Needs you while a result waits because a part was not reviewed, and names how each part was reviewed', () => {
+    const parts = { p1: { status: 'accepted', unreviewed: true, review: 'none' }, p2: { status: 'accepted', review: 'account' }, p3: { status: 'accepted', reviewSeatId: 's3' } };
+    const s = snap({ conductors: [con('work', { parts, hold: { parts: ['p1'], at: 1 } })], plans: [plan({ status: 'approved' })] });
+    expect(roomState(s, room(), NOW)).toMatchObject({ label: 'Needs you', kind: 'needs', stage: 4, running: false, needs: true });
+    const views = partViews(s, room(), s.plans[0]!, s.conductors[0], NOW);
+    expect(views.map((v) => v.reviewKind)).toEqual(['none', 'account', 'stand-in']);
+    expect([partsMeta(views, false), partsMeta(views, true)]).toEqual(['3 of 3 accepted · 1 not reviewed', '3 accepted · 1 not reviewed']);
+    expect(holdText(views)).toBe('The combined checks passed, but no agent reviewed part 1 (Store). Export anyway makes the branch as it is, and the room\'s record says you chose it. ' +
+      'Request changes sends the room back to the lead for a new plan, which must do the unreviewed parts again.');
+    expect(holdText(views.map((v) => ({ ...v, reviewKind: 'none' as const })))).toContain('no agent reviewed part 1 (Store), part 2 (Toggle) and part 3 (Tests).');
+    // A part accepted before 0.6.0 reads from what was recorded then. An answer room's parts carry no review kind.
+    const old = state('done', { p1: { status: 'accepted', unreviewed: true }, p2: { status: 'accepted' }, p3: { status: 'unresolved' } });
+    expect(partViews(old, room(), old.plans[0]!, old.conductors[0], NOW).map((v) => v.reviewKind)).toEqual(['none', 'diff', undefined]);
+    const written = state('done', { p1: { status: 'accepted', unreviewed: true } }, { plans: [plan({ kind: 'answer', status: 'approved' })] });
+    expect(partViews(written, room(), written.plans[0]!, written.conductors[0], NOW)[0]).not.toHaveProperty('reviewKind');
   });
   it('shows a part as needing the owner when it stopped or when a request of its turn waits', () => {
     const stopped = state('work', { p1: { status: 'waiting', note: 'Its turn was cancelled.' } });
@@ -542,13 +604,16 @@ describe('guests and shared rooms', () => {
   it('gives someone else\'s room a state in the same words, where what waits there waits for its owner', () => {
     const word = (r: Record<string, unknown>) => { const s = guestState(r); return [s.label, s.kind, s.stage, s.stageKind]; };
     const planned = { status: 'approved', kind: 'answer', parts: [part({ status: 'working' })] };
-    expect([conducted({ stage: 'discuss1' }), conducted({ stage: 'plan' }), conducted({ plan: planned }), conducted({ plan: { ...planned, parts: [part({ status: 'reviewing' })] } }), conducted({ stage: 'summary' })]
-      .map((view) => word(theirs(view)))).toEqual([['Discussing', 'live', 0, 'live'], ['Planning', 'live', 1, 'live'], ['Writing', 'live', 3, 'live'], ['Reviewing', 'live', 4, 'live'], ['Finishing', 'live', 5, 'live']]);
+    expect([conducted({ stage: 'discuss1' }), conducted({ stage: 'plan' }), conducted({ plan: planned }), conducted({ stage: 'summary' })]
+      .map((view) => word(theirs(view)))).toEqual([['Discussing', 'live', 0, 'live'], ['Planning', 'live', 1, 'live'], ['Writing', 'live', 3, 'live'], ['Writing the answer', 'live', 4, 'live']]);
     // A plan that waits, a stop and a part that waits are the owner's to answer, so they read in the quiet colour.
     for (const view of [conducted({ stage: 'approval', plan: { status: 'proposed', parts: [part()] } }), conducted({ stopped: true }), conducted({ plan: { ...planned, parts: [part({ status: 'waiting' })] } })])
       expect(guestState(theirs(view))).toMatchObject({ label: 'Waiting for its owner', kind: 'idle', stageKind: 'idle', needs: false, requests: 0, running: false });
-    expect(word(theirs(conducted({ stage: 'done' })))).toEqual(['Result ready', 'ok', 6, 'live']);
+    expect(word(theirs(conducted({ stage: 'done' })))).toEqual(['Result ready', 'ok', 5, 'live']);
     expect(word(theirs(conducted(), { lifecycle: 'paused' }))).toEqual(['Paused', 'paused', 3, 'paused']);
+    const pausedParts = guestView(theirs(conducted({ plan: { status: 'approved', kind: 'build', parts: [part({ status: 'working', reworks: 1 }), part({ id: 'p2', status: 'accepted' })] } }),
+      { lifecycle: 'paused' }), () => false).parts;
+    expect(pausedParts.map((p) => [p.label, p.kind])).toEqual([['Paused', 'paused'], ['Accepted', 'ok']]);
     expect(guestState(theirs(conducted({ stage: 'done' }), { lifecycle: 'completed' }))).toMatchObject({ label: 'Closed', kind: 'closed', ended: true });
     // A room no conductor runs is named from its phase.
     expect(word(theirs(undefined, { phase: 'deliberation' }))).toEqual(['Discussing', 'live', 0, 'live']);
@@ -596,7 +661,7 @@ describe('guests and shared rooms', () => {
     expect(view.result).toBeUndefined();
     // A plan that is not approved yet has no part states, and a written answer has no branch or checks.
     const proposed = guestView(theirs(conducted({ stage: 'approval', plan: { id: 'pl', version: 1, status: 'proposed', kind: 'answer', summary: 'S', createdBySeatId: 'a1', parts: [part()], checks: [] } })), () => false);
-    expect([proposed.answer, proposed.parts[0]!.label, proposed.mine, proposed.team[2]!.about]).toEqual([true, 'Waiting its turn', [], 'Another guest\'s agent. It takes part in the discussion and may review a part. It never builds.']);
+    expect([proposed.answer, proposed.parts[0]!.label, proposed.mine, proposed.team[2]!.about]).toEqual([true, 'Waiting its turn', [], 'Another guest\'s agent. It takes part in the discussion only. It never writes a part.']);
     const done = guestView(theirs(conducted({ stage: 'done', plan: { id: 'pl', version: 1, status: 'approved', kind: 'build', summary: 'S', createdBySeatId: 'a1', parts: [part({ status: 'accepted' })], checks: [] },
       result: { id: 'r', planId: 'pl', kind: 'build', createdAt: 99, unresolved: [], tested: true, branch: 'converoom/ab12-cache', text: 'Use the write-through cache.\n\nLeft out: nothing.',
         checks: [{ command: 'npm test', status: 'passed', durationMs: 24400 }, { command: 'npm run lint', status: 'failed' }] } })), () => false);

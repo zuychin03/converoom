@@ -50,7 +50,7 @@ it('uses the pinned SDK authorization request and binds consent to the authentic
 });
 it('rejects unknown clients, unsafe redirects, unsupported scopes and wrong resource audiences', () => {
   expect(() => auth.begin('unknown', params())).toThrow();
-  for (const redirectUri of ['https://evil.test/callback', 'http://169.254.169.254/token', 'http://127.0.0.1:50182/oauth/callback'])
+  for (const redirectUri of ['https://evil.test/callback', 'http://169.254.169.254/token', 'http://127.0.0.1:50182/other'])
     expect(() => auth.begin(client.client_id, { ...params(), redirectUri })).toThrow();
   expect(() => auth.begin(client.client_id, { ...params(), resource: new URL('https://other.example.ts.net/mcp') })).toThrow();
   expect(() => auth.begin(client.client_id, { ...params(), scopes: ['local:owner'] })).toThrow();
@@ -116,4 +116,17 @@ it('audits a room connection approval and its revocation under the participant w
   const revoked = events().find((e) => e.type === 'bridge.revoked')!;
   expect(revoked).toMatchObject({ actorId: b.principalId, data: { clientId: client.client_id, familyId: (authorized.data as { familyId: string }).familyId,
     actionDigest: expect.any(String), policyVersion: room.policyVersion } });
+});
+it('takes the registered loopback callback on any port, and binds the code to the port it was given', async () => {
+  const other = 'http://127.0.0.1:61234/oauth/callback';
+  const request = auth.begin(client.client_id, { ...params(), redirectUri: other });
+  const redirect = new URL(auth.approve(request.id, b));
+  expect(redirect.origin).toBe('http://127.0.0.1:61234');
+  const given = redirect.searchParams.get('code')!;
+  // The token request must name the same callback the code was given for.
+  await expect(auth.exchangeAuthorizationCode(client, given, verifier, client.redirect_uris[0], new URL(origin + '/mcp'))).rejects.toThrow();
+  for (const refused of ['http://localhost:61234/oauth/callback', 'http://127.0.0.2:61234/oauth/callback', 'https://127.0.0.1:61234/oauth/callback',
+    'http://127.0.0.1/oauth/callback', 'http://127.0.0.1:80/oauth/callback', 'http://127.0.0.1:61234/oauth/other', 'http://127.0.0.1:61234/oauth/callback?x=1',
+    'http://127.0.0.1:61234/oauth/callback#x', 'http://user@127.0.0.1:61234/oauth/callback', 'http://127.0.0.1:061234/oauth/callback', 'not a url'])
+    expect(() => auth.begin(client.client_id, { ...params(), redirectUri: refused }), refused).toThrow(/Registered redirect/);
 });

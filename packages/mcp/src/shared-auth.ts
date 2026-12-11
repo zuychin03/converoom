@@ -18,6 +18,16 @@ export function privateOrigin(value: string) {
     throw new E('private_origin', 'An exact Tailscale HTTPS origin is required');
   return url.origin;
 }
+// R36: a native app's loopback callback may come on any port, as RFC 8252 7.3 asks of an authorisation server, because the bridge's
+// computer can have the registered port reserved. Everything else must be exactly as registered, and the URL in its plain form.
+export function loopbackMatch(registered: string, given: string) {
+  let url: URL;
+  try { url = new URL(given); } catch { return false; }
+  const port = Number(url.port), expected = new URL(registered);
+  expected.port = url.port;
+  return url.href === given && url.protocol === 'http:' && url.hostname === '127.0.0.1' && Number.isInteger(port) && port >= 1024 &&
+    port <= 65535 && url.href === expected.href;
+}
 interface Request {
   id: string;
   clientId: string;
@@ -93,7 +103,7 @@ export class SharedOAuth implements OAuthServerProvider {
   }
   begin(clientId: string, params: AuthorizationParams) {
     const client = this.client(clientId); this.audience(params.resource);
-    if (!client.redirect_uris.includes(params.redirectUri) || !params.state || params.state.length < 32 || params.state.length > 256 ||
+    if (!loopbackMatch(client.redirect_uris[0]!, params.redirectUri) || !params.state || params.state.length < 32 || params.state.length > 256 ||
       !/^[A-Za-z0-9_-]{43}$/.test(params.codeChallenge) || params.scopes?.length !== 1 ||
       !/^room:[A-Za-z0-9-]{1,256}$/.test(params.scopes[0]))
       throw new InvalidRequestError('Registered redirect, state, S256 PKCE and one room scope required');

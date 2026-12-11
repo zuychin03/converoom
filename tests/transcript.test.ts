@@ -100,7 +100,7 @@ it('records lifecycle and phase changes and a cancellation handoff in the transc
   } finally { await runtime.stop(); await rm(dir, { recursive: true, force: true }); }
 }, 30000);
 
-it('renders the agent wakes and round robins that an export of an earlier version can hold', async () => {
+it('renders the agent wakes, round robins and review line comments that an export of an earlier version can hold', async () => {
   const dir = await mkdtemp(join(tmpdir(), 'converoom-transcript-'));
   const runtime = await createRuntime(dir, { noScheduler: true });
   try {
@@ -126,6 +126,7 @@ it('renders the agent wakes and round robins that an export of an earlier versio
     store.append(room.id, 'permission.granted', 'runtime', { requestId: request.id, action: request.action, scopeDigest: request.scopeDigest, expiresAt: request.expiresAt,
       roundRobinId: 'earlier-plan' });
     store.append(room.id, 'round_robin.ended', owner.principalId, { planId: 'earlier-plan', status: 'stopped', turns: 1, reason: 'Enough heard' });
+    store.append(room.id, 'review.submitted', owner.principalId, { verdict: 'reject', reason: 'Two problems', annotations: [{ path: 'README.md' }, { path: 'old.txt' }] });
     const markdown = exportTranscript(await call<RoomExport>('room_export', { roomId: room.id }));
     expect(markdown).toMatch(/ · Host \(Claude Code seat\) · turn requested for Critic \(Codex seat\)\n\n```text\nHost sent you a question in message #\d+\./);
     expect(markdown).toMatch(/No turn queued for the review in #\d+: Target owner consent required\./);
@@ -133,6 +134,7 @@ it('renders the agent wakes and round robins that an export of an earlier versio
       'The approval covers each managed turn in the plan.\n\n```text\nArgue it out\n```');
     expect(markdown).toMatch(/· Runtime · Approved request #\d+ \(turn execute\), scope digest `[0-9a-f]{64}`, valid until .+ under the approved round robin\./);
     expect(markdown).toContain(' · Owner · Round robin stopped after 1 turn: Enough heard.');
+    expect(markdown).toContain('Review requested rework: Two problems. 2 line comments on README.md, old.txt.');
   } finally { await runtime.stop(); await rm(dir, { recursive: true, force: true }); }
 }, 30000);
 

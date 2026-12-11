@@ -60,6 +60,17 @@ export const RESULT_RETENTION_MS = 7 * 86400000;
 export const RESULT_EXPIRY_BATCH = 1000;
 // A draft's clock starts when it is started.
 export const roomStart = (r: Room) => r.startedAt ?? r.createdAt;
+export const TITLE_MAX = 80;
+// R38, R39: the title and the commit subject made from it are the goal's first line of text without the Markdown marks that open
+// it, cut at a word. The room page shows the whole goal under the title.
+export function titleFromGoal(goal: string): string {
+  const plain = (line: string) => line.replace(/^\s*(?:(?:#{1,6}(?=\s|$)|>|[-*+](?=\s)|\d{1,9}[.)](?=\s)|\[[ xX]\](?=\s))\s*)+/, '')
+    .replace(/\s+#+\s*$/, (end) => /^\s*#/.test(line) ? '' : end).replace(/\s+/g, ' ').trim().replace(/^(\*\*|__)(.+)\1$/, '$2').trim();
+  const line = goal.split('\n').map(plain).find(Boolean) ?? goal.replace(/\s+/g, ' ').trim();
+  if (line.length <= TITLE_MAX) return line;
+  const space = line.slice(0, TITLE_MAX).lastIndexOf(' ');
+  return (space > TITLE_MAX / 2 ? line.slice(0, space) : line.slice(0, TITLE_MAX - 1)).replace(/[\s,;:(-]+$/, '') + '…';
+}
 // A remote connection's local room is bounded by its turn budget and per-turn time, not discussion duration.
 export function roomTimeExhausted(r: Room, now = Date.now()): boolean {
   return r.lifecycle !== 'draft' && !r.remoteConnectionId && typeof r.policy.maxDurationMs === 'number' && now - roomStart(r) > r.policy.maxDurationMs;
@@ -601,7 +612,7 @@ export function createCore(store: Store): Core {
     }
     const r: Room = {
       id: randomUUID(),
-      title: goal === undefined || x.title !== undefined ? str(x, 'title', 256) : goal.split('\n')[0]!.slice(0, 80),
+      title: goal === undefined || x.title !== undefined ? str(x, 'title', 256) : titleFromGoal(goal),
       objective: goal ?? str(x, 'objective'),
       ownerId: a.ownerId,
       hostSeatId: null,
@@ -752,17 +763,18 @@ export function createCore(store: Store): Core {
     )
       throw new E('pending', 'Pending interaction limit reached', 409);
     const seen = new Set();
+    // R29: each refusal names its reason, so an agent can correct the mention instead of retrying blind. A seat of another room
+    // reads as unknown, so its existence is not revealed.
     for (const m of mentions) {
-      const s = store.get<Seat>('seat', m.seatId);
-      if (
-        !s ||
-        s.roomId !== r.id ||
-        s.status === 'left' ||
-        m.seatId === sender ||
-        seen.has(m.seatId) ||
-        !['question', 'review', 'challenge'].includes(m.intent)
-      )
-        throw new E('recipient', 'Invalid recipient');
+      const s = m && typeof m.seatId === 'string' ? store.get<Seat>('seat', m.seatId) : undefined;
+      if (!s || s.roomId !== r.id)
+        throw new E('recipient', 'Mentions must name a seat of this room by its seat ID; room_read lists them');
+      if (m.seatId === sender)
+        throw new E('recipient', 'You cannot mention your own seat. To answer a request, leave mentions out and pass its interactionId as replyToId');
+      if (s.status === 'left') throw new E('recipient', `${s.name} has left the room and cannot be mentioned`);
+      if (seen.has(m.seatId)) throw new E('recipient', `${s.name} is mentioned more than once; mention each seat once`);
+      if (!['question', 'review', 'challenge'].includes(m.intent))
+        throw new E('recipient', 'A mention\'s intent must be question, review or challenge');
       seen.add(m.seatId);
     }
     const refs = resolveRefs(store, r.id, x.contextRefs), thread = openThread(store, r.id, x.threadId);
@@ -804,9 +816,13 @@ export function createCore(store: Store): Core {
   const read = (a: Actor, x: ToolArgs) => {
     const r = access(a, str(x, 'roomId')),
       cursor = Math.max(0, Number(x.cursor ?? 0)),
-      events = store.events(r.id, cursor, Math.min(100, Number(x.limit ?? 100)));
-    if (a.kind === 'agent') {
-      const s = member(a, r.id);
+      s = a.kind === 'agent' ? member(a, r.id) : undefined,
+      // P3: round one is written without the other agents' views. While a seat's turn with a cut-off has not ended, it reads only
+      // what the room held when that turn was asked for, as its prompt does.
+      until = s && store.list<Turn>('turn', { roomId: r.id, seatId: s.id, status: ['queued', ...STARTED_TURNS] })
+        .find((t) => t.untilSeq !== undefined)?.untilSeq,
+      events = store.events(r.id, cursor, Math.min(100, Number(x.limit ?? 100))).filter((e) => until === undefined || e.seq <= until);
+    if (s) {
       for (const i of store.list<I>('interaction'))
         if (
           i.roomId === r.id &&

@@ -1,8 +1,9 @@
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import {
   ConveroomError as E,
   ENDED_ROOMS,
   requiredString as str,
+  reviewKindOf,
   type Actor,
   type Conductor,
   type Core,
@@ -57,7 +58,8 @@ const ROUND_TWO = 'Round two of the discussion. Read the other agents\' views in
 const WRITE_PLAN = 'Write the plan for this room\'s goal from the discussion, and submit it with the plan_submit tool. Its arguments: roomId; ' +
   'type, "build" when files in the project folder will change and "answer" when the result is a written answer; summary, two or three sentences; ' +
   'parts, at most ' + MAX_PARTS + ', each with id (short, such as "p1"), title, detail (what to do and how to tell it is done), ownerSeatId (the seat that does it), ' +
-  'reviewerSeatId (a different seat, of a different product when the room has one), paths and dependsOn; and checks. ' +
+  'reviewerSeatId for a "build" part (a different seat; when the room has agents of more than one product, one of another product than the part\'s owner), ' +
+  'paths and dependsOn; and checks. An "answer" part has no reviewer: you read every part when you write the answer. ' +
   'For "build", paths are the files or folders, relative to the project folder, that the part may change, and two parts that share a path must be ordered: ' +
   'the later one names the earlier in dependsOn. For "answer", paths is empty. dependsOn lists the ids of parts that must finish first, or is empty. ' +
   'checks, for "build" only, are the commands that must pass before the work is handed over, each as { "executable": "npm", "args": ["test"], "timeoutMs": 600000 }. ' +
@@ -96,6 +98,27 @@ export function planOrder(plan: Pick<Plan, 'parts'>): PlanPart[] {
   return out;
 }
 
+// The check commands the owner approved by hand, kept for each project folder, so a plan timer approves only checks the owner has seen.
+// Each room registers its folder afresh, so the record is keyed by the folder's path, not by a repository record.
+interface ApprovedChecks { id: string; path: string; hashes: string[]; updatedAt: number }
+const MAX_APPROVED_CHECKS = 200;
+const folderId = (path: string) => {
+  const key = path.replaceAll('\\', '/').replace(/\/+$/, '');
+  return createHash('sha256').update(process.platform === 'win32' ? key.toLowerCase() : key).digest('hex');
+};
+// The time limit is left out: a check given more time is the same command.
+const checkHash = (k: Pick<PlanCheck, 'executable' | 'args'>) => createHash('sha256').update(JSON.stringify([k.executable, ...k.args])).digest('hex');
+export const checkText = (k: Pick<PlanCheck, 'executable' | 'args'>) => [k.executable, ...k.args].join(' ');
+export function unapprovedChecks(store: Store, path: string | undefined, checks: PlanCheck[]): PlanCheck[] {
+  const known = new Set(path ? store.get<ApprovedChecks>('approved_checks', folderId(path))?.hashes : []);
+  return checks.filter((k) => !known.has(checkHash(k)));
+}
+export function approveChecks(store: Store, path: string, checks: PlanCheck[]) {
+  const id = folderId(path), kept = store.get<ApprovedChecks>('approved_checks', id)?.hashes ?? [];
+  const hashes = [...kept.filter((h) => !checks.some((k) => checkHash(k) === h)), ...checks.map(checkHash)];
+  store.put('approved_checks', id, { id, path, hashes: [...new Set(hashes)].slice(-MAX_APPROVED_CHECKS), updatedAt: Date.now() } satisfies ApprovedChecks);
+}
+
 export function mountConductor(c: Core, deps: { queueTurn: QueueTurn; cancelTurn: CancelTurn;
   setPhase: (a: Pick<Actor, 'principalId'>, r: Room, phase: RoomPhase) => Room }) {
   const { store } = c;
@@ -108,6 +131,7 @@ export function mountConductor(c: Core, deps: { queueTurn: QueueTurn; cancelTurn
     return con;
   };
   const put = (con: Conductor) => store.put('conductor', con.id, con);
+  const folderOf = (r: Room) => (r.repoId ? store.get<{ path: string }>('repo', r.repoId)?.path : undefined);
   const ownerOf = (con: Conductor, r: Room): Actor => ({ kind: 'human', principalId: con.by, ownerId: r.ownerId });
   const seats = (r: Room) => store.list<Seat>('seat', { roomId: r.id }).filter((s) => s.status !== 'left' && s.role !== 'observer');
   const note = (r: Room, type: string, data: ToolArgs) => authority(store, RUNTIME, r, type, data);
@@ -179,12 +203,16 @@ export function mountConductor(c: Core, deps: { queueTurn: QueueTurn; cancelTurn
     const s = store.get<Seat>('seat', String(r.hostSeatId));
     return outside(r, s) ? undefined : s;
   };
-  // The plan's instructions name the seats of other owners, which can review a part and never do one.
+  // The plan's instructions name the seats of other owners, which can review a build part and never do one. A room with no project
+  // folder ends with a written answer, where they take part only in the discussion.
   const planText = (r: Room) => {
-    const guests = seats(r).filter((s) => outside(r, s));
-    return WRITE_PLAN + owed(r.resultType) + (guests.length ? ' These seats belong to other people in the room and can only review: ' + guests.map((s) => `${s.name} (${s.id})`).join(', ') +
-      '. Name one as a part\'s reviewerSeatId when its view is useful, never as an ownerSeatId. It reviews from the plan and the builder\'s account, ' +
-      'because the files stay on this computer, and one of the other seats reviews in its place if it is not there.' : '');
+    const guests = seats(r).filter((s) => outside(r, s)), names = guests.map((s) => `${s.name} (${s.id})`).join(', ');
+    if (!guests.length) return WRITE_PLAN + owed(r.resultType);
+    return WRITE_PLAN + owed(r.resultType) + (r.resultType === 'answer' || !r.repoId
+      ? ' These seats belong to other people in the room and take part only in the discussion: ' + names + '. Never name one as an ownerSeatId.'
+      : ' These seats belong to other people in the room and can only review: ' + names +
+        '. Name one as a build part\'s reviewerSeatId when its view is useful, never as an ownerSeatId. It reviews from the plan and the builder\'s account, ' +
+        'because the files stay on this computer, and one of the other seats reviews in its place if it is not there.');
   };
   const planTurn = (con: Conductor, r: Room, lead: string) => {
     const id = ask(con, r, leadOf(r), lead);
@@ -211,17 +239,11 @@ export function mountConductor(c: Core, deps: { queueTurn: QueueTurn; cancelTurn
       ? ask(con, r, store.get<Seat>('seat', t.seatId), t.prompt, t.untilSeq === undefined ? {} : { untilSeq: t.untilSeq }) : undefined;
   };
 
-  // One of the room owner's own agents, neither the part's builder nor its reviewer, reviews in place of a reviewer of another owner
-  // that was left out. There is one stand-in for a part.
-  const standIn = (r: Room, p: PlanPart, state: PartState) => (state.reviewSeatId || !outside(r, store.get<Seat>('seat', p.reviewerSeatId)) ? undefined
-    : seats(r).find((s) => !outside(r, s) && s.mode === 'managed' && s.consent && ![p.ownerSeatId, p.reviewerSeatId, state.seatId].includes(s.id)));
-  // An answer plan needs no clone: each owner writes its part, its reviewer answers, and the lead writes the result.
+  // P4: an answer plan needs no clone and no review turns. Each owner writes its part once the parts it depends on are written. The lead
+  // then reads them all and writes the result, or first sends one part back to its owner, once in the room (part_reopen).
+  // `submitted` is a written part; `accepted` and `reviewing` come from rooms whose parts were reviewed before 0.6.0.
   const answer = (con: Conductor, r: Room, plan: Plan, now: number) => {
     const parts = { ...con.parts };
-    const reviewing = (p: PlanPart) => `the review of part "${p.title}"`;
-    const review = (p: PlanPart, s: Seat | undefined) => ask(con, r, s,
-      `Review part "${p.title}" of the approved plan, written by ${seatName(p.ownerSeatId)} in the recent messages. ${p.detail}\n` +
-      'In at most 200 words say what is wrong or missing, or say that it is sound.', {}, {}, reviewing(p));
     for (const p of plan.parts) {
       const state = parts[p.id]!, id = again(con, r, state.status === 'working' ? state.turnId : state.status === 'reviewing' ? state.reviewTurnId : undefined);
       if (id) parts[p.id] = state.status === 'working' ? { ...state, turnId: id } : { ...state, reviewTurnId: id };
@@ -229,12 +251,14 @@ export function mountConductor(c: Core, deps: { queueTurn: QueueTurn; cancelTurn
     for (const p of plan.parts) {
       const state = parts[p.id]!;
       if (state.status === 'working' && ended(state.turnId))
-        parts[p.id] = done(state.turnId) ? { ...state, status: 'submitted' } : { ...state, status: 'unresolved', note: 'Its owner did not finish the part.' };
-      if (state.status !== 'reviewing') continue;
-      const left = visit(r, state.reviewTurnId, reviewing(p), now);
-      if (!ended(state.reviewTurnId)) continue;
-      const other = left ? standIn(r, p, state) : undefined, id = other ? review(p, other) : undefined;
-      parts[p.id] = id ? { ...state, reviewTurnId: id, reviewSeatId: other!.id } : { ...state, status: 'accepted', ...(left ? { unreviewed: true as const } : {}) };
+        parts[p.id] = done(state.turnId) ? { ...state, status: 'submitted' }
+          : state.reopened ? { ...state, status: 'submitted', note: 'It could not be written again, so its first version stands.' }
+          : { ...state, status: 'unresolved', note: 'Its owner did not finish the part.' };
+      // A review asked before 0.6.0 is let finish: it is a message the lead reads.
+      if (state.status === 'reviewing') {
+        visit(r, state.reviewTurnId, `the review of part "${p.title}"`, now);
+        if (ended(state.reviewTurnId)) parts[p.id] = { ...state, status: 'accepted' };
+      }
     }
     for (const p of plan.parts) {
       const state = parts[p.id]!;
@@ -242,26 +266,30 @@ export function mountConductor(c: Core, deps: { queueTurn: QueueTurn; cancelTurn
         const id = ask(con, r, store.get<Seat>('seat', p.ownerSeatId),
           `You are doing part "${p.title}" of the approved plan. ${p.detail}\nWrite the part as your answer.`);
         parts[p.id] = id ? { ...state, status: 'working', turnId: id } : { ...state, status: 'unresolved', note: 'Its owner could not take the turn.' };
-      } else if (state.status === 'submitted') {
-        const reviewer = store.get<Seat>('seat', p.reviewerSeatId), other = standIn(r, p, state);
-        let id = review(p, reviewer), reviewSeatId: string | undefined;
-        if (!id && other && (id = review(p, other))) reviewSeatId = other.id;
-        parts[p.id] = id ? { ...state, status: 'reviewing', reviewTurnId: id, ...(reviewSeatId ? { reviewSeatId } : {}) }
-          : { ...state, status: 'accepted', ...(outside(r, reviewer) ? { unreviewed: true as const } : {}) };
       }
     }
     const next = { ...con, parts };
     if (scopeDigest(parts) !== scopeDigest(con.parts)) put(next);
-    if (room(r.id).phase === 'execution' && plan.parts.some((p) => ['reviewing', 'accepted'].includes(parts[p.id]!.status))) phase(RUNTIME, r, 'verification');
-    if (plan.parts.every((p) => ['accepted', 'unresolved'].includes(parts[p.id]!.status))) summary(next, room(r.id));
+    if (!plan.parts.every((p) => ['submitted', 'accepted', 'unresolved'].includes(parts[p.id]!.status))) return;
+    if (room(r.id).phase === 'execution') phase(RUNTIME, r, 'verification');
+    summary(next, room(r.id));
   };
   const summary = (con: Conductor, r: Room, tried = false) => {
     const plan = store.get<Plan>('plan', String(con.planId))!;
     const open = plan.parts.filter((p) => con.parts[p.id]?.status === 'unresolved');
+    const reviewed = (kind: string) => plan.kind === 'build' ? plan.parts.filter((p) => con.parts[p.id] && reviewKindOf(con.parts[p.id]!) === kind).map((p) => p.title) : [];
+    const bare = reviewed('none'), stood = reviewed('stand-in');
+    const refilled = con.reopened?.planId === plan.id && plan.parts.find((p) => p.id === con.reopened!.partId);
     const id = ask(con, r, leadOf(r), (plan.kind === 'answer'
-      ? 'Write the room\'s result: the final answer to the goal, drawing on the parts and their reviews in the recent messages.'
+      ? 'Every part of the plan is written in the recent messages. Write the room\'s result: the final answer to the goal, drawn from the parts. ' +
+        'Where the parts or the agents disagree and the answer does not settle it, name that disagreement plainly; if none is left open, say so in one sentence.' +
+        (refilled ? ` Part "${refilled.title}" was written again to fill the gap you named: ${con.reopened!.gap}` : '') +
+        (con.reopened ? '' : ' If one part has a gap the answer cannot do without, you may instead call the part_reopen tool once: roomId, partId and gap ' +
+          '(what is missing). Then end your turn with one line naming the part. Its owner writes it again, and you write the result after that.')
       : 'Write the room\'s result for the owner in at most 300 words: what changed, how it was checked, and what is still open.') +
       (open.length ? ' These parts were not finished, so say so plainly: ' + open.map((p) => p.title).join('; ') + '.' : '') +
+      (bare.length ? ' No agent reviewed these parts; they were accepted on their checks alone, so say so plainly: ' + bare.join('; ') + '.' : '') +
+      (stood.length ? ' These parts were reviewed by a stand-in instead of the reviewer the plan named, so say so: ' + stood.join('; ') + '.' : '') +
       ' The owner reads this answer first.');
     if (!id) return block(con, r, 'The lead cannot write the result. Check the lead, then try again.');
     put({ ...con, stage: 'summary', turnIds: [id], planTries: tried ? 1 : 0 });
@@ -431,7 +459,7 @@ export function mountConductor(c: Core, deps: { queueTurn: QueueTurn; cancelTurn
     if (kind !== 'build' && kind !== 'answer') throw new E('invalid_plan', 'type must be "build" or "answer"');
     if (r.resultType && r.resultType !== kind) throw new E('invalid_plan', owed(r.resultType).trim());
     if (kind === 'build' && !r.repoId) throw new E('invalid_plan', 'This room has no project folder, so the plan must be of type "answer"');
-    const members = new Map(seats(r).map((s) => [s.id, s]));
+    const members = new Map(seats(r).map((s) => [s.id, s])), products = new Set([...members.values()].map((s) => s.product));
     if (!Array.isArray(x.parts) || x.parts.length < 1 || x.parts.length > MAX_PARTS)
       throw new E('invalid_plan', 'parts must be a list of 1 to ' + MAX_PARTS + ' parts');
     const parts: PlanPart[] = (x.parts as ToolArgs[]).map((p, i) => {
@@ -439,12 +467,17 @@ export function mountConductor(c: Core, deps: { queueTurn: QueueTurn; cancelTurn
       if (!p || typeof p !== 'object') throw new E('invalid_plan', where + ' must be an object');
       const id = String(p.id ?? '');
       if (!/^[a-z0-9][a-z0-9-]{0,31}$/.test(id)) throw new E('invalid_plan', where + ': id must be short, in lower case letters, digits and hyphens');
-      const owner = members.get(String(p.ownerSeatId)), reviewer = members.get(String(p.reviewerSeatId));
+      // An answer part has no reviewer, so one the lead names anyway is left out.
+      const owner = members.get(String(p.ownerSeatId)), reviewer = kind === 'build' ? members.get(String(p.reviewerSeatId)) : undefined;
       if (!owner) throw new E('invalid_plan', `Part ${id}: ownerSeatId must be a seat of this room that is not an observer`);
       // P5: the work is done on the room owner's computer, in any kind of plan.
-      if (outside(r, owner)) throw new E('invalid_plan', `Part ${id}: ${owner.name} belongs to another person in this room, so it can review a part but not do one. ` +
+      if (outside(r, owner)) throw new E('invalid_plan', `Part ${id}: ${owner.name} belongs to another person in this room, so it ` +
+        (kind === 'build' ? 'can review a part but not do one. ' : 'takes part in the discussion but does not write a part. ') +
         'Give the part to one of these seats: ' + [...members.values()].filter((s) => !outside(r, s)).map((s) => `${s.name} (${s.id})`).join(', '));
-      if (!reviewer || reviewer.id === owner.id) throw new E('invalid_plan', `Part ${id}: reviewerSeatId must be a different seat of this room`);
+      if (kind === 'build' && (!reviewer || reviewer.id === owner.id)) throw new E('invalid_plan', `Part ${id}: reviewerSeatId must be a different seat of this room`);
+      if (reviewer && products.size > 1 && reviewer.product === owner.product)
+        throw new E('invalid_plan', `Part ${id}: ${reviewer.name} is the same product as ${owner.name}, which does the part, and this room has agents of other products. ` +
+          'Give the review to one of these seats: ' + [...members.values()].filter((s) => s.product !== owner.product).map((s) => `${s.name} (${s.id})`).join(', '));
       if (kind === 'build' && owner.mode !== 'managed') throw new E('invalid_plan', `Part ${id}: its owner must be a seat that Converoom starts`);
       const paths = p.paths ?? [], dependsOn = p.dependsOn ?? [];
       if (!Array.isArray(paths) || paths.length > 50 || !paths.every(relativePath))
@@ -452,8 +485,8 @@ export function mountConductor(c: Core, deps: { queueTurn: QueueTurn; cancelTurn
       if (kind === 'build' ? !paths.length : paths.length)
         throw new E('invalid_plan', `Part ${id}: ` + (kind === 'build' ? 'a build part names at least one path it may change' : 'an answer part has no paths'));
       if (!Array.isArray(dependsOn) || dependsOn.some((d) => typeof d !== 'string')) throw new E('invalid_plan', `Part ${id}: dependsOn must be a list of part ids`);
-      return { id, title: redactPublic(str(p, 'title', 256)), detail: redactPublic(str(p, 'detail', 4000)), ownerSeatId: owner.id, reviewerSeatId: reviewer.id,
-        paths: paths as string[], dependsOn: [...new Set(dependsOn as string[])] };
+      return { id, title: redactPublic(str(p, 'title', 256)), detail: redactPublic(str(p, 'detail', 4000)), ownerSeatId: owner.id,
+        ...(reviewer ? { reviewerSeatId: reviewer.id } : {}), paths: paths as string[], dependsOn: [...new Set(dependsOn as string[])] };
     });
     const byId = new Map(parts.map((p) => [p.id, p]));
     if (byId.size !== parts.length) throw new E('invalid_plan', 'Each part needs its own id');
@@ -477,8 +510,10 @@ export function mountConductor(c: Core, deps: { queueTurn: QueueTurn; cancelTurn
       return { executable: k.executable, args: k.args as string[], timeoutMs: Number(timeoutMs) };
     });
     const body = { kind: kind as Plan['kind'], summary: redactPublic(str(x, 'summary', 2000)) as string, parts, checks };
+    // A timer approves a build plan only when every check command was approved by hand for this folder before.
+    const fresh = kind === 'build' && r.planTimerMs ? unapprovedChecks(store, folderOf(r), checks) : [];
     return { id: randomUUID(), roomId: r.id, version, status: 'proposed', digest: scopeDigest(body), ...body, createdBySeatId: lead.id, createdAt: Date.now(),
-      ...(r.planTimerMs ? { autoApproveAt: Date.now() + r.planTimerMs } : {}) };
+      ...(r.planTimerMs && !fresh.length ? { autoApproveAt: Date.now() + r.planTimerMs } : {}), ...(fresh.length ? { unapprovedChecks: fresh.map(checkText) } : {}) };
   };
 
   c.register('plan_submit', (a, x) => store.transaction(() => {
@@ -494,10 +529,35 @@ export function mountConductor(c: Core, deps: { queueTurn: QueueTurn; cancelTurn
     store.put('plan', plan.id, plan);
     put({ ...con, stage: 'approval', planId: plan.id });
     authority(store, a, r, 'plan.proposed', { planId: plan.id, version: plan.version, digest: plan.digest, kind: plan.kind, summary: plan.summary,
-      parts: plan.parts.map((p) => ({ id: p.id, title: p.title, ownerSeatId: p.ownerSeatId, reviewerSeatId: p.reviewerSeatId })),
+      parts: plan.parts.map((p) => ({ id: p.id, title: p.title, ownerSeatId: p.ownerSeatId, ...(p.reviewerSeatId ? { reviewerSeatId: p.reviewerSeatId } : {}) })),
       checks: plan.checks.length, ...(plan.autoApproveAt ? { autoApproveAt: plan.autoApproveAt } : {}) });
     phase(a, r, 'owner_review');
     return plan;
+  }));
+  // P4: in its turn writing an answer room's result, the lead may send one written part back to its owner, naming the gap. A room
+  // reopens one part once. The owner writes the whole part again, and the lead is then asked for the result again.
+  c.register('part_reopen', (a, x) => store.transaction(() => {
+    const r = c.requireRoom(a, str(x, 'roomId')), con = conductor(r);
+    if (a.kind !== 'agent') throw new E('agent_required', 'The lead agent reopens a part', 403);
+    const lead = c.requireSeat(a, r.id);
+    if (r.hostSeatId !== lead.id || outside(r, lead)) throw new E('host', 'Only the lead reopens a part', 403);
+    const plan = con.planId ? store.get<Plan>('plan', con.planId) : undefined;
+    if (r.lifecycle !== 'active' || plan?.kind !== 'answer' || con.stage !== 'summary' ||
+      !con.turnIds.map(turn).some((t) => t?.seatId === lead.id && ['dispatching', 'running'].includes(t.status)))
+      throw new E('stage', 'A part is reopened only in the lead\'s turn that writes the result of a written answer', 409);
+    if (con.reopened) throw new E('reopened', `Part ${con.reopened.partId} was reopened already, and a room reopens one part once. Write the result now`, 409);
+    const written = plan.parts.filter((p) => ['submitted', 'accepted'].includes(con.parts[p.id]?.status ?? ''));
+    const part = written.find((p) => p.id === x.partId), gap = redactPublic(str(x, 'gap', 1000).trim());
+    if (!part) throw new E('invalid_argument', 'partId must name a written part: ' + (written.map((p) => `${p.id} (${p.title})`).join(', ') || 'none is written'));
+    if (!gap) throw new E('invalid_argument', 'gap must say what the part is missing');
+    const state = con.parts[part.id]!, owner = store.get<Seat>('seat', state.seatId ?? part.ownerSeatId);
+    const id = ask(con, r, owner, `The lead read every part of the plan and asks you to write part "${part.title}" again, because this is missing: ${gap}\n` +
+      `${part.detail}\nWrite the whole part again as your answer, with that filled in.`);
+    if (!id) throw new E('seat', `${owner?.name ?? 'The part\'s owner'} cannot take a turn now, so write the result with what the room has`, 409);
+    put({ ...con, stage: 'work', turnIds: [], reopened: { planId: plan.id, partId: part.id, gap, at: Date.now(), by: lead.id },
+      parts: { ...con.parts, [part.id]: { ...state, status: 'working', turnId: id, reopened: true, note: 'The lead asked for this part again: ' + gap } } });
+    authority(store, a, r, 'part.reopened', { planId: plan.id, partId: part.id, gap });
+    return { reopened: part.id, turnId: id };
   }));
   // A debate room takes a position or a mark only from a seat in its own turn of the round that asks for it.
   const roundTurn = (a: Actor, x: ToolArgs, stages: Conductor['stage'][], what: string) => {
@@ -543,7 +603,8 @@ export function mountConductor(c: Core, deps: { queueTurn: QueueTurn; cancelTurn
     return { r, con, plan };
   };
   c.register('plan_approve', (a, x) => store.transaction(() => {
-    const { r, con, plan } = waiting(a, x);
+    const { r, con, plan } = waiting(a, x), folder = folderOf(r);
+    if (plan.kind === 'build' && plan.checks.length && folder) approveChecks(store, folder, plan.checks);
     return approve(a, con, r, plan);
   }));
   c.register('plan_return', (a, x) => store.transaction(() => {
@@ -598,14 +659,54 @@ export function mountConductor(c: Core, deps: { queueTurn: QueueTurn; cancelTurn
       phase(a, r, 'deliberation');
       return store.get<Conductor>('conductor', r.id);
     }
-    if (r.lifecycle !== 'active' || con.stage !== 'done' || !plan) throw new E('stage', 'This room has no result to change', 409);
-    const accepted = plan.kind === 'build' ? planOrder(plan).filter((p) => con.parts[p.id]?.status === 'accepted').map((p) => planTaskId(plan, p.id)) : [];
-    const { profileId: _profile, candidateId: _candidate, branch: _branch, commit: _commit, ...rest } = con;
-    authority(store, a, r, 'result.changes_requested', { planId: plan.id, comment });
+    // A result held for unreviewed parts can be sent back too. Their work is not carried over, so the new plan must do them again.
+    const held = con.stage === 'work' && !!con.hold;
+    if (r.lifecycle !== 'active' || (con.stage !== 'done' && !held) || !plan) throw new E('stage', 'This room has no result to change', 409);
+    const kept = plan.kind === 'build' ? planOrder(plan).filter((p) => con.parts[p.id]?.status === 'accepted') : [];
+    // A part built on dropped work goes with it: its submission depends on that work, so a candidate without it is refused.
+    const dropped: PlanPart[] = [];
+    if (held) for (const p of kept) if (con.hold!.parts.includes(p.id) || p.dependsOn.some((d) => dropped.some((x) => x.id === d))) dropped.push(p);
+    const built = dropped.some((p) => !con.hold!.parts.includes(p.id));
+    const accepted = kept.filter((p) => !dropped.includes(p)).map((p) => planTaskId(plan, p.id));
+    const { profileId: _profile, candidateId: _candidate, branch: _branch, commit: _commit, hold: _hold, exportAnyway: _anyway, ...rest } = con;
+    authority(store, a, r, 'result.changes_requested', { planId: plan.id, comment, ...(held ? { held: true } : {}) });
     const next = phase(a, r, 'decision_proposed');
     planTurn({ ...rest, planTries: 0, parts: {}, carried: [...(con.carried ?? []), ...accepted] }, next,
       `The owner read the result and asks for changes: "${comment}". Write a new plan for those changes. ` +
-      (accepted.length ? 'The work accepted under the last plan is already in the copy of the project each builder gets, so plan only what must change. ' : '') + planText(next));
+      (accepted.length ? 'The work accepted under the last plan is already in the copy of the project each builder gets, so plan only what must change. ' : '') +
+      (dropped.length ? 'No agent reviewed these parts of the last plan' + (built ? ', or they build on one that no agent reviewed' : '') +
+        ', so their work was dropped and the new plan must do them again: ' +
+        dropped.map((p) => p.title).join('; ') + '. ' : '') + planText(next));
+    return store.get<Conductor>('conductor', r.id);
+  }));
+  // The owner lets a result whose parts were not all reviewed become a branch. The transcript records that the owner chose it.
+  c.register('result_export_anyway', (a, x) => store.transaction(() => {
+    const r = c.requireRoom(a, str(x, 'roomId'));
+    if (a.kind !== 'human') throw new E('human_required', 'Only the room owner can make a branch from parts that were not reviewed', 403);
+    c.requireOwner(a, r.id);
+    if (ENDED_ROOMS.includes(r.lifecycle)) throw new E('inactive', 'The room has ended', 409);
+    const con = conductor(r);
+    if (!con.hold) throw new E('stage', 'No result in this room waits for you', 409);
+    const { hold, ...rest } = con;
+    put({ ...rest, exportAnyway: { at: Date.now(), by: a.principalId } });
+    authority(store, a, r, 'result.export_anyway', { planId: con.planId, parts: hold.parts });
+    return store.get<Conductor>('conductor', r.id);
+  }));
+  // R41: the owner stops a part's review. The reviewer is not asked again, so once the turn ends the part is accepted on its
+  // checks as not reviewed, and the room holds before the branch. A verdict given before the stop lands still counts.
+  c.register('review_skip', (a, x) => store.transaction(() => {
+    const r = c.requireRoom(a, str(x, 'roomId'));
+    if (a.kind !== 'human') throw new E('human_required', 'Only the room owner stops a review', 403);
+    c.requireOwner(a, r.id);
+    if (r.lifecycle !== 'active') throw new E('inactive', 'Only a running room has a review to stop', 409);
+    const con = conductor(r), plan = store.get<Plan>('plan', String(con.planId));
+    const part = plan?.parts.find((p) => p.id === x.partId), state = part ? con.parts[part.id] : undefined;
+    const t = state?.status === 'reviewing' && state.reviewTurnId && !state.reviewSkipped ? store.get<Turn>('turn', state.reviewTurnId) : undefined;
+    if (!part || !state || !t || ENDED.includes(t.status)) throw new E('stage', 'That part has no review under way', 409);
+    if (t.status === 'queued') deps.cancelTurn(store, a, t, 'The room owner stopped the review', 'review_skipped');
+    else if (t.status !== 'cancelling') store.put('turn', t.id, { ...t, status: 'cancelling', cancelRequestedAt: Date.now() });
+    put({ ...con, parts: { ...con.parts, [part.id]: { ...state, reviewSkipped: true } } });
+    authority(store, a, r, 'review.skipped', { partId: part.id, turnId: t.id });
     return store.get<Conductor>('conductor', r.id);
   }));
   // The owner starts a stopped step again once what stopped it is put right. With a part, that part gets one more turn in its
@@ -633,7 +734,7 @@ export function mountConductor(c: Core, deps: { queueTurn: QueueTurn; cancelTurn
     if (!con.blocked) throw new E('stage', 'Nothing is stopped in this room', 409);
     const { blocked: _cleared, ...rest } = con;
     const stage = rest.stage === 'discuss1' ? 'start' : rest.stage;
-    put({ ...rest, stage, turnIds: [], planTries: 0 });
+    put({ ...rest, stage, turnIds: [], planTries: 0, retried: (rest.retried ?? 0) + 1 });
     authority(store, a, r, 'conductor.retried', { stage: rest.stage });
     return store.get<Conductor>('conductor', r.id);
   }));
@@ -671,6 +772,11 @@ export function mountConductor(c: Core, deps: { queueTurn: QueueTurn; cancelTurn
     if (con.blocked)
       due.push({ key: 'stop:' + con.blocked.at, about: 'needs_owner', text: `The room has stopped and needs the owner. Tell the owner why: ${whole(con.blocked.reason)} ` +
         'Ask the owner to open the room in Converoom and decide what happens next.' });
+    if (con.hold) {
+      const bare = (plan?.parts ?? []).filter((part) => con.hold!.parts.includes(part.id)).map((part) => part.title);
+      due.push({ key: 'hold:' + con.hold.at, about: 'needs_owner', text: `The work is built and its combined checks passed, but no agent reviewed ${bare.length === 1 ? 'this part' : 'these parts'}: ` +
+        `${bare.join('; ')}. No branch is made until the owner decides. Ask the owner to open the room in Converoom and choose Export anyway, Request changes or Close room.` });
+    }
     for (const part of plan?.parts ?? []) {
       const state = con.parts[part.id];
       if (state?.status === 'waiting')

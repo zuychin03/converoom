@@ -26,7 +26,7 @@ export interface Harness {
 }
 export interface Discovery { at: number; harnesses: Harness[] }
 type Handshake = { signIn: SignIn; models?: string[]; blocked?: string } | { failed: string };
-const CLIENT = { name: 'converoom', version: '0.5.0' };
+const CLIENT = { name: 'converoom', version: '0.6.0' };
 
 // FR-62: no prompt is sent, nothing is authenticated or refreshed, and no account detail is kept. Codex starts no thread; an ACP agent that
 // needs no sign-in call opens one empty session, which is how it says which models a seat can be given.

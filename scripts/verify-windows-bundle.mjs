@@ -21,7 +21,9 @@ try {
   await run('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command',
     'Add-Type -AssemblyName System.IO.Compression.FileSystem; [System.IO.Compression.ZipFile]::ExtractToDirectory($env:CONVEROOM_SMOKE_ZIP,$env:CONVEROOM_SMOKE_ROOT)'],
     { windowsHide: true, timeout: 180000, env: { ...process.env, CONVEROOM_SMOKE_ZIP: receipt.archive, CONVEROOM_SMOKE_ROOT: extracted } });
-  await mkdir(home, { recursive: true });
+  // R31: Windows finds a user's AppData through USERPROFILE. With no AppData folder in the empty home, PowerShell's local app data
+  // path is empty and it writes its ModuleAnalysisCache relative to the working directory, which is the repository.
+  for (const folder of ['AppData/Local', 'AppData/Roaming']) await mkdir(join(home, folder), { recursive: true });
   const env = { ...process.env, USERPROFILE: home, HOME: home, CONVEROOM_DATA_DIR: data,
     PATH: join(extracted, 'node') + ';' + join(process.env.SystemRoot, 'System32') + ';' +
       join(process.env.SystemRoot, 'System32/WindowsPowerShell/v1.0') };

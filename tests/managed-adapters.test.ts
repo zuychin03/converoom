@@ -404,6 +404,31 @@ it('posts Codex\'s answer without its working notes, and everything when nothing
   expect(codexAnswer([{ text: 'Only a note.', phase: 'commentary' }])).toBe('Only a note.');
   expect(codexAnswer([])).toBe('');
 });
+it('reads the tokens each vendor reports for a turn, and records nothing a vendor did not report', async () => {
+  const run = async (product: Parameters<typeof startManaged>[0], scenario: string, prompts: number) => {
+    const session = await startManaged(product, process.cwd(), async () => false, { CONVEROOM_VENDOR_FIXTURE: scenario });
+    const seen: unknown[] = [];
+    try {
+      expect(session.usage?.()).toBeUndefined();
+      for (let i = 0; i < prompts; i++) {
+        expect(await session.prompt('Respond')).toBe('Public protocol fixture answer');
+        seen.push(session.usage?.());
+      }
+    } finally { expect(await session.close()).toBe(true); }
+    return seen;
+  };
+  // Claude Code: the tokens on its result line. Its own cost and per-model figures are not read.
+  expect(await run('claude', 'usage', 1)).toEqual([{ input: 9, output: 612, cacheRead: 41210, cacheWrite: 5234 }]);
+  // Codex: the thread's running total at the end of each turn, less the total before it. Another thread's total is ignored.
+  expect(await run('codex', 'usage', 2)).toEqual([{ input: 25000, cacheRead: 20000, cacheWrite: 0, output: 900, thought: 300, total: 25900 },
+    { input: 15000, cacheRead: 13000, cacheWrite: 0, output: 400, thought: 110, total: 15400 }]);
+  // An ACP agent: the prompt response's usage, as OpenCode sends it, read the same way for every ACP product.
+  for (const product of ['opencode', 'cursor'] as const)
+    expect(await run(product, 'usage', 1)).toEqual([{ input: 1830, output: 412, total: 48722, thought: 96, cacheRead: 46100, cacheWrite: 284 }]);
+  // A count that is not a whole number of tokens is left out, and a vendor that reports nothing gives no usage at all.
+  expect(await run('qoder', 'usage-odd', 1)).toEqual([{ total: 700 }]);
+  for (const product of ['claude', 'codex', 'kiro'] as const) expect(await run(product, 'public', 1)).toEqual([undefined]);
+});
 it('refuses a Codex thread that its own config starts on a model the account is not offered, before the prompt', async () => {
   const log = await vendorLog();
   try {

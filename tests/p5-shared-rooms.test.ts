@@ -45,14 +45,15 @@ const release = () => { for (const open of [...gates]) open(); };
 const shared = <T = ToolArgs>(actor: Actor, name: string, args: ToolArgs = {}) => sharedCommand(host.core, actor, room.id, member.generation, name, { roomId: room.id, ...args }) as Promise<T>;
 const write = <T = ToolArgs>(actor: Actor, name: string, args: ToolArgs = {}) => shared<T>(actor, name,
   { ...args, clientKey: crypto.randomUUID(), expectedGeneration: member.generation, expectedPolicyVersion: current().policyVersion });
-const reviewedBy = (s: Seats): ToolArgs => ({ type: 'answer', summary: 'Compare the two caches and recommend one.',
+// An answer plan. The lead still names a reviewer, as a lead did before 0.6.0; an answer part has none, so Converoom leaves it out.
+const answered = (s: Seats): ToolArgs => ({ type: 'answer', summary: 'Compare the two caches and recommend one.',
   parts: [{ id: 'p1', title: 'Measure', detail: 'Measure both caches.', ownerSeatId: s.second.id, reviewerSeatId: (s.guest ?? s.lead).id }] });
-const builtBy = (who: (s: Seats) => Seat) => (s: Seats): ToolArgs => ({ type: 'build', summary: 'Change one file.',
+const builtBy = (who: (s: Seats) => Seat, by: (s: Seats) => Seat = (s) => s.guest!) => (s: Seats): ToolArgs => ({ type: 'build', summary: 'Change one file.',
   checks: [{ executable: process.execPath, args: ['-e', 'console.log("CHECK-" + "OUTPUT")'], timeoutMs: 20000 }],
-  parts: [{ id: 'p1', title: 'Alpha', detail: 'Change a.txt.', ownerSeatId: who(s).id, reviewerSeatId: s.guest!.id, paths: ['a.txt'] }] });
+  parts: [{ id: 'p1', title: 'Alpha', detail: 'Change a.txt.', ownerSeatId: who(s).id, reviewerSeatId: by(s).id, paths: ['a.txt'] }] });
 
 beforeEach(async () => {
-  plans = [reviewedBy]; refusals = []; hold = () => false; gates = new Set(); tasks = []; guestTasks = []; guestVerdicts = ['accept']; guestStarted = 0; wrote = 0;
+  plans = [answered]; refusals = []; hold = () => false; gates = new Set(); tasks = []; guestTasks = []; guestVerdicts = ['accept']; guestStarted = 0; wrote = 0;
   participant = undefined; guestServer = undefined;
   dir = await mkdtemp(join(tmpdir(), 'converoom-p5-'));
   donor = join(dir, 'donor-project-folder');
@@ -174,18 +175,23 @@ const approve = () => {
 };
 const proposals = () => participant!.core.store.list<RemoteProposal>('remote_proposal');
 // A Git project with one file the plan names and one it does not.
+// A Git step that fails or times out stops here with its output, not later as a project with no commit.
+const git = async (...args: string[]) => {
+  const done = await run('git', args, donor);
+  if (done.exitCode !== 0) throw new Error(`git ${args.join(' ')} failed in ${donor}${done.timedOut ? ' (timed out)' : ''}: ${done.output.trim()}`);
+};
 async function project() {
   await mkdir(donor);
-  await run('git', ['init', '-b', 'main'], donor);
-  await run('git', ['config', 'core.autocrlf', 'false'], donor);
+  await git('init', '-b', 'main');
+  await git('config', 'core.autocrlf', 'false');
   await writeFile(join(donor, 'a.txt'), 'a\n');
   await writeFile(join(donor, 'secret.txt'), 'DONOR-FILE-CONTENT-MARKER\n');
-  await run('git', ['add', '.'], donor);
-  await run('git', ['-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.invalid', 'commit', '-m', 'Fixture'], donor);
+  await git('add', '.');
+  await git('-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.invalid', 'commit', '-m', 'Fixture');
   return call<{ id: string }>('repo_register', { path: donor });
 }
 
-it('lets a participant\'s agent inside its owner\'s standing consent take part in both rounds and review a part, with no click', async () => {
+it('lets a participant\'s agent inside its owner\'s standing consent take part in both rounds, with no click, and asks it nothing more in an answer room', async () => {
   hold = (task) => task.includes('Round one');
   await open();
   await share();
@@ -203,19 +209,20 @@ it('lets a participant\'s agent inside its owner\'s standing consent take part i
   expect(store().events(room.id, 0, 1000).filter((e) => e.type === 'message' && e.data.senderId === guestSeat.id).map((e) => e.data.text))
     .toEqual(['View from the guest agent', 'View from the guest agent']);
   expect(skips()).toEqual([]);
-  // The lead was told which seat can only review.
-  expect(asked('codex', 'plan_submit')[0]!.task).toContain(`These seats belong to other people in the room and can only review: Guest agent (${guestSeat.id})`);
+  // The lead was told which seat takes part only in the discussion.
+  expect(asked('codex', 'plan_submit')[0]!.task).toContain(`These seats belong to other people in the room and take part only in the discussion: Guest agent (${guestSeat.id}). Never name one as an ownerSeatId.`);
   await approve();
   await stage('done');
-  expect(conductor().parts.p1).toEqual({ status: 'accepted', reworks: 0, turnId: expect.any(String), reviewTurnId: expect.any(String) });
-  expect(turnsOf(guestSeat).map((t) => t.status)).toEqual(['completed', 'completed', 'completed']);
+  // The part was written by the owner's agent, and nobody reviewed it: the lead read it when it wrote the result.
+  expect(conductor().parts.p1).toEqual({ status: 'submitted', reworks: 0, turnId: expect.any(String) });
+  expect(turnsOf(guestSeat).map((t) => t.status)).toEqual(['completed', 'completed']);
   expect(skips()).toEqual([]);
   // Nobody clicked on the guest's computer: each proposal was accepted and its turn started under the standing consent given there.
   const there = participant!.core.store;
-  expect(proposals().map((p) => p.status)).toEqual(['completed', 'completed', 'completed']);
-  expect(guestStarted).toBe(3);
+  expect(proposals().map((p) => p.status)).toEqual(['completed', 'completed']);
+  expect(guestStarted).toBe(2);
   expect(there.list<{ status: string; rule?: string; action: string }>('permission').filter((p) => p.action === 'turn_execute').map((p) => [p.status, p.rule]))
-    .toEqual([['granted', 'shared_consent'], ['granted', 'shared_consent'], ['granted', 'shared_consent']]);
+    .toEqual([['granted', 'shared_consent'], ['granted', 'shared_consent']]);
   expect(there.events(connection.localRoomId!, 0, 1000).filter((e) => e.type === 'remote.proposal_accepted').every((e) => e.data.standing === true)).toBe(true);
 });
 
@@ -241,7 +248,7 @@ it('lets a participant\'s agent give its position and check the summary in a deb
   expect(view.result).not.toHaveProperty('planId');
 });
 
-it('skips a participant\'s agent that has no standing consent, says so once, and lets one of the owner\'s agents review in its place', async () => {
+it('skips a participant\'s agent that has no standing consent, says so once, and delivers the answer without it', async () => {
   await open();
   await share(null);
   await call('room_resume', { roomId: room.id });
@@ -254,20 +261,20 @@ it('skips a participant\'s agent that has no standing consent, says so once, and
   expect(snapshot(host, room.id, owner.ownerId).seatSkips).toEqual([{ id: guestSeat.id, roomId: room.id, seatId: guestSeat.id, reason: 'no_consent', text, at: expect.any(Number) }]);
   expect((sharedProjection(host.core, guest, room.id).room as { conducted: ConductedView }).conducted.skipped)
     .toEqual([{ seatId: guestSeat.id, reason: 'no_consent', text, at: expect.any(Number) }]);
-  // The plan may still name it as reviewer. It is left out of the review too, and the lead, which neither wrote the part nor reviews it, stands in.
+  // The plan names it as reviewer, which an answer part does not have, so it is asked nothing more.
   await approve();
   await stage('done');
-  const { lead } = seatsOf();
-  expect(conductor().parts.p1).toMatchObject({ status: 'accepted', reviewSeatId: lead.id });
-  expect(conductor().parts.p1).not.toHaveProperty('unreviewed');
-  expect(asked('codex', 'Review part "Measure"')).toHaveLength(1);
+  expect(store().get<Plan>('plan', conductor().planId!)!.parts[0]).not.toHaveProperty('reviewerSeatId');
+  expect(conductor().parts.p1).toMatchObject({ status: 'submitted' });
+  expect(tasks.filter((x) => x.task.startsWith('Review part'))).toEqual([]);
   expect(turnsOf(guestSeat)).toEqual([]);
   expect(skips()).toHaveLength(1);
 });
 
 it('says why a seat is left out when the reason changes: turn time, away, not started in time, declined', async () => {
   hold = (task) => task.includes('Round one') || task.includes('Round two');
-  await open();
+  // A debate room asks every seat again after the discussion, for the check of the summary and in a follow-up round.
+  await open({ resultType: 'debate' });
   await share({ maxTurns: 10, maxTurnMs: 30000 });
   await call('room_resume', { roomId: room.id });
   await held(2);
@@ -279,30 +286,27 @@ it('says why a seat is left out when the reason changes: turn time, away, not st
   await held(2);
   expect(conductor().stage).toBe('discuss2');
   expect(skips().at(-1)).toEqual({ reason: 'away', text: 'Guest agent is left out of round two of the discussion: its owner\'s Converoom is not connected to this room.' });
-  // Its agent is heard from, so the review is asked of it. Nobody starts that turn: after a minute it is withdrawn and the lead stands in.
+  // Its agent is heard from, so the check of the summary is asked of it. Nobody starts that turn: after a minute it is withdrawn and the room goes on.
   await shared(agentOf(guestSeat), 'room_inbox');
   release();
-  await stage('approval');
-  await approve();
   await expect.poll(() => turnsOf(guestSeat).map((t) => t.status), { timeout: 30000 }).toEqual(['queued']);
-  expect(conductor().parts.p1).toMatchObject({ status: 'reviewing' });
-  expect(conductor().parts.p1).not.toHaveProperty('reviewSeatId');
+  expect(conductor().stage).toBe('signoff');
   host.core.conductor.advance(room.id, Date.now() + OUTSIDE_START_MS + 1000);
   expect(turnsOf(guestSeat).map((t) => t.status)).toEqual(['cancelled']);
   expect(skips().at(-1)).toEqual({ reason: 'not_started',
-    text: 'Guest agent is left out of the review of part "Measure": it did not start its turn within one minute, so its owner may still have to accept it.' });
+    text: 'Guest agent is left out of the check of the summary: it did not start its turn within one minute, so its owner may still have to accept it.' });
   await stage('done');
-  expect(conductor().parts.p1).toMatchObject({ status: 'accepted', reviewSeatId: seatsOf().lead.id });
   expect(skips().map((s) => s.reason)).toEqual(['turn_time', 'away', 'not_started']);
 
-  // The owner asks for changes. The new plan names the guest's agent again, and this time its owner declines the turn.
-  await call('result_request_changes', { roomId: room.id, comment: 'Measure the third cache too' });
-  await stage('approval');
-  await approve();
+  // The owner asks a follow-up question, and this time the guest's owner declines the turn.
+  await call('result_request_changes', { roomId: room.id, comment: 'What about the third cache?' });
   await expect.poll(() => turnsOf(guestSeat).map((t) => t.status), { timeout: 30000 }).toEqual(['cancelled', 'queued']);
   await write(agentOf(guestSeat), 'turn_cancel', { turnId: turnsOf(guestSeat)[1]!.id });
+  await expect.poll(() => skips().at(-1), { timeout: 30000 }).toEqual({ reason: 'declined', text: 'Guest agent is left out of the follow-up round: its turn was declined or cancelled.' });
+  // It declines the check of the new summary too. That is the same reason, so the room is not told again.
+  await expect.poll(() => turnsOf(guestSeat).map((t) => t.status), { timeout: 30000 }).toEqual(['cancelled', 'cancelled', 'queued']);
+  await write(agentOf(guestSeat), 'turn_cancel', { turnId: turnsOf(guestSeat)[2]!.id });
   await stage('done');
-  expect(skips().at(-1)).toEqual({ reason: 'declined', text: 'Guest agent is left out of the review of part "Measure": its turn was declined or cancelled.' });
   expect(skips()).toHaveLength(4);
 }, 120000);
 
@@ -318,8 +322,7 @@ it('leaves the participant\'s agent out once its owner\'s turn budget is used up
   expect(conductor().blocked).toBeUndefined();
   await approve();
   await stage('done');
-  // The review found the same reason, so the room was not told again.
-  expect(conductor().parts.p1).toMatchObject({ status: 'accepted', reviewSeatId: seatsOf().lead.id });
+  expect(conductor().parts.p1).toMatchObject({ status: 'submitted' });
   expect(skips()).toHaveLength(1);
   expect(guestStarted).toBe(1);
 });
@@ -376,7 +379,7 @@ it('counts a participant reviewer\'s verdict on a built part, and sends it nothi
   // Building stayed with the owner's agents: no clone was ever made for the guest's seat.
   expect(store().list<{ seatId: string }>('attempt', { roomId: room.id }).map((at) => at.seatId)).toEqual([seatsOf().second.id, seatsOf().second.id]);
   // Its first verdict sent the part back, its second accepted it. Both are on record under its own name.
-  expect(conductor().parts.p1).toMatchObject({ status: 'accepted', reworks: 1 });
+  expect(conductor().parts.p1).toMatchObject({ status: 'accepted', reworks: 1, review: 'account' });
   expect(conductor().parts.p1).not.toHaveProperty('unreviewed');
   expect(conductor().parts.p1).not.toHaveProperty('reviewSeatId');
   expect(store().list<Review>('review', { roomId: room.id }).filter((v) => v.reviewerId === guestSeat.principalId).sort((a, b) => a.createdAt - b.createdAt)
@@ -384,6 +387,8 @@ it('counts a participant reviewer\'s verdict on a built part, and sends it nothi
   expect(asked('cursor', 'Rework your part')[0]!.task).toContain('Say what was checked.');
   const result = store().list<RoomResult>('result', { roomId: room.id })[0]!;
   expect(result.branch).toMatch(/^converoom\//);
+  expect((await run('git', ['log', '-1', '--format=%B', result.branch!], donor)).output.trim())
+    .toBe('Change the file\n\nParts and how each was reviewed:\n- Alpha: reviewed on the builder\'s account');
   // It was asked to judge the builder's account, never to read the change, and it cannot fetch the change or comment on its lines.
   const reviews = guestTasks.filter((t) => t.includes('review_verdict'));
   expect(reviews).toHaveLength(2);
@@ -394,8 +399,8 @@ it('counts a participant reviewer\'s verdict on a built part, and sends it nothi
   const manifestId = conductor().parts.p1!.manifestId!;
   for (const name of ['artefact_diff', 'artefact_get', 'checkpoint_diff', 'task_get', 'task_claim', 'review_submit', 'candidate_export_branch'])
     await expect(write(agentOf(guestSeat), name, { manifestId }), name).rejects.toMatchObject({ code: 'shared_tool', status: 403 });
-  await expect(call('review_verdict', { roomId: room.id, manifestId, verdict: 'accept', reason: 'Line by line.',
-    annotations: [{ path: 'a.txt', side: 'result', startLine: 1, endLine: 1, comment: 'Here', digest: 'x' }] }, agentOf(guestSeat))).rejects.toMatchObject({ code: 'reviewer' });
+  await expect(call('review_verdict', { roomId: room.id, manifestId, verdict: 'accept', reason: 'Line by line.' }, agentOf(guestSeat)))
+    .rejects.toMatchObject({ code: 'reviewer' });
 
   // Everything either kind of participant can read, and everything the guest's own Converoom holds.
   const agent = agentOf(guestSeat), read: unknown[] = [sharedProjection(host.core, guest, room.id), sharedProjection(host.core, agent, room.id)];
@@ -430,14 +435,35 @@ it('counts a participant reviewer\'s verdict on a built part, and sends it nothi
   // What it is sent instead: the plan as written, where its part stands, and the result with the branch name.
   const view = (sharedProjection(host.core, guest, room.id).room as { conducted: ConductedView }).conducted;
   expect(view.plan).toMatchObject({ kind: 'build', status: 'approved', summary: 'Change one file.',
-    parts: [{ id: 'p1', title: 'Alpha', detail: 'Change a.txt.', paths: ['a.txt'], status: 'accepted', reworks: 1, reviewerSeatId: guestSeat.id }],
+    parts: [{ id: 'p1', title: 'Alpha', detail: 'Change a.txt.', paths: ['a.txt'], status: 'accepted', reworks: 1, reviewerSeatId: guestSeat.id, review: 'account' }],
     checks: [{ executable: process.execPath, timeoutMs: 20000 }] });
   expect(view.result).toEqual({ id: result.id, planId: result.planId, kind: 'build', createdAt: result.createdAt, unresolved: [], tested: true,
     checks: [{ command: expect.any(String), status: 'passed', durationMs: expect.any(Number) }], branch: result.branch, text: 'Answer from codex' });
   expect(JSON.stringify(view)).not.toContain(result.commit!);
 }, 180000);
 
-it('records a part as unreviewed when the participant reviewer is left out and no other agent can stand in', async () => {
+it('records a built part reviewed by a stand-in when the participant reviewer is left out', async () => {
+  // The lead builds, so the owner's second agent is the one that can review in place of the guest's.
+  plans = [builtBy((s) => s.lead)];
+  const repo = await project();
+  await open({ goal: 'Change the file', workflow: 'coding', repoId: repo.id });
+  await share(null);
+  await call('room_resume', { roomId: room.id });
+  await stage('approval');
+  await approve();
+  await stage('done');
+  expect(conductor().parts.p1).toMatchObject({ status: 'accepted', review: 'stand-in', reviewSeatId: seatsOf().second.id });
+  expect(conductor().parts.p1).not.toHaveProperty('unreviewed');
+  expect(conductor()).not.toHaveProperty('hold');
+  const result = store().list<RoomResult>('result', { roomId: room.id })[0]!;
+  expect((await run('git', ['log', '-1', '--format=%B', result.branch!], donor)).output.trim())
+    .toBe('Change the file\n\nParts and how each was reviewed:\n- Alpha: reviewed by a stand-in');
+  expect(asked('codex', 'These parts were reviewed by a stand-in instead of the reviewer the plan named, so say so: Alpha.')).toHaveLength(1);
+  // A participant is told how the part was reviewed, and nothing more of it.
+  expect((sharedProjection(host.core, guest, room.id).room as { conducted: ConductedView }).conducted.plan!.parts[0]).toMatchObject({ review: 'stand-in' });
+}, 180000);
+
+it('records a part as unreviewed when the participant reviewer is left out and no other agent can stand in, and holds the branch for its owner', async () => {
   // The lead builds, so the only other agent of the owner is the second seat, and its owner has switched it off.
   plans = [builtBy((s) => s.lead)];
   const repo = await project();
@@ -447,8 +473,12 @@ it('records a part as unreviewed when the participant reviewer is left out and n
   await stage('approval');
   await call('seat_consent', { roomId: room.id, seatId: seatsOf().second.id, consent: false });
   await approve();
+  await expect.poll(() => conductor().hold, { timeout: 60000 }).toMatchObject({ parts: ['p1'] });
+  // A participant sees that the room waits for its owner.
+  expect((sharedProjection(host.core, guest, room.id).room as { conducted: ConductedView }).conducted).toMatchObject({ stage: 'work', stopped: true });
+  await call('result_export_anyway', { roomId: room.id });
   await stage('done');
-  expect(conductor().parts.p1).toMatchObject({ status: 'accepted', unreviewed: true, reworks: 0 });
+  expect(conductor().parts.p1).toMatchObject({ status: 'accepted', unreviewed: true, review: 'none', reworks: 0 });
   expect(conductor().parts.p1).not.toHaveProperty('reviewSeatId');
   expect(store().list<Review>('review', { roomId: room.id }).map((v) => v.reason)).toEqual(['Accepted without a review: the reviewer could not take the turn. The checks passed.']);
   expect(skips()).toHaveLength(1);
@@ -456,7 +486,7 @@ it('records a part as unreviewed when the participant reviewer is left out and n
 
 it('refuses a participant\'s seat as the builder of a part and as the lead', async () => {
   // The lead first names the guest's agent as a part's owner, in each kind of plan, then corrects the plan.
-  plans = [(s) => ({ ...reviewedBy(s), parts: [{ id: 'p1', title: 'Measure', detail: 'Measure both caches.', ownerSeatId: s.guest!.id, reviewerSeatId: s.second.id }] }), reviewedBy];
+  plans = [(s) => ({ ...answered(s), parts: [{ id: 'p1', title: 'Measure', detail: 'Measure both caches.', ownerSeatId: s.guest!.id }] }), answered];
   hold = (task) => task.includes('Round one');
   await open();
   await share();
@@ -472,14 +502,15 @@ it('refuses a participant\'s seat as the builder of a part and as the lead', asy
   await call('room_close', { roomId: other.id, outcome: 'cancelled' });
   expect(seated.every((s) => s.ownerId === owner.ownerId && s.id !== guestSeat.id)).toBe(true);
   expect(current().hostSeatId).toBe(lead.id);
-  await expect(call('plan_submit', { roomId: room.id, ...reviewedBy(seatsOf()) }, agentOf(guestSeat))).rejects.toMatchObject({ code: 'host', status: 403 });
+  await expect(call('plan_submit', { roomId: room.id, ...answered(seatsOf()) }, agentOf(guestSeat))).rejects.toMatchObject({ code: 'host', status: 403 });
   await held(2);
   release();
   await stage('approval');
-  expect(refusals).toEqual([`Part p1: Guest agent belongs to another person in this room, so it can review a part but not do one. ` +
+  expect(refusals).toEqual([`Part p1: Guest agent belongs to another person in this room, so it takes part in the discussion but does not write a part. ` +
     `Give the part to one of these seats: ${lead.name} (${lead.id}), ${second.name} (${second.id})`]);
   const proposed = store().get<Plan>('plan', conductor().planId!)!;
-  expect(proposed.parts[0]).toMatchObject({ ownerSeatId: second.id, reviewerSeatId: guestSeat.id });
+  expect(proposed.parts[0]).toMatchObject({ ownerSeatId: second.id });
+  expect(proposed.parts[0]).not.toHaveProperty('reviewerSeatId');
   // Should the lead's seat ever come to belong to someone else, the conductor stops instead of asking it.
   store().put('room', room.id, { ...current(), hostSeatId: guestSeat.id });
   await call('plan_return', { roomId: room.id, planId: proposed.id, digest: proposed.digest, comment: 'Once more' });
@@ -583,25 +614,26 @@ it('can be shared in the middle of a stage: the agent that joins takes part from
 });
 
 it('lets an agent that joins after the result review a part of a later plan', async () => {
-  plans = [(s) => reviewedBy({ ...s, guest: undefined })];
-  await open({}, false);
+  plans = [builtBy((s) => s.second, (s) => s.lead)];
+  const repo = await project();
+  await open({ goal: 'Change the file', workflow: 'coding', repoId: repo.id }, false);
   await stage('approval');
   await approve();
   await stage('done');
   await share();
   await attach();
-  plans = [reviewedBy];
-  await call('result_request_changes', { roomId: room.id, comment: 'Measure the third cache too' });
+  plans = [builtBy((s) => s.second)];
+  await call('result_request_changes', { roomId: room.id, comment: 'Change it again' });
   await stage('approval');
   expect(asked('codex', 'The owner read the result and asks for changes')[0]!.task).toContain(`can only review: Guest agent (${guestSeat.id})`);
   expect(store().get<Plan>('plan', conductor().planId!)).toMatchObject({ version: 2, parts: [{ reviewerSeatId: guestSeat.id }] });
   await approve();
   await stage('done');
-  expect(conductor().parts.p1).toMatchObject({ status: 'accepted' });
+  expect(conductor().parts.p1).toMatchObject({ status: 'accepted', review: 'account' });
   expect(conductor().parts.p1).not.toHaveProperty('reviewSeatId');
   expect(turnsOf(guestSeat).map((t) => t.status)).toEqual(['completed']);
-  expect(guestTasks[0]).toContain('Review part "Measure" of the approved plan');
-});
+  expect(guestTasks[0]).toContain('review_verdict');
+}, 180000);
 
 it('shows each kind of participant the stage, the plan, its parts and the result, and marks the local copy as someone else\'s room', async () => {
   await open();
@@ -612,20 +644,18 @@ it('shows each kind of participant the stage, the plan, its parts and the result
   const { lead, second } = seatsOf(), proposed = store().get<Plan>('plan', conductor().planId!)!;
   const seats = [{ id: lead.id, name: lead.name, product: 'codex', role: 'host', ownerId: 'owner' }, { id: second.id, name: second.name, product: 'cursor', role: 'member', ownerId: 'owner' },
     { id: guestSeat.id, name: 'Guest agent', product: 'claude', role: 'member', ownerId: 'guest' }];
-  const part = { id: 'p1', title: 'Measure', detail: 'Measure both caches.', ownerSeatId: second.id, reviewerSeatId: guestSeat.id, paths: [], dependsOn: [] };
+  const part = { id: 'p1', title: 'Measure', detail: 'Measure both caches.', ownerSeatId: second.id, paths: [], dependsOn: [] };
   const browser = () => (sharedProjection(host.core, guest, room.id).room as { conducted: ConductedView }).conducted;
-  // While the plan waits: its text, who does and who reviews each part, and that it is not approved yet.
+  // While the plan waits: its text, who writes each part, and that it is not approved yet.
   expect(browser()).toEqual({ stage: 'approval', stopped: false, seats, skipped: [],
     plan: { id: proposed.id, version: 1, status: 'proposed', kind: 'answer', summary: 'Compare the two caches and recommend one.', createdAt: proposed.createdAt,
       createdBySeatId: lead.id, parts: [part], checks: [] } });
   await approve();
   await stage('done');
   const result = store().list<RoomResult>('result', { roomId: room.id })[0]!, approved = store().get<Plan>('plan', proposed.id)!;
-  const done = { stage: 'done', stopped: false, seats,
-    // The review was its third turn; a fourth would be outside what its owner allows, and the room would be told then.
-    skipped: [],
+  const done = { stage: 'done', stopped: false, seats, skipped: [],
     plan: { id: proposed.id, version: 1, status: 'approved', kind: 'answer', summary: 'Compare the two caches and recommend one.', createdAt: proposed.createdAt,
-      createdBySeatId: lead.id, approvedAt: approved.approvedAt, parts: [{ ...part, status: 'accepted', reworks: 0 }], checks: [] },
+      createdBySeatId: lead.id, approvedAt: approved.approvedAt, parts: [{ ...part, status: 'submitted', reworks: 0 }], checks: [] },
     result: { id: result.id, planId: proposed.id, kind: 'answer', createdAt: result.createdAt, unresolved: [], tested: false, text: 'Answer from codex' } };
   // The guest in a browser.
   const projection = sharedProjection(host.core, guest, room.id);
@@ -639,7 +669,7 @@ it('shows each kind of participant the stage, the plan, its parts and the result
   const data = (type: string) => page.events.filter((e) => e.type === type).map((e) => e.data);
   expect(data('discussion.round')).toEqual([{ round: 1, turns: 3 }, { round: 2, turns: 3 }]);
   expect(data('plan.proposed')).toEqual([{ planId: proposed.id, version: 1, kind: 'answer', summary: proposed.summary, checks: 0,
-    parts: [{ id: 'p1', title: 'Measure', ownerSeatId: second.id, reviewerSeatId: guestSeat.id }] }]);
+    parts: [{ id: 'p1', title: 'Measure', ownerSeatId: second.id }] }]);
   expect(data('plan.approved')).toEqual([{ planId: proposed.id, version: 1 }]);
   expect(data('result.ready')).toEqual([{ resultId: result.id, planId: proposed.id, kind: 'answer', unresolved: [] }]);
   // The guest's agent, through its room credential: the same view, and its owner's consent with the turns asked under it.
@@ -647,15 +677,15 @@ it('shows each kind of participant the stage, the plan, its parts and the result
   expect((await shared<{ conducted: ConductedView }>(agent, 'room_get')).conducted).toEqual(done);
   const inbox = await shared<{ room: { conducted: ConductedView }; consents: ToolArgs[] }>(agent, 'room_inbox');
   expect(inbox.room.conducted).toEqual(done);
-  expect(inbox.consents).toEqual([{ seatId: guestSeat.id, status: 'active', allowedSenderOwnerIds: ['owner'], maxTurns: 3, maxTurnMs: 60000, updatedAt: expect.any(Number), used: 3 }]);
+  expect(inbox.consents).toEqual([{ seatId: guestSeat.id, status: 'active', allowedSenderOwnerIds: ['owner'], maxTurns: 3, maxTurnMs: 60000, updatedAt: expect.any(Number), used: 2 }]);
 
   // The guest's own Converoom. The local copy of the room is marked by remoteConnectionId; it has no conductor and is never conducted there.
   const there = participant!.core.store;
   await expect.poll(() => there.get<RemoteConnection>('remote_connection', connection.id)?.room?.conducted?.stage).toBe('done');
   const held = there.get<RemoteConnection>('remote_connection', connection.id)!;
-  expect(held).toMatchObject({ mode: 'managed', status: 'connected', standing: true, maxTurns: 10, maxTurnMs: 60000, used: 3,
+  expect(held).toMatchObject({ mode: 'managed', status: 'connected', standing: true, maxTurns: 10, maxTurnMs: 60000, used: 2,
     room: { title: room.title, objective: 'Decide which cache to use', lifecycle: 'active', phase: 'handoff', ownerId: 'owner', conducted: done },
-    consent: { status: 'active', allowedSenderOwnerIds: ['owner'], maxTurns: 3, maxTurnMs: 60000, used: 3, updatedAt: expect.any(Number) } });
+    consent: { status: 'active', allowedSenderOwnerIds: ['owner'], maxTurns: 3, maxTurnMs: 60000, used: 2, updatedAt: expect.any(Number) } });
   const copy = there.get<Room>('room', held.localRoomId!)!;
   expect(copy).toMatchObject({ remoteConnectionId: connection.id, ownerId: local.ownerId });
   expect(copy).not.toHaveProperty('flow');

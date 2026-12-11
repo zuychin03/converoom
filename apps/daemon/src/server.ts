@@ -33,7 +33,7 @@ import { createCursorHolds, cursorConversation } from './cursor.js';
 import { OPENCODE_SESSION } from '../../../packages/core/src/attachments.js';
 export { humanIdentity, issueBridgeCredential, ownerIdentity, revokeBridgeCredential } from './bridges.js';
 
-export const VERSION = '0.5.0';
+export const VERSION = '0.6.0';
 const equal = (a: string, b: string) =>
   a.length === b.length && timingSafeEqual(Buffer.from(a), Buffer.from(b));
 // Each of these is refused before the command writes anything.
@@ -286,7 +286,7 @@ export async function createServer(
   const humanCommands = new Set([
     'adapter_discover', 'adapter_update', 'adapter_sign_in', 'adapter_autoconnect',
     'room_open', 'room_pause', 'room_resume', 'room_close', 'room_barge_in', 'room_folder_open', 'room_export',
-    'plan_approve', 'plan_return', 'plan_wait', 'plan_hold', 'conductor_retry', 'result_request_changes',
+    'plan_approve', 'plan_return', 'plan_wait', 'plan_hold', 'conductor_retry', 'result_request_changes', 'result_export_anyway', 'review_skip',
     'project_check', 'folder_pick', 'preferences_set', 'team_save', 'team_delete', 'policy_update', 'export_author_update',
     'permission_grant', 'permission_deny', 'tool_forget', 'managed_stop', 'stop_confirm', 'attempt_release',
     'session_context_request_get', 'session_context_decide', 'remote_context_decide',

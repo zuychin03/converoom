@@ -7,7 +7,8 @@ export default defineConfig({
     hookTimeout: 20000,
     // Polls wait on runtime ticks, which a loaded CI runner can delay past the 1 second default.
     expect: { poll: { timeout: 10000 } },
-    maxWorkers: 2,
+    // 6 workers took the suite from 13 to 6 minutes on a 16-thread laptop. The 4-core CI runner stays at 2.
+    maxWorkers: process.env.CI ? 2 : 6,
     isolate: true,
     // Fixture data folders must not write to the developer's Windows Credential Manager; tests/credentials.test.ts covers it.
     env: { CONVEROOM_CREDENTIAL_STORE: 'file' },

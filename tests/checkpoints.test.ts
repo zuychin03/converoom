@@ -138,7 +138,7 @@ it('prunes the oldest unprotected checkpoint at the storage budget and records a
   expect(list.checkpoints[5]).toMatchObject({ parentSeq: 5, changed: null });
 });
 
-it('keeps at most twenty checkpoints, never pruning the first, the latest or the rollback target', async () => {
+it('keeps at most twenty checkpoints, never pruning the first or the latest', async () => {
   const data = join(root, 'unit'), store = createStore(':memory:');
   const tree = (files: Record<string, string>): Snapshot => {
     const list = Object.entries(files).sort().map(([path, text]) =>
@@ -148,7 +148,7 @@ it('keeps at most twenty checkpoints, never pruning the first, the latest or the
   const base = tree({ 'README.md': 'base' }), checkpoints = checkpointStore(store, data);
   let last = 0;
   for (let n = 1; n <= 21; n++) {
-    const at = { id: 'a', roomId: 'r', taskId: 't', effectiveBase: base.digest, checkpointSeq: last, rollbackSeq: n > 3 ? 3 : undefined };
+    const at = { id: 'a', roomId: 'r', taskId: 't', effectiveBase: base.digest, checkpointSeq: last };
     const { record, pruned } = await checkpoints.prepare(at, 'turn-' + n, tree({ 'README.md': 'v' + n }), base);
     store.put('checkpoint', record.id, record);
     for (const c of pruned) store.put('checkpoint', c.id, { ...c, status: 'pruned' });
