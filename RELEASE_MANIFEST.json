@@ -99,7 +99,7 @@
     },
     {
       "path": "docs/PREVIEW_ACCEPTANCE.md",
-      "sha256": "80b026b4af5377a9ca8f82808bc55c92cc831a36e56881e7208aea1b656b04d7"
+      "sha256": "37842ff63251b108b576f80de3b173e250b96f8d46bda99dcc4d15e832efe75f"
     },
     {
       "path": "docs/AGENT_SUPPORT.md",
@@ -123,7 +123,7 @@
     }
   ],
   "version": "0.6.0",
-  "date": "08/12/2026",
+  "date": "11/12/2026",
   "status": "Windows 0.6.0 preview; live vendor acceptance, the real shared-room pilot and mandatory acceptance gates remain open",
   "supportedPreview": {
     "os": "Windows 11",
