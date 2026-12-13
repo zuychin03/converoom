@@ -1,0 +1,32 @@
+{
+  "tasks": {
+    "wordtools": {
+      "frozenAt": "2026-12-13T12:02:31.303Z",
+      "files": {
+        "longest.hidden.test.js": "b9c37b379b019ab41990a00cf98477d8d0a6bef952a7e1187d2d3026bf2108d8",
+        "manifest.json": "db1ad56917b39c46490ac366207b1f96e2591794c602d0af7bcb80563a09e6d4",
+        "sentences.hidden.test.js": "30f371c2d9aacddc4f7f9ed386d2e1166669b1eefff47c98cf64d8ec9dba38ab",
+        "unchanged.hidden.test.js": "f67499c32e8caec3109e12107f9ae94f869504691ec6009c46af75df54d5b791"
+      }
+    },
+    "parcel-rates": {
+      "frozenAt": "2026-12-13T12:02:31.426Z",
+      "files": {
+        "label.hidden.test.js": "9d28de8c9815243d8738eba3b879403d9ef132f25cebe9c016d0af93fe4654af",
+        "manifest.hidden.test.js": "faa8a7490b4a28512442c99d32e448de799cb2529f4d9a8548e207dd937825ef",
+        "manifest.json": "3d59179233846c05326206ad4043356a515b89701c2fcbd26d98440e3f4873b1",
+        "quote.hidden.test.js": "c9c801144e009a1ad0eca485cca2a589dad655c69ee0ea2f77d7efb2ccbb79de",
+        "units.hidden.test.js": "a9e140bd4ff759139983e289af2d56394b752a4fd8351fa9c5ed86d62fddfc74"
+      }
+    },
+    "ledger-currency": {
+      "frozenAt": "2026-12-13T12:02:31.541Z",
+      "files": {
+        "ledger.hidden.test.js": "5dea75a6be90a4e80980ed0488baba46a933d3ef3b2a0e163189b62a3af8d59d",
+        "manifest.json": "a17f73544d8ecbb645e2f78d4572838d8131f3c76d58f104394c6bcf33eae4fd",
+        "money.hidden.test.js": "b74374b3ae078edb049177d022c5d2a079b692b1b420481efef148c6a6e716f9",
+        "monthly.hidden.test.js": "4b947a3f6d56949650779f1731f5de532e51a509dc422ed00a8a29a8b00dda7a"
+      }
+    }
+  }
+}

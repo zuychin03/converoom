@@ -88,6 +88,18 @@ describe('the state of a conducted room', () => {
   it('writes a timer as minutes and seconds, with hours once there are any', () => {
     expect([clock(-5), clock(999), clock(72000), clock(761000), clock(3600000), clock(3725000)]).toEqual(['00:00', '00:00', '01:12', '12:41', '1:00:00', '1:02:05']);
   });
+  it('skips the first stage of a room with no discussion and says how many rounds a room has; an older room has two', () => {
+    const at = (stage: string, over: Record<string, unknown>) => roomState(state(stage), room(over), NOW);
+    expect([at('start', { discussionRounds: 0 }), at('plan', { discussionRounds: 0 })].map((s) => [s.stage, s.label, s.rounds])).toEqual([[1, 'Planning', 0], [1, 'Planning', 0]]);
+    expect([at('discuss1', { discussionRounds: 1 }), at('discuss1', {}), at('discuss1', { discussionRounds: 2 })].map((s) => [s.stage, s.label, s.rounds]))
+      .toEqual([[0, 'Discussing', 1], [0, 'Discussing', 2], [0, 'Discussing', 2]]);
+    expect(at('discuss1', { resultType: 'debate', discussionRounds: 0 }).rounds).toBe(2);
+    expect([stageAbout(0, 'build', false, 0), stageAbout(1, 'answer', false, 0), stageAbout(0, 'build', false, 1), stageAbout(1, 'build', false, 1), stageAbout(0, 'build')])
+      .toEqual(['Skipped: this room was started with no discussion.', 'The lead reads the project and writes the plan on its own.', 'Every agent writes its view once.',
+        'The lead turns the discussion into a plan.', 'Every agent writes its view, then answers the others once.']);
+    expect(stageAbout(0, 'debate', false, 0)).toBe('Every agent writes its own view first.');
+    expect(emptyDraft(null).rounds).toBe(2);
+  });
   it('says what the last three stages do in a room with no project folder', () => {
     expect(stageAbout(5, false)).toBe('The accepted work arrives as one new local branch.');
     expect([stageAbout(2, true), stageAbout(4, true)]).toEqual(['The work starts when you approve the plan, or when an auto-approval timer you set runs out.',
@@ -267,10 +279,11 @@ describe('new room and settings', () => {
     const draft = { ...emptyDraft(discovery), goal: '  Add dark mode  ', folder: ' C:\\Projects\\gallery ', lead: 1, timerMs: 900000,
       team: [{ product: 'claude', model: 'opus', effort: 'high' }, { product: 'codex', model: '', effort: '' }] };
     expect(openArgs(draft)).toEqual({ goal: 'Add dark mode', resultType: 'answer', projectDir: 'C:\\Projects\\gallery', planTimerMs: 900000,
-      team: [{ product: 'claude', model: 'opus', effort: 'high' }, { product: 'codex', lead: true }] });
-    expect(openArgs({ ...draft, folder: '', timerMs: 0 })).toEqual({ goal: 'Add dark mode', resultType: 'answer', team: [{ product: 'claude', model: 'opus', effort: 'high' }, { product: 'codex', lead: true }] });
-    // A debate room has no plan, so a timer chosen before the switch is not sent.
-    expect(openArgs({ ...draft, result: 'debate' })).toEqual({ goal: 'Add dark mode', resultType: 'debate', projectDir: 'C:\\Projects\\gallery',
+      team: [{ product: 'claude', model: 'opus', effort: 'high' }, { product: 'codex', lead: true }], discussionRounds: 2 });
+    expect(openArgs({ ...draft, folder: '', timerMs: 0, rounds: 0 })).toEqual({ goal: 'Add dark mode', resultType: 'answer',
+      team: [{ product: 'claude', model: 'opus', effort: 'high' }, { product: 'codex', lead: true }], discussionRounds: 0 });
+    // A debate room has no plan, so a timer chosen before the switch is not sent, and it always has two rounds, so neither is its depth.
+    expect(openArgs({ ...draft, result: 'debate', rounds: 1 })).toEqual({ goal: 'Add dark mode', resultType: 'debate', projectDir: 'C:\\Projects\\gallery',
       team: [{ product: 'claude', model: 'opus', effort: 'high' }, { product: 'codex', lead: true }] });
     expect([seatSummary(draft.team[0]!), seatSummary(draft.team[1]!), seatSummary({ product: 'codex', model: '', effort: 'max' })]).toEqual(['opus · High', '', 'Default · Max']);
   });
@@ -617,6 +630,9 @@ describe('guests and shared rooms', () => {
     expect(guestState(theirs(conducted({ stage: 'done' }), { lifecycle: 'completed' }))).toMatchObject({ label: 'Closed', kind: 'closed', ended: true });
     // A room no conductor runs is named from its phase.
     expect(word(theirs(undefined, { phase: 'deliberation' }))).toEqual(['Discussing', 'live', 0, 'live']);
+    // The owner's Converoom says how many rounds the room has, so a room with none shows its first stage skipped.
+    expect(guestState(theirs(conducted({ stage: 'start', discussionRounds: 0 })))).toMatchObject({ label: 'Planning', stage: 1, rounds: 0 });
+    expect(guestState(theirs(conducted({ stage: 'discuss1' }))).rounds).toBe(2);
     expect([stageName(2), stageName(2, true), stageName(3, true)]).toEqual(['Your OK', 'Owner\'s OK', 'Build']);
     expect(stageAbout(2, false, true)).toBe('Building starts when the room\'s owner approves the plan, or when its auto-approval timer runs out.');
   });

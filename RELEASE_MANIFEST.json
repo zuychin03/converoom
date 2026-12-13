@@ -3,11 +3,11 @@
   "assets": [
     {
       "path": "dist/cli.js",
-      "sha256": "9c864b29920778a00a0ee1422c228a01e06d8912485a5926bdd02aaa6b02ca7f"
+      "sha256": "8506980204cb252d1f0f74a86e29ea515b4abd058c2bc0bfc032e4725f28bec1"
     },
     {
       "path": "dist/cli.js.map",
-      "sha256": "25747c459701e0506cc2e830128bee83cd737ec0fc4868e2ac639f13e6730894"
+      "sha256": "0c6f95fe8b2e8940dfd1e95c7209d041bac49112e7d926e62c4848ef171ca895"
     },
     {
       "path": "dist/cursor-hook.js",
@@ -19,11 +19,11 @@
     },
     {
       "path": "dist/server.js",
-      "sha256": "f9b4268bbe1f6f9db5f854da7c719f4c8069e1aa3a8dacf03a3a789a6465d2b5"
+      "sha256": "2b6f62e65bf8bd5c6a5caadb379073aea1b9fc12eb40001aee296579832f47cc"
     },
     {
       "path": "dist/server.js.map",
-      "sha256": "df326ac413e32595e8a28c7d9bd677430c9fea201406d54b68045f9cacd74c38"
+      "sha256": "86f1ac06612aee155b8c06fbe7c13961965a3a21fe35eeecdf22f4f7c436abb5"
     },
     {
       "path": "dist/ui/assets/hubot-sans-latin-ext-wdth-normal-BuZvgPRv.woff2",
@@ -38,12 +38,12 @@
       "sha256": "809306f8444febde9c633c98531c6db7d3505735545b2369881e8cce511a31f9"
     },
     {
-      "path": "dist/ui/assets/index-D2WCIjZC.css",
-      "sha256": "a2258b6322951134d15bb05b0e8438fdd5d3ef8532f28a8cb39e3326389c47e8"
+      "path": "dist/ui/assets/index-DEd8pLgx.js",
+      "sha256": "03339dca0ebaa110647cdd5f5caf4778712a47bedd9c50d454f2bbda5c751533"
     },
     {
-      "path": "dist/ui/assets/index-KhwxVwft.js",
-      "sha256": "e0d4eaa337d2cca3a440576f8921a346972ef3be399bc6e7e355876dafe59ef5"
+      "path": "dist/ui/assets/index-gIRuebul.css",
+      "sha256": "1c7c127c2cba5ca6737a2e3b9de8ffc70d4d4349f290c78c1653e253146b71d1"
     },
     {
       "path": "dist/ui/assets/martian-mono-cyrillic-ext-wght-normal-DAknEryR.woff2",
@@ -75,7 +75,7 @@
     },
     {
       "path": "dist/ui/index.html",
-      "sha256": "7c9f334458c77228fb51d783c6c906cf6a335a7f90de50709ed9378dd781f7a5"
+      "sha256": "5964ad667092d8e416ca231bf8f789ce8976252b116e5802b238a2a781169802"
     },
     {
       "path": "plugins/README.md",
@@ -83,7 +83,7 @@
     },
     {
       "path": "packages/plugin-content/skills/converoom-room/SKILL.md",
-      "sha256": "31e6f2e163de6402c4df7e6e19e65de9a8e9d5e308a72b8c2ee31ad43f0ae1c8"
+      "sha256": "8c8a0674a65e6c99da0b6e62420351ab9a62a2cb8d7a3a110b55323f889e0a15"
     },
     {
       "path": "native/bin/win32-x64/converoom-supervisor.exe",
@@ -91,7 +91,7 @@
     },
     {
       "path": "README.md",
-      "sha256": "a41b03ef494b16a16e68f7278ba18327ba02c87022fd0c7039fcbcd125ff890e"
+      "sha256": "8ad317274bf99abae7150e795e272890bd566a875d00b4513607e9a2c25e9a15"
     },
     {
       "path": "docs/WINDOWS_SHARED_PILOT.md",
@@ -99,11 +99,11 @@
     },
     {
       "path": "docs/PREVIEW_ACCEPTANCE.md",
-      "sha256": "37842ff63251b108b576f80de3b173e250b96f8d46bda99dcc4d15e832efe75f"
+      "sha256": "3fbb3e829a6cc45a549337806c7a1e7b626a7aa53e76a37e77f7d45810373b6f"
     },
     {
       "path": "docs/AGENT_SUPPORT.md",
-      "sha256": "efca6ccc256f9eae8d21c033a5beff4ea9d75188fe6e18350b22e17ed16b5e3f"
+      "sha256": "402813a993ea5947f3e1f84a3db8243db0381718f991a01d4b9eaa1461b9d1ad"
     },
     {
       "path": "docs/REQUIREMENT_MATRIX.md",

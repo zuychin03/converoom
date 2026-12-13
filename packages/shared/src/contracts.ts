@@ -54,8 +54,13 @@ export interface Room {
   repoId?: string;
   // What the owner chose the room to deliver. A room made before the choice existed has none, and its lead picks build or answer.
   resultType?: RoomResultType;
+  // 0.7.0: rounds of discussion before the plan. A room made before the choice existed has none and had two.
+  discussionRounds?: DiscussionRounds;
 }
 export type RoomResultType = 'debate' | 'answer' | 'build';
+export type DiscussionRounds = 0 | 1 | 2;
+export const DISCUSSION_ROUNDS: readonly DiscussionRounds[] = [0, 1, 2];
+export const roundsOf = (r: Pick<Room, 'discussionRounds'>): DiscussionRounds => r.discussionRounds ?? 2;
 // V2: one piece of an approved plan. `paths` is what a build part may change, relative to the project folder.
 export interface PlanPart {
   id: string;
@@ -234,6 +239,7 @@ export interface ConductedView {
   };
   // A debate room: the room type, so a participant's view shows the right stages.
   resultType?: RoomResultType;
+  discussionRounds?: DiscussionRounds;
   // Seats of other owners that are left out at present, each with the sentence the room was told.
   skipped: Array<{ seatId: string; reason: SkipReason; text: string; at: number }>;
 }

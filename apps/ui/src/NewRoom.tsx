@@ -3,13 +3,16 @@ import { Folder, Plus, Settings as SettingsIcon, X } from 'lucide-react';
 import { isRecord, string, type Snapshot } from './api.js';
 import { Chev, ErrorNotice, State, useConfirm, type Run } from './components.js';
 import {
-  EFFORT_LABELS, FOLDER_LINES, READ_LINES, RESULTS, TIMERS, agentChoices, badFolder as refused, modelChoices, openArgs, productLabel, readyProducts, savedTeam, seatSummary,
+  DEPTHS, EFFORT_LABELS, FOLDER_LINES, READ_LINES, RESULTS, TIMERS, agentChoices, badFolder as refused, modelChoices, openArgs, productLabel, readyProducts, savedTeam, seatSummary,
   teamArgs, teamNote, type Draft, type TeamSeat,
 } from './conduct.js';
 import { Hint } from './Tip.js';
 
 const FOLDER_ABOUT = { build: 'The Git project the team builds in. The work arrives as a new local branch, and your working folder is not changed.',
   read: 'A folder the agents may read, such as the project under discussion. It need not be a Git project. Their turns start in read-only mode where the agent has one, but Converoom does not judge their shell commands.' };
+
+const DEPTH_ABOUT = 'Rounds of talk before the lead writes the plan. Two rounds: each agent gives its view, then answers the others. One round: views only. ' +
+  'None: the lead reads the project and plans on its own. It starts at two rounds for each new room.';
 
 // V2: goal, result, folder, team and plan approval: the inputs to a running room. What is entered lives in the shell, so it
 // survives every way out of the form until Start room or Cancel.
@@ -248,15 +251,25 @@ export function NewRoom({ state, draft, change, first, back, cancel, last, run, 
               </p>
             )}
           </fieldset>
-          {/* A debate room has no plan, so nothing waits for an approval. */}
+          {/* A debate room has no plan, so nothing waits for an approval, and it always has two rounds. */}
           {draft.result !== 'debate' && (
-            <div className="field">
-              <span className="label-row">
-                <Hint className="field-label" id="l-approval" up about="The plan always stops for you. With a timer it approves itself if you have not answered in time.">Plan approval</Hint>
-              </span>
-              <select aria-labelledby="l-approval" value={draft.timerMs} onChange={(event) => set({ timerMs: Number(event.target.value) })}>
-                {TIMERS.map(([ms, text]) => <option key={ms} value={ms}>{text}</option>)}
-              </select>
+            <div className="field-pair">
+              <div className="field">
+                <span className="label-row">
+                  <Hint className="field-label" id="l-rounds" up about={DEPTH_ABOUT}>Discussion</Hint>
+                </span>
+                <select aria-labelledby="l-rounds" value={draft.rounds} onChange={(event) => set({ rounds: Number(event.target.value) as Draft['rounds'] })}>
+                  {DEPTHS.map(([rounds, text]) => <option key={rounds} value={rounds}>{text}</option>)}
+                </select>
+              </div>
+              <div className="field">
+                <span className="label-row">
+                  <Hint className="field-label" id="l-approval" up about="The plan always stops for you. With a timer it approves itself if you have not answered in time.">Plan approval</Hint>
+                </span>
+                <select aria-labelledby="l-approval" value={draft.timerMs} onChange={(event) => set({ timerMs: Number(event.target.value) })}>
+                  {TIMERS.map(([ms, text]) => <option key={ms} value={ms}>{text}</option>)}
+                </select>
+              </div>
             </div>
           )}
           {error && <ErrorNotice dismiss={() => setError('')}>{error}</ErrorNotice>}

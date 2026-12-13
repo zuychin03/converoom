@@ -1,0 +1,10 @@
+{
+  "name": "wordtools",
+  "version": "1.0.0",
+  "description": "Small text helpers with no dependencies.",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "test": "node --test"
+  }
+}

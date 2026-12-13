@@ -119,6 +119,7 @@ export function conductedView(store: Store, r: Room): ConductedView | undefined 
           ...(state.seatId ? { builderSeatId: state.seatId } : {}), ...(state.reviewSeatId ? { reviewSeatId: state.reviewSeatId } : {}) } : {}) };
       }), checks: plan.checks } as NonNullable<ConductedView['plan']> } : {}),
     ...(r.resultType ? { resultType: r.resultType } : {}),
+    ...(r.discussionRounds !== undefined ? { discussionRounds: r.discussionRounds } : {}),
     ...(result ? { result: { ...select(result, ['id', 'planId', 'kind', 'createdAt', 'unresolved', 'tested', 'checks', 'branch', 'positions', 'marks', 'revised']),
       ...(typeof text === 'string' ? { text: text.slice(0, 20000) } : {}) } as NonNullable<ConductedView['result']> } : {}),
     skipped: store.list<{ seatId: string; reason: SkipReason; text: string; at: number }>('seat_skip', { roomId: r.id })

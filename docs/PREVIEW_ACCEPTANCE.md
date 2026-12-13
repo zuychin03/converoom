@@ -2,6 +2,42 @@
 
 10/12/2026. Converoom 0.6.0 is a Windows preview. Since 0.5.0 a room runs itself from a goal, and the owner approves its plan; 0.6.0 makes its results more honest and passed a live gate with real agents. It is not full V1, V1.1 or V1.2 certification. The public [requirement matrix](REQUIREMENT_MATRIX.md) preserves all 97 requirements and the remaining gates, with a note on which of them 0.5.0 replaces or changes. The full implementation specification is local-only. Sections from earlier previews are kept below as history.
 
+## 0.7.0 live coverage, 12/12/2026 to 13/12/2026
+
+0.7.0 is not released. Its work ran with real agents on a test installation with its own data folder, built from the working tree, which still reports version 0.6.0. The projects were two copies of wordtools, the benchmark's first task, whose `npm test` runs `node --test`. The agents were Claude Code 2.1.319, Cursor 2026.07.23-e383d2b and Antigravity 1.5.22.
+
+Room BCEA, a code change opened from a chat, ran from 02:05 to 02:28 AEDT in 8 turns. The owner's Claude Code chat, connected to the test installation for this project only, called `room_open` with one round of discussion, Claude Code as lead and Cursor, and the plan waiting for the owner. This is the first room opened from a chat in the new flow, the first with one round, and the first with Cursor as a managed seat.
+
+- One round. Claude Code gave its view. Cursor's turn failed: its first sign-in opened in the browser, and Converoom waited only 30 seconds for it. The lead planned from the one view, as a room does when a seat is missing, and the plan came straight after round one.
+- Cursor built and reviewed. The plan had two independent parts with `npm test` as the check. Cursor built `titleCase` and Claude Code reviewed it, and Claude Code built `truncateWords` and Cursor reviewed it. Both reviews accepted after reading the change, the combined checks passed, and the project gained one branch with one commit. The branch's 18 tests pass in a separate clone; the lead's result said 12, a miscount of its own.
+- The chat was told. The room sent the opening chat a notice when the plan was ready, when a request waited for the owner, and when the result was ready, each with a link to the room.
+- Usage. Claude Code reported tokens for each of its turns. Cursor reported none in its prompt responses, so its turns show no count.
+
+What this room found, each fixed with a test since:
+- Cursor's sign-in. Cursor's sign-in method opens a browser sign-in when its CLI is signed out, and a person needs more than 30 seconds. Converoom now waits 5 minutes for Cursor. A sign-in that still does not finish now says to finish it in the browser or sign in with the vendor's own CLI, then try again, instead of "Native protocol request timed out: authenticate". Converoom still marks Cursor Ready without checking its sign-in.
+- Cursor's room tools. Cursor names Converoom's own room tools as `converoom-room_post: room_post`, a form Converoom did not recognise, so six of its calls to its own room tools waited for the owner. Converoom now recognises that form, and they no longer ask.
+- The lead's result. The lead wrote that nothing was committed and the files were in the owner's folder, when the work was on a new branch. The lead's result prompt now names the branch and says the owner's folder is unchanged.
+
+Room 9525, a code change with no discussion, ran on the fixed build. It opened at 02:34 AEDT on 12/12/2026, its plan waited for the owner until the next night, and after approval the room took under 2 minutes, to 02:45 AEDT on 13/12/2026, in 4 turns. Claude Code led, with Antigravity. This is the first live room with no discussion and Antigravity's first live build.
+
+- No discussion. The room went from its start straight to the lead's plan, and the plan prompt said there had been no discussion. Claude Code's plan had one part, `wordFrequencies`, built by Antigravity and reviewed by Claude Code, with `npm test` as the check.
+- Antigravity built. Its build turn took 42 seconds, too short for a pause, and Claude Code accepted the change after reading it. The combined checks passed, and the project gained one branch with one commit; the owner's folder stayed on `main` with no changes. The branch's 10 tests pass in a separate clone.
+- The lead's result named the branch and said the owner's folder was unchanged, so the fix for the lead's result above held live. All 8 permission requests were granted by the room's standing rules; none waited for the owner.
+- Usage. Antigravity reported 94,567 tokens for its build, including 1,773 of thought, and Claude Code reported its three turns.
+
+What this room found: the lead wrote that the `npm test` pass came only from Antigravity's run, when Converoom had also run it on the combined work. The lead's result prompt now gives each check Converoom ran on the combined parts, with its outcome.
+
+Room 449F, a code change at one round, ran from 03:07 to 03:29 AEDT on 13/12/2026 in 9 turns, on the build with the fixes above. Claude Code led, with Cursor, in the same project as room BCEA; the plan waited for the owner from 03:08 to 03:27, and the room took 2 minutes after that.
+
+- Cursor's discussion turn. Cursor gave its view in round one in 12 seconds, so a Cursor discussion turn has now run live. The lead planned from both views.
+- Cursor built and reviewed again. Cursor built `capitalize` in 55 seconds and Claude Code reviewed it; Claude Code built `reverseWords` and Cursor reviewed it. Both reviews accepted, the combined checks passed, and the project gained a second branch with one commit, its folder still on `main` with no changes. The branch's 15 tests pass in a separate clone.
+- The fixes held live. All 16 permission requests were granted by the room's standing rules, so none of Cursor's room tool calls waited for the owner. The lead's result named the branch, said the owner's folder was unchanged, and said Converoom ran `npm test` on the combined parts in its own copy.
+- Not covered. The build was too short for the owner to pause it, so pause and resume did not run in 0.7.0's rooms; the 0.6.0 gate covered them with Codex and OpenCode. Cursor again reported no tokens.
+
+What this room found: Cursor's round-one message began with its note before a tool call, run straight into its answer ("...the room discussion.Approach: ..."). Text an agent writes after a tool call now starts a new paragraph.
+
+Room 7224 was the room arm of the benchmark rehearsal on 13/12/2026, on the kit's own task `invoice-discounts`, outside the table. Claude Code 2.1.345 (opus at high) led, with Antigravity 1.5.30 (gemini-4-neon at high), at one round. It ran from 21:06 to 21:14 AEDT in 8 turns, including the wait for the owner's approval. Both agents gave their views, and the plan ordered the parts: Antigravity built `applyPercent`, then Claude Code built the invoice discounts on top of it, each reviewed by the other. Both reviews accepted, the combined checks passed, and the result named the branch. The branch passed the project's own tests, 13 of 13. Claude Code reported 1,247,433 tokens and Antigravity 294,450. The rehearsal checked the kit, not the arms, so its scores are not published here; the counted runs will be reported in `docs/BENCHMARK.md`.
+
 ## 0.6.0 live gate, 10/12/2026
 
 0.6.0 is the Windows preview of 11/12/2026. On 10/12/2026 its work ran with real agents on a test installation with its own data folder, built from the working tree; that build reported version 0.5.0, because the version was raised to 0.6.0 only after the gate. The project was a small Git repository, wordtools, whose `npm test` runs `node --test`. The agents were Codex 0.173.0, Claude Code 2.1.319, OpenCode 2.4.4 and Antigravity 1.5.22.

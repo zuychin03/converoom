@@ -174,6 +174,8 @@ const corpus: Record<string, { required: string[]; fields?: Record<string, unkno
         'with no plan and no approval; answer: a written answer from an approved plan; build: a code change on a new local branch of projectDir.' },
       projectDir: { ...string, maxLength: 1024, description: 'Optional: the full path of a folder. For build it is the Git project the team changes; for debate and answer the agents only read it. ' +
         'With no resultType, a folder lets the lead plan a build and no folder ends with a written answer.' },
+      discussionRounds: { type: 'integer', enum: [0, 1, 2], description: 'Optional: rounds of discussion before the lead plans. 0: none, the lead reads the project and plans; ' +
+        '1: each agent gives its view once; 2, the default: each agent then answers the others. A debate always has 2.' },
     },
   },
   runtime_capabilities: { required: [] },

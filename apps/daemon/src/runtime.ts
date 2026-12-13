@@ -708,7 +708,8 @@ export async function createRuntime(
     before();
     const room = await core.dispatch(by, 'room_create', { goal, seats, workflow: repo ? 'coding' : 'discussion', ...(type ? { resultType: type } : {}),
       ...(typeof x.title === 'string' && x.title.trim() ? { title: x.title } : {}),
-      ...(x.planTimerMs === undefined || x.planTimerMs === null ? {} : { planTimerMs: x.planTimerMs }), ...(repo ? { repoId: repo.id } : {}) }) as Room;
+      ...(x.planTimerMs === undefined || x.planTimerMs === null ? {} : { planTimerMs: x.planTimerMs }),
+      ...(x.discussionRounds === undefined || x.discussionRounds === null ? {} : { discussionRounds: x.discussionRounds }), ...(repo ? { repoId: repo.id } : {}) }) as Room;
     await seated(room);
     if (folder) await core.dispatch(by, 'room_project_set', { roomId: room.id, path: folder });
     return store.get<Room>('room', room.id)!;

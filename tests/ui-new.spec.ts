@@ -149,6 +149,11 @@ flow('starts the first room from the form that is the page, at desktop and mobil
   await expect(page.getByRole('button', { name: 'Save team' })).toHaveCount(0);
   expect((await records(page)).teams).toMatchObject([{ name: 'Fixture three', seats: [{ product: 'claude' }, { product: 'codex', model: 'gpt-mini', effort: 'max', lead: true }, { product: 'opencode' }] }]);
   await page.getByRole('combobox', { name: 'Plan approval' }).selectOption({ label: 'Approve itself after 15 minutes' });
+  // 0.7.0: the depth of discussion sits beside Plan approval and starts at two rounds.
+  const depth = page.getByRole('combobox', { name: 'Discussion' });
+  await expect(depth).toHaveValue('2');
+  await expect(depth.locator('option')).toHaveText(['None', 'One round', 'Two rounds']);
+  await depth.selectOption({ label: 'None' });
 
   // Settings and back: the form keeps what was entered and the focus returns to the control that opened it.
   await page.locator('.team-note').getByRole('button', { name: 'Settings' }).click();
@@ -160,6 +165,7 @@ flow('starts the first room from the form that is the page, at desktop and mobil
   await expect(rows).toHaveCount(3);
   await expect(page.locator('.team-note').getByRole('button', { name: 'Settings' })).toBeFocused();
   await expect(page.getByRole('combobox', { name: 'Plan approval' })).toHaveValue('900000');
+  await expect(depth).toHaveValue('0');
   await page.mouse.click(2, 2);
   expect(await fits(page)).toBe(true);
   await axe(page);
@@ -168,10 +174,20 @@ flow('starts the first room from the form that is the page, at desktop and mobil
   await start.click();
   const title = page.getByRole('heading', { level: 1, name: goalText });
   await expect(title).toBeFocused();
-  await expect(chips(page)).toHaveText(['Discussing']);
+  // With no discussion the room goes from its start to the lead's plan, and the strip shows the first stage skipped.
+  await expect(chips(page)).toHaveText(['Planning']);
+  if (narrow(info)) await expect(page.locator('.step-list summary')).toHaveText('PlanStage 2 of 6');
+  else {
+    const strip = page.getByRole('group', { name: 'Stage 2 of 6: Plan' }).locator('.step');
+    await expect(strip.first()).toHaveClass(/\bskip\b/);
+    await expect(strip.first().locator('.step-btn')).toHaveText('Discuss, skipped');
+    await expect(strip.first().locator('.tip-box')).toContainText('Skipped: this room was started with no discussion.');
+  }
+  await expect(page.getByRole('region', { name: 'Discussion' }).locator('.fold-meta')).toHaveText('No discussion');
+  await shot(page, info, 'no-discussion');
   const roomId = new URL(page.url()).searchParams.get('room')!;
   const state = await records(page, roomId);
-  expect(state.rooms.find((r) => r.id === roomId)).toMatchObject({ flow: 2, goal: goalText, resultType: 'build', planTimerMs: 900000, projectDir: project });
+  expect(state.rooms.find((r) => r.id === roomId)).toMatchObject({ flow: 2, goal: goalText, resultType: 'build', planTimerMs: 900000, projectDir: project, discussionRounds: 0 });
   expect(state.seats.map((s) => [s.product, s.role, s.profile ?? null]).sort()).toEqual(
     [['claude', 'member', null], ['codex', 'host', { model: 'gpt-mini', effort: 'max' }], ['opencode', 'member', null]]);
   await expect(page.locator('.team').getByRole('button')).toHaveCount(3);
@@ -184,6 +200,8 @@ flow('starts the first room from the form that is the page, at desktop and mobil
   await expect(page.getByRole('radio', { name: 'Codex leads' })).toBeChecked();
   await expect(page.getByRole('combobox', { name: 'Saved teams' }).locator('option')).toHaveText(['Last used team', 'Fixture three']);
   await expect(goal).toHaveValue('');
+  // The depth is not remembered: each new room starts at two rounds.
+  await expect(depth).toHaveValue('2');
   await shot(page, info, 'new-room');
   await models.click();
   await expect(page.getByLabel('Codex model')).toHaveValue('gpt-mini');
@@ -713,6 +731,8 @@ flow('starts a debate room with no plan approval, reading a folder that is not a
   await expect(approval).toBeVisible();
   await page.getByRole('radio', { name: /^Debate summary/ }).check();
   await expect(approval).toHaveCount(0);
+  // A debate always has two rounds, so it offers no choice.
+  await expect(page.getByRole('combobox', { name: 'Discussion' })).toHaveCount(0);
   await page.getByRole('textbox', { name: 'Goal' }).fill(goal);
   // Any folder that exists can be read; one that does not stops the start.
   const folder = page.getByRole('textbox', { name: 'Project folder (optional)' }), outcome = page.locator('#folder-outcome');

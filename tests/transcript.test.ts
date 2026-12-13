@@ -190,3 +190,10 @@ it('renders the model and effort a turn ran with, and the templates and profile 
     expect(markdown).toMatch(/started on `gpt-fixture` at xhigh effort\./);
   } finally { await runtime.stop(); await rm(dir, { recursive: true, force: true }); }
 }, 30000);
+
+it('says how much discussion a conducted room had, and reads a room exported before the choice as two rounds', () => {
+  const exported = (room: ToolArgs): RoomExport => ({ schemaVersion: 3, digest: 'd', records: [{ kind: 'room', id: 'r1', value: { id: 'r1', title: 'Cache', lifecycle: 'active', ...room } }], events: [] });
+  const line = (room: ToolArgs) => exportTranscript(exported(room), 0).split('\n').find((l) => l.startsWith('Discussion: '));
+  expect([line({ flow: 2, discussionRounds: 0 }), line({ flow: 2, discussionRounds: 1 }), line({ flow: 2, discussionRounds: 2 }), line({ flow: 2 }), line({})])
+    .toEqual(['Discussion: none, the lead planned on its own.', 'Discussion: one round.', 'Discussion: two rounds.', 'Discussion: two rounds.', undefined]);
+});

@@ -4,6 +4,7 @@ import {
   ENDED_ROOMS,
   requiredString as str,
   reviewKindOf,
+  roundsOf,
   type Actor,
   type Conductor,
   type Core,
@@ -51,8 +52,9 @@ const WHY: Record<SkipReason, string> = {
 };
 
 const ROUND_ONE = 'Round one of this room\'s discussion. Give your own view on the goal in at most 300 words: the approach you would take, ' +
-  'the main risk, and what you would check first. The other agents are writing their views at the same time, so do not read the room first; ' +
-  'you answer them in the next round.';
+  'the main risk, and what you would check first. The other agents are writing their views at the same time, so do not read the room first';
+// 0.7.0: the owner chooses the rounds. With one there is no second round to answer the others in.
+const roundOne = (rounds: number) => ROUND_ONE + (rounds > 1 ? '; you answer them in the next round.' : '. This is the only round: the lead plans from these views.');
 const ROUND_TWO = 'Round two of the discussion. Read the other agents\' views in the recent messages, and with room_read if they are cut short. ' +
   'In at most 200 words say where you agree, where you disagree and why, and what you would change in the approach.';
 const WRITE_PLAN = 'Write the plan for this room\'s goal from the discussion, and submit it with the plan_submit tool. Its arguments: roomId; ' +
@@ -66,6 +68,11 @@ const WRITE_PLAN = 'Write the plan for this room\'s goal from the discussion, an
   'They run in order in a fresh copy of the project with nothing installed, so put the install command first when the tests need one, such as npm ci before npm test. ' +
   'Leave checks empty when the project has none. Use the seat IDs listed above. Keep the plan as small as the goal allows; one part is fine. ' +
   'If plan_submit refuses the plan, fix what it names and submit again. When it succeeds, answer with one short paragraph that says what the plan is.';
+
+// With no discussion the lead plans alone, from the goal and whatever it reads first.
+const NO_DISCUSSION = 'This room has no discussion: the owner chose to go straight to the plan, so no other agent has given a view. ' +
+  'If the room has a project folder, read it first, as much as you need to plan the work well. ';
+const writePlan = (r: Room) => (roundsOf(r) ? WRITE_PLAN : NO_DISCUSSION + WRITE_PLAN.replace(' from the discussion', ''));
 
 // A debate room: no plan. The second round ends in each agent's position, the lead sums up, and the others check how it describes them.
 const DEBATE_ROUND_TWO = ROUND_TWO + ' Then submit your position with the position_submit tool: roomId, recommendation (one or two sentences), reasons, ' +
@@ -192,7 +199,7 @@ export function mountConductor(c: Core, deps: { queueTurn: QueueTurn; cancelTurn
   const debate = (r: Room) => r.resultType === 'debate';
   const round = (con: Conductor, r: Room, stage: 'discuss1' | 'discuss2') => {
     const until = stage === 'discuss1' ? { untilSeq: r.seq } : {};
-    const prompt = stage === 'discuss1' ? ROUND_ONE : debate(r) ? DEBATE_ROUND_TWO : ROUND_TWO;
+    const prompt = stage === 'discuss1' ? roundOne(roundsOf(r)) : debate(r) ? DEBATE_ROUND_TWO : ROUND_TWO;
     const turnIds = seats(r).map((s) => ask(con, r, s, prompt, until, {}, ROUNDS[stage])).filter((id): id is string => !!id);
     if (!turnIds.length) return block(con, r, 'No agent in this room can take a turn. Check the team, then try again.');
     put({ ...con, stage, turnIds });
@@ -207,9 +214,10 @@ export function mountConductor(c: Core, deps: { queueTurn: QueueTurn; cancelTurn
   // folder ends with a written answer, where they take part only in the discussion.
   const planText = (r: Room) => {
     const guests = seats(r).filter((s) => outside(r, s)), names = guests.map((s) => `${s.name} (${s.id})`).join(', ');
-    if (!guests.length) return WRITE_PLAN + owed(r.resultType);
-    return WRITE_PLAN + owed(r.resultType) + (r.resultType === 'answer' || !r.repoId
-      ? ' These seats belong to other people in the room and take part only in the discussion: ' + names + '. Never name one as an ownerSeatId.'
+    if (!guests.length) return writePlan(r) + owed(r.resultType);
+    return writePlan(r) + owed(r.resultType) + (r.resultType === 'answer' || !r.repoId
+      ? ' These seats belong to other people in the room and take part only in ' + (roundsOf(r) ? 'the discussion: ' : 'a discussion, which this room does not have: ') +
+        names + '. Never name one as an ownerSeatId.'
       : ' These seats belong to other people in the room and can only review: ' + names +
         '. Name one as a build part\'s reviewerSeatId when its view is useful, never as an ownerSeatId. It reviews from the plan and the builder\'s account, ' +
         'because the files stay on this computer, and one of the other seats reviews in its place if it is not there.');
@@ -280,13 +288,20 @@ export function mountConductor(c: Core, deps: { queueTurn: QueueTurn; cancelTurn
     const reviewed = (kind: string) => plan.kind === 'build' ? plan.parts.filter((p) => con.parts[p.id] && reviewKindOf(con.parts[p.id]!) === kind).map((p) => p.title) : [];
     const bare = reviewed('none'), stood = reviewed('stand-in');
     const refilled = con.reopened?.planId === plan.id && plan.parts.find((p) => p.id === con.reopened!.partId);
+    const ran = combinedChecks(con, plan).checks ?? [];
     const id = ask(con, r, leadOf(r), (plan.kind === 'answer'
       ? 'Every part of the plan is written in the recent messages. Write the room\'s result: the final answer to the goal, drawn from the parts. ' +
         'Where the parts or the agents disagree and the answer does not settle it, name that disagreement plainly; if none is left open, say so in one sentence.' +
         (refilled ? ` Part "${refilled.title}" was written again to fill the gap you named: ${con.reopened!.gap}` : '') +
         (con.reopened ? '' : ' If one part has a gap the answer cannot do without, you may instead call the part_reopen tool once: roomId, partId and gap ' +
           '(what is missing). Then end your turn with one line naming the part. Its owner writes it again, and you write the result after that.')
-      : 'Write the room\'s result for the owner in at most 300 words: what changed, how it was checked, and what is still open.') +
+      : 'Write the room\'s result for the owner in at most 300 words: what changed, how it was checked, and what is still open.' +
+        // R46: a lead that was not told guessed, live, that nothing was committed.
+        (con.branch ? ' Converoom has committed the accepted work as one commit on a new local branch, ' + con.branch +
+          ', in the project folder. The owner\'s own working folder is unchanged. Name the branch, and do not say the work is uncommitted.' : '') +
+        // Leads reported, live, that a check had only been run by the builder, when Converoom had run it on the combined work.
+        (ran.length ? ' Converoom itself ran the plan\'s checks on the combined parts, in its own copy: ' +
+          ran.map((c) => c.command + ' ' + c.status).join('; ') + '. Say so under how it was checked.' : '')) +
       (open.length ? ' These parts were not finished, so say so plainly: ' + open.map((p) => p.title).join('; ') + '.' : '') +
       (bare.length ? ' No agent reviewed these parts; they were accepted on their checks alone, so say so plainly: ' + bare.join('; ') + '.' : '') +
       (stood.length ? ' These parts were reviewed by a stand-in instead of the reviewer the plan named, so say so: ' + stood.join('; ') + '.' : '') +
@@ -432,15 +447,17 @@ export function mountConductor(c: Core, deps: { queueTurn: QueueTurn; cancelTurn
     if (turnIds.some((id, i) => id !== con.turnIds[i])) return put({ ...con, turnIds });
     if (con.stage === 'discuss1' || con.stage === 'discuss2') for (const id of con.turnIds) visit(r, id, ROUNDS[con.stage]!, now);
     if (!con.turnIds.every(ended)) return;
-    if (con.stage === 'start') return round(con, r, 'discuss1');
-    if (con.stage === 'discuss1') {
-      if (!con.turnIds.some(done)) return block(con, r, 'No agent finished its first view. Check that the agents are signed in, then try again.');
-      return round(con, r, 'discuss2');
-    }
-    if (con.stage === 'discuss2') {
+    // The plan follows the last round the owner chose, or the start when there is none.
+    const toPlan = () => {
       phase(RUNTIME, r, 'decision_proposed');
       return planTurn(con, room(r.id), planText(r));
+    };
+    if (con.stage === 'start') return roundsOf(r) ? round(con, r, 'discuss1') : toPlan();
+    if (con.stage === 'discuss1') {
+      if (!con.turnIds.some(done)) return block(con, r, 'No agent finished its first view. Check that the agents are signed in, then try again.');
+      return roundsOf(r) === 1 ? toPlan() : round(con, r, 'discuss2');
     }
+    if (con.stage === 'discuss2') return toPlan();
     if (con.stage === 'plan') {
       if (con.planTries >= 1) return block(con, r, 'The lead ended two turns without submitting a plan.');
       put({ ...con, planTries: con.planTries + 1 });
@@ -733,8 +750,12 @@ export function mountConductor(c: Core, deps: { queueTurn: QueueTurn; cancelTurn
     }
     if (!con.blocked) throw new E('stage', 'Nothing is stopped in this room', 409);
     const { blocked: _cleared, ...rest } = con;
-    const stage = rest.stage === 'discuss1' ? 'start' : rest.stage;
-    put({ ...rest, stage, turnIds: [], planTries: 0, retried: (rest.retried ?? 0) + 1 });
+    // Round one runs again when it stopped the room. A room of one round that stopped at its plan turn keeps the views it has, which are
+    // the finished turns with round one's cut-off, and asks for the plan.
+    const views = rest.stage === 'discuss1' && roundsOf(r) === 1
+      ? store.list<Turn>('turn', { roomId: r.id }).filter((t) => t.untilSeq !== undefined && t.status === 'completed').map((t) => t.id) : [];
+    const stage = rest.stage === 'discuss1' && !views.length ? 'start' : rest.stage;
+    put({ ...rest, stage, turnIds: views, planTries: 0, retried: (rest.retried ?? 0) + 1 });
     authority(store, a, r, 'conductor.retried', { stage: rest.stage });
     return store.get<Conductor>('conductor', r.id);
   }));

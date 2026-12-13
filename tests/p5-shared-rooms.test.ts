@@ -646,14 +646,14 @@ it('shows each kind of participant the stage, the plan, its parts and the result
     { id: guestSeat.id, name: 'Guest agent', product: 'claude', role: 'member', ownerId: 'guest' }];
   const part = { id: 'p1', title: 'Measure', detail: 'Measure both caches.', ownerSeatId: second.id, paths: [], dependsOn: [] };
   const browser = () => (sharedProjection(host.core, guest, room.id).room as { conducted: ConductedView }).conducted;
-  // While the plan waits: its text, who writes each part, and that it is not approved yet.
-  expect(browser()).toEqual({ stage: 'approval', stopped: false, seats, skipped: [],
+  // While the plan waits: its text, who writes each part, and that it is not approved yet. The depth sets the guest's stage strip.
+  expect(browser()).toEqual({ stage: 'approval', stopped: false, seats, skipped: [], discussionRounds: 2,
     plan: { id: proposed.id, version: 1, status: 'proposed', kind: 'answer', summary: 'Compare the two caches and recommend one.', createdAt: proposed.createdAt,
       createdBySeatId: lead.id, parts: [part], checks: [] } });
   await approve();
   await stage('done');
   const result = store().list<RoomResult>('result', { roomId: room.id })[0]!, approved = store().get<Plan>('plan', proposed.id)!;
-  const done = { stage: 'done', stopped: false, seats, skipped: [],
+  const done = { stage: 'done', stopped: false, seats, skipped: [], discussionRounds: 2,
     plan: { id: proposed.id, version: 1, status: 'approved', kind: 'answer', summary: 'Compare the two caches and recommend one.', createdAt: proposed.createdAt,
       createdBySeatId: lead.id, approvedAt: approved.approvedAt, parts: [{ ...part, status: 'submitted', reworks: 0 }], checks: [] },
     result: { id: result.id, planId: proposed.id, kind: 'answer', createdAt: result.createdAt, unresolved: [], tested: false, text: 'Answer from codex' } };

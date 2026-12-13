@@ -1,6 +1,6 @@
 import { isRecord, list, objects, string, type RecordData, type Snapshot } from './api.js';
 import { OPEN_TURN, agentWaitEnds, data, discoveredModels, fmtBytes, num, pendingPermissions, roomEnded, roomEvents, roomSeats, type Kind } from './model.js';
-import { connectedTool, reviewKindOf, type PartStatus, type ReviewKind } from '../../../packages/shared/src/contracts.js';
+import { connectedTool, reviewKindOf, type DiscussionRounds, type PartStatus, type ReviewKind } from '../../../packages/shared/src/contracts.js';
 import { PRODUCT_PROFILES, isProduct, type Product } from '../../../packages/shared/src/products.js';
 
 // V2: what the new screens show, worked out from a snapshot. Nothing here touches the page, so it is unit tested (tests/ui-conducted.test.ts).
@@ -35,8 +35,12 @@ export function roomType(room: RecordData, plan?: RecordData): RoomType {
 const asType = (type: RoomType | boolean): RoomType => (type === true ? 'answer' : type === false ? 'build' : type);
 export const stageName = (index: number, guest = false, type: RoomType = 'build') =>
   (guest && index === 2 && type !== 'debate' ? 'Owner\'s OK' : stagesOf(type)[index]![0]);
-export const stageAbout = (index: number, kind: RoomType | boolean, guest = false) => {
+// The first two stages say how many rounds of discussion the room was started with.
+const ROUNDS_ABOUT: Record<number, [string, string]> = { 0: ['Skipped: this room was started with no discussion.', 'The lead reads the project and writes the plan on its own.'],
+  1: ['Every agent writes its view once.', STAGES[1]![1]] };
+export const stageAbout = (index: number, kind: RoomType | boolean, guest = false, rounds = 2) => {
   const type = asType(kind);
+  if (type !== 'debate' && index < 2 && ROUNDS_ABOUT[rounds]) return ROUNDS_ABOUT[rounds]![index]!;
   return guest && index === 2 && type !== 'debate'
     ? (type === 'answer' ? 'The work' : 'Building') + ' starts when the room\'s owner approves the plan, or when its auto-approval timer runs out.' : stagesOf(type)[index]![1];
 };
@@ -78,6 +82,8 @@ export interface RoomState {
   // How many stages the strip has, and what the room delivers.
   count: number;
   type: RoomType;
+  // Rounds of discussion the room was started with. With none, the first stage is skipped.
+  rounds: DiscussionRounds;
   stageKind: StageKind;
   ended: boolean;
   // Agents may be working, so the room can be paused and closing it stops them.
@@ -92,18 +98,25 @@ const ANSWER_STAGE: Record<string, number> = { plan: 1, approval: 2, work: 3, ch
 const stageOf = (name: string, parts: string[], type: RoomType = 'build') => (type === 'debate' ? DEBATE_STAGE[name] ?? 0 : type === 'answer' ? ANSWER_STAGE[name] ?? 0
   : name === 'done' ? 6 : name === 'summary' ? 5 : name === 'check' ? 4 : name === 'approval' ? 2 : name === 'plan' ? 1
     : name === 'work' ? (!parts.length || parts.some((s) => BUILDING.includes(s)) ? 3 : 4) : 0);
+// A debate, and a room made before the choice, has two rounds.
+const depthOf = (source: RecordData, type: RoomType): DiscussionRounds => {
+  const n = num(source, 'discussionRounds');
+  return type !== 'debate' && (n === 0 || n === 1) ? n : 2;
+};
+// A room with no discussion goes from its start to the plan, so it never stands on the first stage.
+const startsAt = (stage: number, rounds: number) => (rounds === 0 && stage === 0 ? 1 : stage);
 export function roomState(state: Snapshot, room: RecordData, now: number): RoomState {
   const id = string(room, 'id'), con = conductorOf(state, id), plan = planOf(state, con), type = roomType(room, plan), count = stagesOf(type).length;
   const name = con ? string(con, 'stage', 'start') : type === 'debate' && string(room, 'phase') === 'handoff' ? 'done' : PHASE_STAGE[string(room, 'phase')] ?? 'start';
   const parts = Object.values(record(con?.parts)).map((p) => string(record(p), 'status'));
-  const stage = stageOf(name, parts, type);
+  const rounds = depthOf(room, type), stage = startsAt(stageOf(name, parts, type), rounds);
   const ended = roomEnded(room), paused = ['paused', 'pausing'].includes(string(room, 'lifecycle'));
   // A held result waits for the owner like a stop, but its agents have finished.
   const blocked = isRecord(con?.blocked), held = isRecord(con?.hold);
   const waits = blocked || held || (type !== 'debate' && name === 'approval' && (!plan || plan.status === 'proposed')) || parts.includes('waiting');
   const [kind, label] = ended ? ['closed', 'Closed'] as const : paused ? ['paused', 'Paused'] as const : waits ? WORDS[2]! : WORDS_OF[type][stage]!;
   const requests = ended || paused ? 0 : pendingPermissions(state, now, id).length + pendingContexts(state, now, id).length;
-  return { kind, label, stage, count, type, ended, requests: kind === 'live' ? requests : 0, stageKind: paused ? 'paused' : waits ? 'needs' : 'live',
+  return { kind, label, stage, count, type, rounds, ended, requests: kind === 'live' ? requests : 0, stageKind: paused ? 'paused' : waits ? 'needs' : 'live',
     running: !ended && !paused && !blocked && !held && stage < count && (type === 'debate' || stage !== 2), needs: kind === 'needs' || (kind === 'live' && requests > 0) };
 }
 export const requestsLabel = (n: number) => plural(n, 'request');
@@ -475,7 +488,8 @@ export function mergeDiffs(diffs: RecordData[]): { files: RecordData[]; omitted:
 
 // New room: a team row, and what discovery lets the owner pick.
 export interface TeamSeat { product: string; model: string; effort: string }
-export interface Draft { goal: string; folder: string; team: TeamSeat[]; lead: number; models: boolean; timerMs: number; preset: string; changed: boolean; result: RoomType }
+export interface Draft { goal: string; folder: string; team: TeamSeat[]; lead: number; models: boolean; timerMs: number; preset: string; changed: boolean; result: RoomType;
+  rounds: DiscussionRounds }
 export const RESULTS: [RoomType, string, string][] = [
   ['debate', 'Debate summary', 'The agents discuss, give their positions and check the lead\'s summary. No plan, nothing built.'],
   ['answer', 'Written answer', 'The agents discuss, the lead plans the answer for your approval, each part is written, and the lead combines them into the answer.'],
@@ -483,6 +497,8 @@ export const RESULTS: [RoomType, string, string][] = [
 export const EFFORT_LABELS: Record<string, string> = { low: 'Low', medium: 'Medium', high: 'High', max: 'Max' };
 export const TIMERS: [number, string][] = [[0, 'Wait for me'], [300000, 'Approve itself after 5 minutes'], [900000, 'Approve itself after 15 minutes'],
   [3600000, 'Approve itself after 1 hour']];
+// 0.7.0: rounds of discussion before the plan. The form starts at two every time, so no remembered choice slips into a benchmark run.
+export const DEPTHS: [DiscussionRounds, string][] = [[0, 'None'], [1, 'One round'], [2, 'Two rounds']];
 export const productLabel = (product: string) => (isProduct(product) ? PRODUCT_PROFILES[product].label : product);
 const NOT_READY: Record<string, string> = { needs_login: 'sign in needed', not_installed: 'not installed', needs_mcp_registration: 'not connected',
   ready_polling: 'joins from its own chat' };
@@ -521,9 +537,10 @@ export function savedTeam(team: RecordData): { team: TeamSeat[]; lead: number } 
 export const teamArgs = (draft: Pick<Draft, 'team' | 'lead'>) => draft.team.map((seat, i) => ({ product: seat.product,
   ...(seat.model ? { model: seat.model } : {}), ...(seat.effort ? { effort: seat.effort } : {}), ...(i === draft.lead ? { lead: true } : {}) }));
 export const openArgs = (draft: Draft): RecordData => ({ goal: draft.goal.trim(), resultType: draft.result, ...(draft.folder.trim() ? { projectDir: draft.folder.trim() } : {}),
-  team: teamArgs(draft), ...(draft.timerMs && draft.result !== 'debate' ? { planTimerMs: draft.timerMs } : {}) });
+  team: teamArgs(draft), ...(draft.timerMs && draft.result !== 'debate' ? { planTimerMs: draft.timerMs } : {}),
+  ...(draft.result !== 'debate' ? { discussionRounds: draft.rounds } : {}) });
 export function emptyDraft(discovery: RecordData | null): Draft {
-  return { goal: '', folder: '', team: suggestedTeam(discovery), lead: 0, models: false, timerMs: 0, preset: '', changed: false, result: 'answer' };
+  return { goal: '', folder: '', team: suggestedTeam(discovery), lead: 0, models: false, timerMs: 0, preset: '', changed: false, result: 'answer', rounds: 2 };
 }
 // The line beside the folder field, for a code change and for a room whose agents only read the folder.
 export const FOLDER_LINES: Record<string, string> = { empty: 'Required for a code change', project: 'Result: a local branch', not_project: 'Choose a Git project folder',
@@ -729,12 +746,13 @@ export function guestState(room: RecordData): RoomState {
   const view = isRecord(room.conducted) ? room.conducted : undefined, plan = record(view?.plan);
   const type = roomType({ resultType: view?.resultType }, isRecord(view?.plan) ? view.plan : undefined), count = stagesOf(type).length;
   const name = view ? string(view, 'stage', 'start') : PHASE_STAGE[string(room, 'phase')] ?? 'start';
-  const parts = objects(plan, 'parts').map((part) => string(part, 'status')).filter(Boolean), stage = stageOf(name, parts, type);
+  const rounds = depthOf(record(view), type);
+  const parts = objects(plan, 'parts').map((part) => string(part, 'status')).filter(Boolean), stage = startsAt(stageOf(name, parts, type), rounds);
   const ended = roomEnded(room), paused = ['paused', 'pausing'].includes(string(room, 'lifecycle'));
   const waits = (type !== 'debate' && stage === 2) || view?.stopped === true || parts.includes('waiting');
   const [kind, label] = ended ? ['closed', 'Closed'] as const : paused ? ['paused', 'Paused'] as const : waits ? ['idle', 'Waiting for its owner'] as const
     : stage === count ? ['ok', 'Result ready'] as const : WORDS_OF[type][stage]!;
-  return { kind, label, stage, count, type, ended, requests: 0, stageKind: paused ? 'paused' : waits ? 'idle' : 'live', running: false, needs: false };
+  return { kind, label, stage, count, type, rounds, ended, requests: 0, stageKind: paused ? 'paused' : waits ? 'idle' : 'live', running: false, needs: false };
 }
 // The rooms other people shared with this owner: one for each connection that knows its room.
 export interface SharedRoomRow { id: string; code: string; title: string; kind: Kind; label: string }

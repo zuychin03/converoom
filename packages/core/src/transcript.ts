@@ -254,6 +254,8 @@ export function transcriptMarkdown(t: TranscriptSource): string {
   };
   const out = ['# ' + (inline(room.title) || 'Untitled room'), ''];
   if (room.objective) out.push('Objective: ' + inline(room.objective), '');
+  // 0.7.0: a conducted room says how much discussion it had. A room made before the choice had two rounds.
+  if (room.flow === 2) out.push('Discussion: ' + (room.discussionRounds === 0 ? 'none, the lead planned on its own' : room.discussionRounds === 1 ? 'one round' : 'two rounds') + '.', '');
   out.push(...t.provenance.map((line) => '- ' + line), '');
   if (t.artefacts?.length) out.push('## Shared artefacts', '', ...t.artefacts.map((a) => `- ${inline(a.name)}, ${Number(a.bytes)} bytes, digest ${code(a.digest)}, ` +
     code('converoom://rooms/' + String(room.id) + '/artefacts/' + String(a.id))), '');

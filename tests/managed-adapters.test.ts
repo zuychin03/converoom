@@ -12,7 +12,7 @@ vi.mock('../packages/adapters/src/process.js', async (original) => ({
 import { createRuntime } from '../apps/daemon/src/runtime.js';
 import { createServer } from '../apps/daemon/src/server.js';
 import { authCheck, codexAnswer, startManaged } from '../packages/adapters/src/index.js';
-import { ownRoomTool } from '../packages/adapters/src/acp.js';
+import { ownRoomTool, signInWait } from '../packages/adapters/src/acp.js';
 import { bounded } from '../packages/adapters/src/acp.js';
 const acpProducts = ['cursor', 'opencode', 'antigravity', 'kiro', 'qoder', 'grok'] as const;
 it('reports which managed adapters verify the native sign-in before inference', () => {
@@ -342,6 +342,19 @@ it.each([['public', ['acp']], ['no-acp', []]])('starts Antigravity through agy a
     expect(await session.prompt('Answer')).toBe('Public protocol fixture answer');
   } finally { expect(await session.close()).toBe(true); await log.remove(); }
 });
+// R48: Cursor's note before a tool call ran straight into its answer in a live room ("...the room discussion.Approach: ...").
+it('starts a new paragraph where an agent\'s text resumes after a tool call, and joins text chunks without one as they are', async () => {
+  const session = await startManaged('cursor', process.cwd(), async () => false, { CONVEROOM_VENDOR_FIXTURE: 'narrated' });
+  try { expect(await session.prompt('Respond')).toBe('I will read the files first.\n\nApproach: one module.'); }
+  finally { expect(await session.close()).toBe(true); }
+});
+// R44: Cursor's first live seat opened a browser sign-in that the owner could not finish in 30 seconds, and the turn failed with a bare timeout.
+it('gives Cursor five minutes to finish its sign-in, and says what to do when a sign-in does not finish', async () => {
+  expect([signInWait('cursor'), signInWait('grok'), signInWait('codex')]).toEqual([300000, 30000, 30000]);
+  const session = startManaged('grok', process.cwd(), async () => false, { CONVEROOM_VENDOR_FIXTURE: 'auth-hang' });
+  await expect(session).rejects.toMatchObject({ code: 'authentication',
+    message: 'Grok Build did not finish its sign-in (authenticate) within 30 seconds. If a sign-in opened in your browser, finish it there, or sign in with its own CLI, then try again.' });
+}, 60000);
 it('starts Antigravity on the sign-in it already has, with no sign-in call, and refuses a session that reports no Google account plan', async () => {
   const log = await vendorLog();
   const session = await startManaged('antigravity', process.cwd(), async () => false, { CONVEROOM_VENDOR_FIXTURE: 'public', CONVEROOM_VENDOR_LOG: log.path });
@@ -387,6 +400,20 @@ it('lets a managed ACP seat use its own room tools without asking the owner, and
   const bare = await startManaged('antigravity', process.cwd(), async () => false, { CONVEROOM_VENDOR_FIXTURE: 'mcp-tool:mcp_converoom_room_post' });
   try { expect(await bare.prompt('Use a tool')).toBe('Permission denied'); }
   finally { expect(await bare.close()).toBe(true); }
+  // Cursor's own form, which named six room tool calls in a live room (R45); each then waited for the owner.
+  for (const [title, asked] of [['converoom-room_post: room_post', false], ['converoom-review_verdict: review_verdict', false],
+    ['converoom-room_archive: room_archive', true], ['other-room_post: room_post', true]] as const) {
+    const seen: ToolArgs[] = [];
+    const session = await startManaged('cursor', process.cwd(), async (scope) => { seen.push(scope); return false; },
+      { CONVEROOM_VENDOR_FIXTURE: 'mcp-title:' + title }, true, mcp);
+    try {
+      expect(await session.prompt('Use a tool'), title).toBe(asked ? 'Permission denied' : 'Permission allowed');
+      expect(seen).toHaveLength(asked ? 1 : 0);
+    } finally { expect(await session.close()).toBe(true); }
+  }
+  expect([ownRoomTool({ title: 'converoom-room_inbox' }, 'converoom'), ownRoomTool({ title: 'converoom-room_post: room_inbox' }, 'converoom'),
+    ownRoomTool({ title: 'converoom-room_post: room_post', kind: 'execute' }, 'converoom'),
+    ownRoomTool({ title: 'converoom-room_post: room_post: room_post' }, 'converoom')]).toEqual([true, false, false, false]);
   expect(ownRoomTool({ title: 'mcp_converoom_room_inbox' }, 'converoom')).toBe(true);
   expect(ownRoomTool({ name: 'mcp_converoom_room_post', kind: 'execute' }, 'converoom')).toBe(false);
   expect(ownRoomTool({ name: 'mcp_converoom_room_post', kind: 'other', locations: [{ path: 'notes.txt' }] }, 'converoom')).toBe(false);

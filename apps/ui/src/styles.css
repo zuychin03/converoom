@@ -1161,6 +1161,11 @@ textarea {
   border-top-color: var(--red);
   color: var(--ink);
 }
+/* A room started with no discussion skips its first stage. */
+.step.skip {
+  border-top-style: dashed;
+  border-top-color: var(--muted);
+}
 .step.now.needs {
   color: var(--red-ink);
 }
@@ -2442,6 +2447,23 @@ details[open] > summary .row-chev,
 /* A debate room's stage strip has five stages. */
 .steps.of-5 {
   grid-template-columns: repeat(5, minmax(0, 1fr));
+}
+
+/* New room: Discussion beside Plan approval, one above the other on a phone. */
+.field-pair {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(200px, 1fr));
+  gap: 0 var(--space-4);
+  margin: var(--space-4) 0;
+}
+.field-pair > .field {
+  margin: 0;
+}
+@media (max-width: 479px) {
+  .field-pair {
+    grid-template-columns: minmax(0, 1fr);
+    gap: var(--space-4);
+  }
 }
 
 /* New room: what the room gives back, one of three. */

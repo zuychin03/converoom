@@ -130,6 +130,14 @@ it('opens a room from a chat with the team it names, led by an agent that Conver
   expect(grants(own.id)).toEqual(grants(fromChat));
   expect({ ...own.policy, cooldownMs: 1 }).toEqual(store().get<Room>('room', fromChat)!.policy);
 
+  // A chat can ask for fewer rounds of discussion, as the owner can; the owner's form sends the same field.
+  const brief = await open(claude, { discussionRounds: 1 });
+  expect(store().get<Room>('room', brief.roomId)!.discussionRounds).toBe(1);
+  const quick = await call<Room>('room_open', { goal: 'Straight to the plan', discussionRounds: 0, team: [{ product: 'claude', lead: true }, { product: 'codex' }] });
+  expect(quick.discussionRounds).toBe(0);
+  expect(store().get<Room>('room', fromChat)!.discussionRounds).toBe(2);
+  await expect(open(claude, { resultType: 'debate', discussionRounds: 0 })).rejects.toMatchObject({ code: 'invalid_argument', message: 'A debate room always has two rounds of discussion' });
+
   // A lead the chat names is kept, and no agent of the chat's product is added.
   const named = await open(claude, { team: [{ product: 'codex', lead: true }, { product: 'opencode' }] });
   expect(named.team.map((m) => [m.product, m.lead])).toEqual([['codex', true], ['opencode', undefined]]);
@@ -351,10 +359,13 @@ it('lets only the owner\'s own connected agent open a room, leaves every decisio
 it('offers room_open to a connected agent over HTTP with its bounds, and to no managed seat', async () => {
   expect(TOOL_DEFINITIONS.find((t) => t.name === 'room_open')!.inputSchema).toMatchObject({ required: ['goal', 'clientKey'], additionalProperties: false });
   expect(MANAGED_TOOLS.has('room_open')).toBe(false);
-  expect(Object.keys(TOOL_DEFINITIONS.find((t) => t.name === 'room_open')!.inputSchema.properties!).sort()).toEqual(['clientKey', 'goal', 'projectDir', 'resultType', 'team']);
+  expect(Object.keys(TOOL_DEFINITIONS.find((t) => t.name === 'room_open')!.inputSchema.properties!).sort())
+    .toEqual(['clientKey', 'discussionRounds', 'goal', 'projectDir', 'resultType', 'team']);
+  for (const rounds of [0, 1, 2]) expect(() => validateToolArgs('room_open', { goal: 'Go', clientKey: 'k', discussionRounds: rounds })).not.toThrow();
   expect(() => validateToolArgs('room_open', { goal: 'Go', clientKey: 'k', projectDir: 'C:\\repo',
     team: [{ product: 'codex', model: 'gpt-6.2-sol', effort: 'max', lead: true }] })).not.toThrow();
-  for (const bad of [{ title: 'Named' }, { team: [{ product: 'emacs' }] }, { team: [{ product: 'codex', name: 'Mine' }] }, { team: [] }, { projectDir: '' }])
+  for (const bad of [{ title: 'Named' }, { team: [{ product: 'emacs' }] }, { team: [{ product: 'codex', name: 'Mine' }] }, { team: [] }, { projectDir: '' },
+    { discussionRounds: 3 }, { discussionRounds: '1' }, { discussionRounds: 1.5 }])
     expect(() => validateToolArgs('room_open', { goal: 'Go', clientKey: 'k', ...bad }), JSON.stringify(bad)).toThrow();
   // An agent that sends a timer is told whose it is.
   expect(() => validateToolArgs('room_open', { goal: 'Go', clientKey: 'k', planTimerMs: 60000 })).toThrow(/^Only the owner sets a plan timer, in Converoom/);

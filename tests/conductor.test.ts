@@ -330,6 +330,74 @@ it('skips an agent that fails in the discussion, and stops with a reason the own
   await expect.poll(() => conductor().blocked?.reason, { timeout: 15000 }).toMatch(/No agent finished its first view/);
 }, 60000);
 
+it('goes straight to the lead\'s plan with no discussion, or plans after one round, as the owner chose; an older room has two rounds', async () => {
+  const rounds = () => prompts.filter((p) => /^Round (one|two)/.test(taskOf(p.text)));
+  await open({ discussionRounds: 0 });
+  expect(current().discussionRounds).toBe(0);
+  await waiting();
+  expect(rounds()).toHaveLength(0);
+  expect(events('discussion.round')).toHaveLength(0);
+  const alone = taskOf(asked('codex', 'plan_submit')[0]!.text);
+  expect(alone).toMatch(/^This room has no discussion: the owner chose to go straight to the plan, so no other agent has given a view\. If the room has a project folder, read it first/);
+  expect(alone).toContain('Write the plan for this room\'s goal, and submit it with the plan_submit tool.');
+  expect(alone).not.toContain('from the discussion');
+  expect(plans()[0]).toMatchObject({ status: 'proposed', kind: 'answer' });
+
+  prompts = [];
+  await open({ discussionRounds: 1 });
+  await waiting();
+  expect(rounds().map((p) => p.product).sort()).toEqual(['claude', 'codex', 'cursor']);
+  for (const p of rounds()) {
+    expect(taskOf(p.text)).toMatch(/^Round one/);
+    expect(taskOf(p.text)).toContain('so do not read the room first. This is the only round: the lead plans from these views.');
+    expect(taskOf(p.text)).not.toContain('next round');
+  }
+  expect(events('discussion.round').map((e) => e.data)).toMatchObject([{ round: 1, turns: 3 }]);
+  expect(events('discussion.round')).toHaveLength(1);
+  expect(taskOf(asked('codex', 'plan_submit')[0]!.text)).toMatch(/^Write the plan for this room's goal from the discussion/);
+
+  // A room made before 0.7.0 has no depth on its record, and runs two rounds as it always did.
+  prompts = [];
+  await open();
+  expect(current().discussionRounds).toBe(2);
+  const { discussionRounds: _older, ...older } = current();
+  store().put('room', room.id, older);
+  await waiting();
+  expect(current()).not.toHaveProperty('discussionRounds');
+  expect(events('discussion.round').map((e) => e.data)).toMatchObject([{ round: 1, turns: 3 }, { round: 2, turns: 3 }]);
+  expect(events('discussion.round')).toHaveLength(2);
+  expect(taskOf(asked('codex', 'Round one')[0]!.text)).toContain('you answer them in the next round.');
+
+  // The depth is 0, 1 or 2, a debate always has two rounds, and only a room with a goal has any.
+  const team = [{ product: 'codex', mode: 'managed', role: 'host' }, { product: 'cursor', mode: 'managed' }];
+  for (const [args, message] of [[{ goal: 'Pick one', discussionRounds: 3 }, /0 \(no discussion\), 1 \(one round\) or 2/],
+    [{ goal: 'Pick one', discussionRounds: '1' }, /0 \(no discussion\)/], [{ goal: 'Pick one', resultType: 'debate', discussionRounds: 1 }, /A debate room always has two rounds/],
+    [{ title: 'Old style', objective: 'Talk', discussionRounds: 1 }, /Only a room with a goal/]] as const)
+    await expect(call('room_create', { seats: 'goal' in args ? team : [], ...args })).rejects.toMatchObject({ code: 'invalid_argument', message: expect.stringMatching(message) });
+  const debate = await call<Room>('room_create', { goal: 'Pick one', resultType: 'debate', discussionRounds: 2, seats: team });
+  expect(debate.discussionRounds).toBe(2);
+}, 60000);
+
+it('asks a one-round room\'s lead for its plan again after a stop, keeping the round\'s views', async () => {
+  // The lead leaves once its own view is in, so its plan turn cannot start and the room stops.
+  during = async (product, text) => {
+    if (product !== 'cursor' || !taskOf(text).startsWith('Round one')) return;
+    for (const until = Date.now() + 10000; Date.now() < until; await new Promise((resolve) => setTimeout(resolve, 5)))
+      if (store().list<Turn>('turn', { roomId: room.id }).some((t) => t.seatId === lead.id && t.status === 'completed')) break;
+    store().put('seat', lead.id, { ...store().get<Seat>('seat', lead.id)!, status: 'left' });
+  };
+  await open({ discussionRounds: 1 });
+  await expect.poll(() => conductor().blocked?.reason, { timeout: 15000 }).toBe('The lead cannot take a turn. Check the lead, then try again.');
+  expect(conductor().stage).toBe('discuss1');
+  during = undefined;
+  store().put('seat', lead.id, { ...store().get<Seat>('seat', lead.id)!, status: 'idle' });
+  await call('conductor_retry', { roomId: room.id });
+  await waiting();
+  expect(asked('codex', 'Round one')).toHaveLength(1);
+  expect(events('discussion.round')).toHaveLength(1);
+  expect(asked('codex', 'plan_submit')).toHaveLength(1);
+}, 30000);
+
 it('carries a waiting plan over a restart', async () => {
   await open();
   await waiting();

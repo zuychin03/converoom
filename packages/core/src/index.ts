@@ -18,6 +18,8 @@ import {
   type Turn,
   type CommandHandler,
   type OwnerConsent,
+  type DiscussionRounds,
+  DISCUSSION_ROUNDS,
   ENDED_ROOMS,
 } from '../../shared/src/contracts.js';
 import { scopeDigest, redactPublic } from '../../store/src/index.js';
@@ -609,7 +611,11 @@ export function createCore(store: Store): Core {
       if (x.resultType !== undefined && x.resultType !== 'build' && x.repoId !== undefined)
         throw new E('invalid_argument', 'Only a code change room builds in a repository; give a debate or answer room its folder to read instead');
       if (x.resultType === 'debate' && x.planTimerMs !== undefined) throw new E('invalid_argument', 'A debate room has no plan, so it has no plan timer');
-    }
+      if (x.discussionRounds !== undefined && !DISCUSSION_ROUNDS.includes(x.discussionRounds as DiscussionRounds))
+        throw new E('invalid_argument', 'discussionRounds is 0 (no discussion), 1 (one round) or 2 (two rounds)');
+      if (x.resultType === 'debate' && x.discussionRounds !== undefined && x.discussionRounds !== 2)
+        throw new E('invalid_argument', 'A debate room always has two rounds of discussion');
+    } else if (x.discussionRounds !== undefined) throw new E('invalid_argument', 'Only a room with a goal has rounds of discussion');
     const r: Room = {
       id: randomUUID(),
       title: goal === undefined || x.title !== undefined ? str(x, 'title', 256) : titleFromGoal(goal),
@@ -627,7 +633,8 @@ export function createCore(store: Store): Core {
       seq: 0,
       ...(goal !== undefined ? { flow: 2 as const, goal, startedAt: Date.now(),
         ...(x.planTimerMs !== undefined ? { planTimerMs: Number(x.planTimerMs) } : {}), ...(typeof x.repoId === 'string' ? { repoId: x.repoId } : {}),
-        ...(x.resultType !== undefined ? { resultType: x.resultType as RoomResultType } : {}) } : {}),
+        ...(x.resultType !== undefined ? { resultType: x.resultType as RoomResultType } : {}),
+        discussionRounds: (x.discussionRounds ?? 2) as DiscussionRounds } : {}),
     };
     store.put('room', r.id, r);
     store.put('policy', r.id + ':1', { roomId: r.id, version: 1, policy: r.policy });

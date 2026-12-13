@@ -52,14 +52,17 @@ function TeamMate({ mate, stop }: { mate: Mate; stop: boolean }) {
     </li>
   );
 }
+// A room started with no discussion skips the first stage.
+const skippedStage = (s: RoomState, index: number) => index === 0 && s.rounds === 0 && s.type !== 'debate';
 function StageStep({ index, s, name, about, stop }: { index: number; s: RoomState; name: string; about: string; stop: boolean }) {
-  const tip = useId(), done = s.stage > index, now = s.stage === index;
+  const tip = useId(), skip = skippedStage(s, index), done = s.stage > index && !skip, now = s.stage === index;
   return (
-    <li role="none" className={`step${done ? ' done' : now ? ` now ${s.stageKind}` : ''}`}>
+    <li role="none" className={`step${skip ? ' skip' : done ? ' done' : now ? ` now ${s.stageKind}` : ''}`}>
       <button type="button" className="tip plain step-btn" tabIndex={stop ? 0 : -1} aria-current={now ? 'step' : undefined} {...tipProps(tip)}>
         {done ? TICK : now ? stageDot(s.stageKind) : null}
         <span>{name}</span>
         {done && <span className="sr-only">, done</span>}
+        {skip && <span className="sr-only">, skipped</span>}
       </button>
       <TipBox id={tip} keys>{about}</TipBox>
     </li>
@@ -79,7 +82,7 @@ export function Band({ team, s, wide, guest = false }: { team: Mate[]; s: RoomSt
       {/* On a narrow window the bars are only a picture: the line under them names the stage. */}
       <ol className={`steps of-${s.count}`} role="group" aria-label={all ? `All ${s.count === 5 ? 'five' : 'six'} stages are done` : `Stage ${at + 1} of ${s.count}: ${name}`} aria-describedby={keys}
         aria-hidden={wide ? undefined : true} {...steps.group}>
-        {stages.map((_, i) => <StageStep key={i} index={i} s={s} name={stageName(i, guest, s.type)} about={stageAbout(i, s.type, guest)} stop={i === steps.at(s.count)} />)}
+        {stages.map((_, i) => <StageStep key={i} index={i} s={s} name={stageName(i, guest, s.type)} about={stageAbout(i, s.type, guest, s.rounds)} stop={i === steps.at(s.count)} />)}
       </ol>
       <details className={`step-list${all ? '' : ' ' + s.stageKind}`}>
         <summary>
@@ -90,11 +93,11 @@ export function Band({ team, s, wide, guest = false }: { team: Mate[]; s: RoomSt
         </summary>
         <ol>
           {stages.map(([stage], i) => (
-            <li key={stage} className={s.stage > i ? 'done' : s.stage === i ? 'now' : ''}>
-              {s.stage > i ? TICK : s.stage === i ? stageDot(s.stageKind) : <Circle size={8} strokeWidth={2.6} aria-hidden="true" />}
+            <li key={stage} className={skippedStage(s, i) ? 'skip' : s.stage > i ? 'done' : s.stage === i ? 'now' : ''}>
+              {skippedStage(s, i) ? <Circle size={8} strokeWidth={2.6} aria-hidden="true" /> : s.stage > i ? TICK : s.stage === i ? stageDot(s.stageKind) : <Circle size={8} strokeWidth={2.6} aria-hidden="true" />}
               <span>{stageName(i, guest, s.type)}</span>
-              <span className="of">{s.stage > i ? 'Done' : s.stage === i ? 'Now' : 'Next'}</span>
-              <p>{stageAbout(i, s.type, guest)}</p>
+              <span className="of">{skippedStage(s, i) ? 'Skipped' : s.stage > i ? 'Done' : s.stage === i ? 'Now' : 'Next'}</span>
+              <p>{stageAbout(i, s.type, guest, s.rounds)}</p>
             </li>
           ))}
         </ol>
@@ -771,7 +774,8 @@ export function RoomPage({ room, state, run, read, wide, back, loadEarlier, star
             <section aria-label="Discussion">
               <div className="block-head">
                 <h2 className="section-label">Discussion</h2>
-                <span className="fold-meta">{stage === 'discuss1' ? 'Round 1 of 2' : stage === 'discuss2' ? 'Round 2 of 2' : stage === 'more' ? 'Follow-up round' : talk.entries.length ? talkMeta(talk) : ''}</span>
+                <span className="fold-meta">{stage === 'discuss1' ? `Round 1 of ${s.rounds}` : stage === 'discuss2' ? 'Round 2 of 2' : stage === 'more' ? 'Follow-up round'
+                  : talk.entries.length ? talkMeta(talk) : s.rounds === 0 ? 'No discussion' : ''}</span>
               </div>
               <Entries entries={talk.entries} />
               {skipped}

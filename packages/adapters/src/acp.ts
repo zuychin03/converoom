@@ -45,6 +45,11 @@ export const NATIVE_AUTH: Partial<Record<Product, string>> = { grok: 'cached_tok
 // Antigravity starts a session on the sign-in its CLI already has, and its authenticate call opens a browser sign-in even then
 // (seen live with agy 1.5.22). So no authenticate call is made, and the session must report a Google account plan instead.
 export const SESSION_SIGN_IN: ReadonlySet<Product> = new Set(['antigravity']);
+// Cursor's cursor_login opens a browser sign-in when its CLI has none, which takes a person more than the usual 30 seconds (seen live, R44).
+export const signInWait = (product: Product) => (product === 'cursor' ? 300000 : 30000);
+export const signInUnfinished = (product: Product, ms: number) => new ConveroomError('authentication',
+  `${PRODUCT_PROFILES[product].label} did not finish its sign-in (authenticate) within ${ms >= 60000 ? ms / 60000 + ' minutes' : ms / 1000 + ' seconds'}. ` +
+  'If a sign-in opened in your browser, finish it there, or sign in with its own CLI, then try again.');
 // The plan such a session reports. An API key session has no account plan to report.
 export const accountPlan = (session: { _meta?: unknown }) => {
   const plan = (session._meta as { antigravity?: { tier?: unknown } } | null | undefined)?.antigravity?.tier;
@@ -53,12 +58,15 @@ export const accountPlan = (session: { _meta?: unknown }) => {
 
 // An agent can ask before it calls a tool on the MCP server Converoom gave it. Those are the seat's own room tools: the owner's
 // approval of the turn covers them and the daemon holds the bridge to this turn's room, so the answer is yes without asking.
-// Only the name mcp_<server>_<tool>, with one or two underscores, is recognised (toolCall.name, seen live from agy 1.5.22).
+// Only the name mcp_<server>_<tool>, with one or two underscores, is recognised (toolCall.name, seen live from agy 1.5.22), and
+// Cursor's title <server>-<tool>: <tool>, which comes with no name (seen live from Cursor's agent 2026.07.23).
 export function ownRoomTool(toolCall: unknown, server: string): boolean {
   const call = (toolCall ?? {}) as { name?: unknown; title?: unknown; kind?: unknown; locations?: unknown };
   const named = typeof call.name === 'string' ? call.name : typeof call.title === 'string' ? call.title : '';
   const prefix = ['mcp__' + server + '__', 'mcp_' + server + '_'].find((p) => named.startsWith(p));
-  return !!prefix && MANAGED_TOOLS.has(named.slice(prefix.length)) && (call.kind == null || call.kind === 'other')
+  const [tool, again, ...more] = named.startsWith(server + '-') ? named.slice(server.length + 1).split(': ') : [];
+  const own = prefix ? named.slice(prefix.length) : tool !== undefined && !more.length && (again === undefined || again === tool) ? tool : undefined;
+  return own !== undefined && MANAGED_TOOLS.has(own) && (call.kind == null || call.kind === 'other')
     && !(Array.isArray(call.locations) && call.locations.length);
 }
 
@@ -97,6 +105,8 @@ export async function startAcp(
   onPermission: PermissionHandler, env: NodeJS.ProcessEnv, readOnly: boolean, mcp?: ManagedMcp, profile?: SeatProfile,
 ): Promise<ManagedSession> {
   let id = '', reply = '', replyBytes = 0, active = false, closed = false, cancelled = false, usage: ReturnType<typeof tokenUsage>;
+  // Text an agent writes before a tool call and after it are separate paragraphs; Cursor's ran together live (R48).
+  let toolSinceText = false;
   const client = acp.client({ name: 'converoom' })
     .onRequest(acp.methods.client.session.requestPermission, async (ctx) => {
       if (!active || ctx.params.sessionId !== id || closed || cancelled)
@@ -109,12 +119,15 @@ export async function startAcp(
     })
     .onNotification(acp.methods.client.session.update, (ctx) => {
       const u = ctx.params.update;
+      if (active && ctx.params.sessionId === id && u.sessionUpdate === 'tool_call') toolSinceText = true;
       if (active && ctx.params.sessionId === id && u.sessionUpdate === 'agent_message_chunk' && u.content.type === 'text') {
-        replyBytes += Buffer.byteLength(u.content.text, 'utf8');
+        const text = toolSinceText && reply.trim() && !/\n\s*$/.test(reply) ? '\n\n' + u.content.text : u.content.text;
+        toolSinceText = false;
+        replyBytes += Buffer.byteLength(text, 'utf8');
         if (replyBytes > 1048576) {
           connection.close(new ConveroomError('output_limit', 'Native public response exceeded 1 MiB'));
           child.kill();
-        } else reply += u.content.text;
+        } else reply += text;
       }
     });
   const workspace = await mountAcpWorkspace(client, cwd, !readOnly, async (sessionId, scope) => {
@@ -156,7 +169,9 @@ export async function startAcp(
       if (!method) throw new ConveroomError('subscription_required', 'Native ' + methodId + ' authentication is required; API authentication is disabled', 403);
       if (!SESSION_SIGN_IN.has(product)) await step('authenticate', connection.agent.request(acp.methods.agent.authenticate, {
         methodId, ...(product === 'grok' ? { _meta: { headless: true } } : {}),
-      }), 30000);
+      }), signInWait(product)).catch((error: unknown) => {
+        throw error instanceof ConveroomError && error.code === 'protocol_timeout' ? signInUnfinished(product, signInWait(product)) : error;
+      });
     }
     const sessionParams: acp.NewSessionRequest = {
       cwd, mcpServers: mcp ? [{ name: mcp.name, command: mcp.command, args: mcp.args, env: mcp.env }] : [],
@@ -185,7 +200,7 @@ export async function startAcp(
       prompt: async (text) => {
         if (closed) throw notStarted(new ConveroomError('vendor_disconnected', 'Native session is closed'));
         if (active) throw notStarted(new ConveroomError('session_busy', 'A native prompt is already running'));
-        reply = ''; replyBytes = 0; active = true; cancelled = false; usage = undefined;
+        reply = ''; replyBytes = 0; active = true; cancelled = false; usage = undefined; toolSinceText = false;
         try {
           const result = await bounded(connection.agent.request(acp.methods.agent.session.prompt, {
             sessionId: id, prompt: [{ type: 'text', text }],

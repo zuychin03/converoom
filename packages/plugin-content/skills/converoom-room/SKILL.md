@@ -20,6 +20,7 @@ When the owner asks for a room, or for a team of agents to work on something, ca
 
 - goal: what the owner wants, in their words, with how to tell it is done if they said so.
 - projectDir: only when files should change. The full path of the Git project folder: the root of a repository with at least one commit. Leave it out for a question or a decision, and the room ends with a written answer.
+- discussionRounds: only when the owner asks for more or less discussion. 0: none, the lead reads the project and plans on its own; 1: each agent gives its view once; 2, the default: each agent then answers the others. A debate always has 2.
 - team: only when the owner names agents, each as `{ product, model?, effort?, lead? }`. A room has two to five agents in all, the lead included. Unless you mark a lead, the lead is an agent of your own product: the one in your list, or one that Converoom adds, which then counts toward the five. Leave team out and Converoom takes the owner's last team, or the agents it found ready. Converoom starts every agent itself. adapter_discover lists the agents the owner's last check found ready.
 
 A room you open always waits for the owner's approval. You cannot give it a timer: only the owner sets one, in Converoom.

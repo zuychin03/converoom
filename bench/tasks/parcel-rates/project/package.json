@@ -1,0 +1,10 @@
+{
+  "name": "parcel-rates",
+  "version": "1.0.0",
+  "description": "Prices parcels by weight for a small shop's daily dispatch.",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "test": "node --test"
+  }
+}

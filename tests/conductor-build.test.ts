@@ -126,6 +126,10 @@ it('builds an approved plan\'s parts at once, checks and reviews each, and deliv
   expect(conductor()).not.toHaveProperty('hold');
   const delivered = result();
   expect(delivered).toMatchObject({ kind: 'build', branch: 'converoom/' + room.id.slice(0, 4) + '-change-the-files', unresolved: [], tested: true });
+  // R46: the lead is told where the work is, so its result names the branch instead of guessing that nothing was committed.
+  expect(asked('codex', 'Write the room\'s result')[0]!.task).toContain('Converoom has committed the accepted work as one commit on a new local branch, ' +
+    delivered.branch + ', in the project folder. The owner\'s own working folder is unchanged. Name the branch, and do not say the work is uncommitted.' +
+    ' Converoom itself ran the plan\'s checks on the combined parts, in its own copy: ' + delivered.checks![0]!.command + ' passed. Say so under how it was checked.');
   // The combined review's reason and the commit message are built from each part's record.
   expect(events('candidate.accepted').map((e) => e.data.reason)).toEqual(['2 of 2 parts accepted: 2 reviewed by reading the change. The combined checks passed.']);
   expect(await git('log', '-1', '--format=%B', String(delivered.branch)))
@@ -147,6 +151,22 @@ it('builds an approved plan\'s parts at once, checks and reviews each, and deliv
   const manifestId = conductor().parts.p1!.manifestId;
   await expect(call('review_verdict', { roomId: room.id, manifestId, verdict: 'accept', reason: 'Late.' }, agentOf(lead))).rejects.toMatchObject({ code: 'reviewer' });
   await expect(call('review_verdict', { roomId: room.id, manifestId, verdict: 'accept', reason: 'Mine.' }, owner)).rejects.toMatchObject({ code: 'agent_required' });
+}, 120000);
+
+it('builds a code change with no discussion, the lead planning from the project, and plans one after a single round', async () => {
+  await open({}, { discussionRounds: 0 });
+  await finished();
+  expect(tasks.filter((t) => /^Round (one|two)/.test(t.task))).toHaveLength(0);
+  expect(asked('codex', 'plan_submit')[0]!.task).toMatch(/^This room has no discussion: .* If the room has a project folder, read it first/);
+  expect(events('discussion.round')).toHaveLength(0);
+  expect(result()).toMatchObject({ kind: 'build', branch: 'converoom/' + room.id.slice(0, 4) + '-change-the-files', tested: true });
+  expect(conductor().parts).toMatchObject({ p1: { status: 'accepted' }, p2: { status: 'accepted' } });
+
+  tasks = [];
+  await open({}, { discussionRounds: 1 }, false);
+  expect(tasks.filter((t) => /^Round one/.test(t.task))).toHaveLength(3);
+  expect(tasks.filter((t) => /^Round two/.test(t.task))).toHaveLength(0);
+  expect(asked('codex', 'plan_submit')).toHaveLength(1);
 }, 120000);
 
 it('names the branch and its commit from a long Markdown goal by whole words', async () => {

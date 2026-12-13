@@ -1,0 +1,10 @@
+{
+  "name": "ledger",
+  "version": "1.0.0",
+  "description": "A small expense ledger.",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "test": "node --test"
+  }
+}

@@ -154,8 +154,8 @@ async function request(message) {
         : product === 'cursor' ? [{ id: scenario === 'api-only' ? 'cursor_api_key' : 'cursor_login', name: 'Cursor login' }] : [],
     } });
   } else if (message.method === 'authenticate') {
-    // As agy 1.5.22 did live: an authenticate call opens a browser sign-in and never answers in time.
-    if (product === 'antigravity') return;
+    // As agy 1.5.22 did live: an authenticate call opens a browser sign-in and never answers in time. Cursor does the same when signed out.
+    if (product === 'antigravity' || scenario === 'auth-hang') return;
     if (message.params.methodId !== nativeAuth)
       throw new Error('Non-native authentication selected');
     authenticated = true; send({ id: message.id, result: {} });
@@ -305,6 +305,16 @@ async function request(message) {
       } } });
       send({ id: message.id, result: { stopReason: 'end_turn' } }); return;
     }
+    if (scenario === 'narrated') {
+      // As Cursor's agent does: a working note, a tool call, then the answer in two chunks.
+      const update = (u) => send({ method: 'session/update', params: { sessionId: 'fixture-session', update: u } });
+      update({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'I will read the files first.' } });
+      update({ sessionUpdate: 'tool_call', toolCallId: 'read-1', title: 'Read words.js', kind: 'read', status: 'pending' });
+      update({ sessionUpdate: 'tool_call_update', toolCallId: 'read-1', status: 'completed' });
+      update({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'Approach: ' } });
+      update({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'one module.' } });
+      send({ id: message.id, result: { stopReason: 'end_turn' } }); return;
+    }
     if (scenario === 'output-limit') {
       for (let n = 0; n < 5; n++) send({ method: 'session/update', params: { sessionId: 'fixture-session', update: {
         sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: '中'.repeat(131072) },
@@ -318,10 +328,12 @@ async function request(message) {
       send({ id: message.id, error: { code: Number(scenario.slice(13)), message: 'Fixture prompt rejection' } }); return;
     }
     // As agy 1.5.22 asks before it calls a tool on an MCP server it was given; the scenario carries the tool's name.
-    if (scenario?.startsWith('mcp-tool:')) {
-      const name = scenario.slice(9);
+    if (scenario?.startsWith('mcp-tool:') || scenario?.startsWith('mcp-title:')) {
+      // Cursor names the tool only in its title, as <server>-<tool>: <tool>.
+      const titled = scenario.startsWith('mcp-title:'), name = scenario.slice(titled ? 10 : 9);
       const answer = await ask('session/request_permission', { sessionId: 'fixture-session',
-        toolCall: { toolCallId: 'tool-2', title: 'Run ' + name, kind: 'other', name, status: 'pending', rawInput: { roomId: 'fixture-room', toolSummary: 'Use a room tool' } },
+        toolCall: titled ? { toolCallId: 'tool-2', title: name, kind: 'other', status: 'pending', rawInput: {} }
+          : { toolCallId: 'tool-2', title: 'Run ' + name, kind: 'other', name, status: 'pending', rawInput: { roomId: 'fixture-room', toolSummary: 'Use a room tool' } },
         options: [{ optionId: 'allow', name: 'Allow', kind: 'allow_once' }, { optionId: 'deny', name: 'Deny', kind: 'reject_once' }],
       });
       send({ method: 'session/update', params: { sessionId: 'fixture-session', update: {
