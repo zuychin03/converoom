@@ -21,11 +21,14 @@ const model = !s.model || !names.length || names.includes(s.model) ? s.model : n
 if (!model) throw new Error(`Antigravity lists neither ${s.model} nor ${s.model}-${s.effort}: ${names.filter((n) => n.startsWith(String(s.model).split('-')[0])).join(', ')}`);
 
 // Antigravity's print mode refuses every command, and a refused command ends it with no answer (seen in the P3 rehearsal), so the
-// changes go in the prompt. Agent settings folders are left out, as blind.mjs leaves them out of the copies it scores.
-const status = git(run.project, ['status', '--porcelain=v1', '-uall']);
-const added = status.split('\n').filter((l) => l.startsWith('?? ')).map((l) => l.slice(3).replace(/^"|"$/g, ''))
-  .filter((file) => !/^(\.claude|\.cursor|\.gemini|\.agents|node_modules)\//.test(file));
-const changes = ['$ git status --short', status || '(nothing)', '', `$ git diff ${run.baseCommit}`, git(run.project, ['diff', run.baseCommit]) || '(no changes to tracked files)',
+// changes go in the prompt. Agent settings folders are left out, as blind.mjs leaves them out of the copies it scores, from the
+// status lines too: a global Git ignore hides them on one machine and lists them on another.
+// git() trims its output, so the first line may have lost the leading space of its two-letter status.
+const pathOf = (line) => line.replace(/^[ MTADRCU?!]{1,2} /, '').replace(/^"|"$/g, '');
+const status = git(run.project, ['status', '--porcelain=v1', '-uall']).split('\n')
+  .filter((l) => l && !/^(\.claude|\.cursor|\.gemini|\.agents|node_modules)\//.test(pathOf(l)));
+const added = status.filter((l) => l.startsWith('?? ')).map(pathOf);
+const changes = ['$ git status --short', status.join('\n') || '(nothing)', '', `$ git diff ${run.baseCommit}`, git(run.project, ['diff', run.baseCommit]) || '(no changes to tracked files)',
   ...added.flatMap((file) => ['', `New file ${file}:`, readFileSync(join(run.project, file), 'utf8')])].join('\n');
 const fill = (name, values) => readFileSync(join(BENCH, 'prompts', name), 'utf8').replace(/\{\{(\w+)\}\}/g, (_, key) => values[key]);
 const prompt = fill('review.md', { BASE: run.baseCommit, BRIEF: readFileSync(join(run.dir, 'TASK.md'), 'utf8').trim(), CHANGES: changes });
