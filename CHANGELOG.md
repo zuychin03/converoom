@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.7.1 (Windows preview, 16/12/2026)
+
+Dependencies are updated so `npm audit` reports no known vulnerabilities. 0.7.0's dependency tree had advisories in 11 packages, one of them critical, all in packages that other packages bring in. None was reached in a way that mattered. The critical one, in `cross-spawn`, is used only by the MCP SDK's stdio client, which Converoom does not use, and Converoom starts agents without a shell. Two were on a live path but limited: `zod`, which checks every incoming message under a 64 KB body limit, and `@hono/node-server`, which the shared room endpoint reaches only after sign-in. Fastify is now 5.12.9 and `@fastify/static` 11.0.0, whose new dotfile default Converoom already overrides. Nothing else changes, and rooms carry over from 0.5.0 and later.
+
+For contributors: the advisories in the development tools are cleared too.
+
 ## 0.7.0 (Windows preview, 15/12/2026)
 
 You choose how much discussion comes before the plan. The new-room form has Discussion beside Plan approval: Two rounds, as before, One round, or None. It starts at Two rounds for every new room and is not remembered. With One round each agent gives its view once and the lead plans from those views; round one no longer tells the agents they will answer the others. With None the lead reads the project folder, if there is one, and writes the plan on its own, and the room page shows the Discuss stage as skipped. A chat can ask for the same with `discussionRounds` (0, 1 or 2) on `room_open`. A debate always has two rounds, and a room made before this version keeps two. The Markdown export says how much discussion a room had, and a room of one round that stops at its plan turn asks for the plan again with the views it has, instead of running round one again.

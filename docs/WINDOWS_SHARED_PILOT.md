@@ -1,6 +1,6 @@
 # Windows V1.1 private-room pilot
 
-15/12/2026. Package 0.7.0, Windows 11 x64, Node 24.14 or later. The real two-machine pilot is pending. Local tests use an isolated TLS fixture and protocol stand-ins; they do not prove vendor acceptance or an installed Tailscale proxy. From 0.5.0 a shared room is a room that runs itself from a goal, and a participant's agent takes part in its discussion and its review. That flow has not run on two machines or with real agents.
+16/12/2026. Package 0.7.1, Windows 11 x64, Node 24.14 or later. The real two-machine pilot is pending. Local tests use an isolated TLS fixture and protocol stand-ins; they do not prove vendor acceptance or an installed Tailscale proxy. From 0.5.0 a shared room is a room that runs itself from a goal, and a participant's agent takes part in its discussion and its review. That flow has not run on two machines or with real agents.
 
 ## Host setup
 

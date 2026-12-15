@@ -199,7 +199,7 @@ Apache License
    limitations under the License.
 ```
 
-## @fastify/static@10.1.5
+## @fastify/static@11.0.0
 
 Licence: MIT
 
@@ -283,7 +283,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ```
 
-## @fastify/send@4.1.1
+## @fastify/send@4.2.1
 
 Licence: MIT
 
@@ -680,7 +680,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ```
 
-## glob@13.0.6
+## glob@14.0.9
 
 Licence: BlueOak-1.0.0
 
@@ -750,7 +750,7 @@ will be liable to anyone for any damages related to this
 software or this license, under any kind of legal claim.***
 ```
 
-## minimatch@10.2.6
+## minimatch@11.0.13
 
 Licence: BlueOak-1.0.0
 
@@ -812,7 +812,69 @@ will be liable to anyone for any damages related to this
 software or this license, under any kind of legal claim._**
 ```
 
-## brace-expansion@5.0.12
+## @isaacs/nonrecursive-glob-match@1.1.0
+
+Licence: BlueOak-1.0.0
+
+```text
+# Blue Oak Model License
+
+Version 1.0.0
+
+## Purpose
+
+This license gives everyone as much permission to work with
+this software as possible, while protecting contributors
+from liability.
+
+## Acceptance
+
+In order to receive this license, you must agree to its
+rules.  The rules of this license are both obligations
+under that agreement and conditions to your license.
+You must not do anything with this software that triggers
+a rule that you cannot or will not follow.
+
+## Copyright
+
+Each contributor licenses you to do everything with this
+software that would otherwise infringe that contributor's
+copyright in it.
+
+## Notices
+
+You must ensure that everyone who gets a copy of
+any part of this software from you, with or without
+changes, also gets the text of this license or a link to
+<https://blueoakcouncil.org/license/1.0.0>.
+
+## Excuse
+
+If anyone notifies you in writing that you have not
+complied with [Notices](#notices), you can keep your
+license by taking all practical steps to comply within 30
+days after the notice.  If you do not do so, your license
+ends immediately.
+
+## Patent
+
+Each contributor licenses you to do everything with this
+software that would otherwise infringe any patent claims
+they can license or become able to license.
+
+## Reliability
+
+No contributor can revoke this license.
+
+## No Liability
+
+***As far as the law allows, this software comes as is,
+without any warranty or condition, and no contributor
+will be liable to anyone for any damages related to this
+software or this license, under any kind of legal claim.***
+```
+
+## brace-expansion@5.1.4
 
 Licence: MIT
 
@@ -934,7 +996,7 @@ will be liable to anyone for any damages related to this
 software or this license, under any kind of legal claim.***
 ```
 
-## path-scurry@2.0.2
+## path-scurry@3.0.3
 
 Licence: BlueOak-1.0.0
 
@@ -996,7 +1058,7 @@ will be liable to anyone for any damages related to this
 software or this license, under any kind of legal claim.***
 ```
 
-## lru-cache@11.5.3
+## lru-cache@11.6.0
 
 Licence: BlueOak-1.0.0
 
@@ -1386,7 +1448,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ```
 
-## @hono/node-server@2.1.3
+## @hono/node-server@2.1.13
 
 Licence: MIT
 
@@ -1470,7 +1532,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ```
 
-## fast-uri@3.1.8
+## fast-uri@3.1.9
 
 Licence: BSD-3-Clause
 
@@ -1706,7 +1768,7 @@ TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE
 SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 ```
 
-## cross-spawn@7.0.6
+## cross-spawn@7.1.2
 
 Licence: MIT
 
@@ -2064,7 +2126,7 @@ TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE
 SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 ```
 
-## body-parser@2.3.0
+## body-parser@2.4.0
 
 Licence: MIT
 
@@ -2291,7 +2353,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
 THE SOFTWARE.
 ```
 
-## qs@6.16.0
+## qs@6.17.2
 
 Licence: BSD-3-Clause
 
@@ -3531,7 +3593,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ```
 
-## ip-address@10.7.3
+## ip-address@10.7.7
 
 Licence: MIT
 
@@ -3557,7 +3619,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
 THE SOFTWARE.
 ```
 
-## hono@4.13.13
+## hono@4.13.27
 
 Licence: MIT
 
@@ -3705,7 +3767,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ```
 
-## zod@4.6.5
+## zod@4.6.7
 
 Licence: MIT
 
@@ -3799,7 +3861,7 @@ The above copyright notice and this permission notice shall be included in all c
 THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 ```
 
-## fastify@5.12.5
+## fastify@5.12.9
 
 Licence: MIT
 
@@ -3855,7 +3917,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ```
 
-## fast-uri@4.2.1
+## fast-uri@4.2.4
 
 Licence: BSD-3-Clause
 
@@ -4222,7 +4284,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ```
 
-## find-my-way@9.9.0
+## find-my-way@9.10.2
 
 Licence: MIT
 
@@ -4282,7 +4344,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 ```
 
-## safe-regex2@5.1.1
+## safe-regex2@5.1.2
 
 Licence: MIT
 
@@ -4310,7 +4372,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ```
 
-## ret@0.5.0
+## ret@0.5.1
 
 Licence: MIT
 

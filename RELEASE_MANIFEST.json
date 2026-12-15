@@ -3,11 +3,11 @@
   "assets": [
     {
       "path": "dist/cli.js",
-      "sha256": "f3ba5fd770a81497c00079ef8959ca489063c3b81f28e3a1249a967193645358"
+      "sha256": "06c9a49099a0501a9bdc55748bf47ffccc7ade5ec28ee08f4e95fbed3938edd7"
     },
     {
       "path": "dist/cli.js.map",
-      "sha256": "2ad5025627941e96def08d47bc7419c7d06dc847d52ef2aba8e890d771af1752"
+      "sha256": "a9f5a7391dc82d66cf382678df87c07ec2342d96396bc5904ecbe94165950973"
     },
     {
       "path": "dist/cursor-hook.js",
@@ -19,11 +19,11 @@
     },
     {
       "path": "dist/server.js",
-      "sha256": "46e705bdcdaed18703a34fdeb0677c10a6d41416cfff63ac341a288b2d9b68ac"
+      "sha256": "a32ac6a03a07526b26b6374a60362174b656ce0ab74595c535e75c13bb51d8b6"
     },
     {
       "path": "dist/server.js.map",
-      "sha256": "19fe09261ad443d1d8043b9b7c6602272002d2787c53d0970fbff25ae47530ea"
+      "sha256": "0bcfb97b384706dd32d77f878aa8b58db98938b0bf1b58fd35d6324536edd1ee"
     },
     {
       "path": "dist/ui/assets/hubot-sans-latin-ext-wdth-normal-BuZvgPRv.woff2",
@@ -91,19 +91,19 @@
     },
     {
       "path": "README.md",
-      "sha256": "fb230950daac896333bd585febbf35dc2a4d0f98a6c649a3130a9f09a8f57f59"
+      "sha256": "ddd3028d4ed62518b03ad5c9906d673ffb02cb7155624ff0f386c89ef1facfa9"
     },
     {
       "path": "docs/WINDOWS_SHARED_PILOT.md",
-      "sha256": "eb7abd9bc72c8b972761b090a55d8329b504f186a7f2b9d28fe5a89b78b87f9b"
+      "sha256": "de8131a3dac3d091abd156f8437137b9c6b18523f428d2805823b1a449e125cd"
     },
     {
       "path": "docs/PREVIEW_ACCEPTANCE.md",
-      "sha256": "01d76855d2f130c254cecdf48db6aceb9692c7d16dabf9e07560bb9be5054bd9"
+      "sha256": "355439e0092012eea6f28c6013f9e5a5310fda2840e7f4b332006377a71c49aa"
     },
     {
       "path": "docs/AGENT_SUPPORT.md",
-      "sha256": "31f029952993d047f0d6af7a44fafabc4e957a6a51bc95d72ea43fd68726ee18"
+      "sha256": "721f3bebdb3c53ebd8df39deef2a6d6c8437596a974420e57e4b91aca0beaafb"
     },
     {
       "path": "docs/REQUIREMENT_MATRIX.md",
@@ -111,7 +111,7 @@
     },
     {
       "path": "docs/WINDOWS_INSTALL.md",
-      "sha256": "0a09781095c59cdddea2cf95c367ef93e4b657d0b4c6e2aa8429e77deacf335a"
+      "sha256": "1ebba0f0f5adef6ac9f22e94b221d6b7f8e1cd393d3f36c2218165c0565ed6f7"
     },
     {
       "path": "scripts/install-windows.ps1",
@@ -122,9 +122,9 @@
       "sha256": "699eace9c7854fc1317f26009c59387a9f2f5df6820c6ffe7d7c02b6a4f54fb7"
     }
   ],
-  "version": "0.7.0",
-  "date": "15/12/2026",
-  "status": "Windows 0.7.0 preview; live vendor acceptance, the benchmark, the real shared-room pilot and mandatory acceptance gates remain open",
+  "version": "0.7.1",
+  "date": "16/12/2026",
+  "status": "Windows 0.7.1 preview; live vendor acceptance, the benchmark, the real shared-room pilot and mandatory acceptance gates remain open",
   "supportedPreview": {
     "os": "Windows 11",
     "arch": "x64",
@@ -135,7 +135,7 @@
     ]
   },
   "lockfile": "npm-shrinkwrap.json",
-  "lockfileSha256": "cc9e53a1eb82f595acb57ad0fd83d0d9b2c68aa938d04232ae46782969c693ff",
+  "lockfileSha256": "911b2bde2a2b106906df15459342956d6fd4f400c66124d3ad49fcc0f893ccf6",
   "native": [
     {
       "path": "native/bin/win32-x64/converoom-supervisor.exe",
@@ -249,7 +249,7 @@
     },
     {
       "name": "@fastify/send",
-      "version": "4.1.1",
+      "version": "4.2.1",
       "license": "MIT",
       "noticeStatus": "included licence text",
       "notices": [
@@ -261,7 +261,7 @@
     },
     {
       "name": "@fastify/static",
-      "version": "10.1.5",
+      "version": "11.0.0",
       "license": "MIT",
       "noticeStatus": "included licence text",
       "notices": [
@@ -309,13 +309,25 @@
     },
     {
       "name": "@hono/node-server",
-      "version": "2.1.3",
+      "version": "2.1.13",
       "license": "MIT",
       "noticeStatus": "included licence text",
       "notices": [
         {
           "name": "LICENSE",
           "sha256": "6895190430d809c4c57a7582ecc2f99acbc2ea39a5dfad20262a41d5b3e91733"
+        }
+      ]
+    },
+    {
+      "name": "@isaacs/nonrecursive-glob-match",
+      "version": "1.1.0",
+      "license": "BlueOak-1.0.0",
+      "noticeStatus": "included licence text",
+      "notices": [
+        {
+          "name": "LICENSE.md",
+          "sha256": "8a1af140fdfbf5afd3df27f7e662f989c5b963a300020dfafce42033cae9e004"
         }
       ]
     },
@@ -453,7 +465,7 @@
     },
     {
       "name": "body-parser",
-      "version": "2.3.0",
+      "version": "2.4.0",
       "license": "MIT",
       "noticeStatus": "included licence text",
       "notices": [
@@ -465,7 +477,7 @@
     },
     {
       "name": "brace-expansion",
-      "version": "5.0.12",
+      "version": "5.1.4",
       "license": "MIT",
       "noticeStatus": "included licence text",
       "notices": [
@@ -609,7 +621,7 @@
     },
     {
       "name": "cross-spawn",
-      "version": "7.0.6",
+      "version": "7.1.2",
       "license": "MIT",
       "noticeStatus": "included licence text",
       "notices": [
@@ -849,7 +861,7 @@
     },
     {
       "name": "fast-uri",
-      "version": "3.1.8",
+      "version": "3.1.9",
       "license": "BSD-3-Clause",
       "noticeStatus": "included licence text",
       "notices": [
@@ -861,7 +873,7 @@
     },
     {
       "name": "fast-uri",
-      "version": "4.2.1",
+      "version": "4.2.4",
       "license": "BSD-3-Clause",
       "noticeStatus": "included licence text",
       "notices": [
@@ -873,7 +885,7 @@
     },
     {
       "name": "fastify",
-      "version": "5.12.5",
+      "version": "5.12.9",
       "license": "MIT",
       "noticeStatus": "included licence text",
       "notices": [
@@ -921,7 +933,7 @@
     },
     {
       "name": "find-my-way",
-      "version": "9.9.0",
+      "version": "9.10.2",
       "license": "MIT",
       "noticeStatus": "included licence text",
       "notices": [
@@ -993,7 +1005,7 @@
     },
     {
       "name": "glob",
-      "version": "13.0.6",
+      "version": "14.0.9",
       "license": "BlueOak-1.0.0",
       "noticeStatus": "included licence text",
       "notices": [
@@ -1041,7 +1053,7 @@
     },
     {
       "name": "hono",
-      "version": "4.13.13",
+      "version": "4.13.27",
       "license": "MIT",
       "noticeStatus": "included licence text",
       "notices": [
@@ -1089,7 +1101,7 @@
     },
     {
       "name": "ip-address",
-      "version": "10.7.3",
+      "version": "10.7.7",
       "license": "MIT",
       "noticeStatus": "included licence text",
       "notices": [
@@ -1209,7 +1221,7 @@
     },
     {
       "name": "lru-cache",
-      "version": "11.5.3",
+      "version": "11.6.0",
       "license": "BlueOak-1.0.0",
       "noticeStatus": "included licence text",
       "notices": [
@@ -1305,7 +1317,7 @@
     },
     {
       "name": "minimatch",
-      "version": "10.2.6",
+      "version": "11.0.13",
       "license": "BlueOak-1.0.0",
       "noticeStatus": "included licence text",
       "notices": [
@@ -1449,7 +1461,7 @@
     },
     {
       "name": "path-scurry",
-      "version": "2.0.2",
+      "version": "3.0.3",
       "license": "BlueOak-1.0.0",
       "noticeStatus": "included licence text",
       "notices": [
@@ -1557,7 +1569,7 @@
     },
     {
       "name": "qs",
-      "version": "6.16.0",
+      "version": "6.17.2",
       "license": "BSD-3-Clause",
       "noticeStatus": "included licence text",
       "notices": [
@@ -1653,7 +1665,7 @@
     },
     {
       "name": "ret",
-      "version": "0.5.0",
+      "version": "0.5.1",
       "license": "MIT",
       "noticeStatus": "included licence text",
       "notices": [
@@ -1701,7 +1713,7 @@
     },
     {
       "name": "safe-regex2",
-      "version": "5.1.1",
+      "version": "5.1.2",
       "license": "MIT",
       "noticeStatus": "included licence text",
       "notices": [
@@ -2025,7 +2037,7 @@
     },
     {
       "name": "zod",
-      "version": "4.6.5",
+      "version": "4.6.7",
       "license": "MIT",
       "noticeStatus": "included licence text",
       "notices": [

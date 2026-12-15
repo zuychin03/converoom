@@ -42,6 +42,8 @@ async function fixture(onPairingCode?: (code: string) => void) {
     pairingCode: 'local-pair-code',
     controlToken: 'installation-fixture-token',
     onPairingCode,
+    // The stand-in store has no transaction, so the wake timer stays off.
+    wakeTickMs: 0,
   });
   cleanup.push(() => server.close());
   const headers = { host: new URL(server.url).host, origin: server.url };

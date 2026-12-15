@@ -160,7 +160,7 @@ export async function startManaged(
     };
     try {
       await rpc.request('initialize', {
-        clientInfo: { name: 'converoom', version: '0.7.0' },
+        clientInfo: { name: 'converoom', version: '0.7.1' },
         capabilities: { experimentalApi: false },
       });
       rpc.notify('initialized');
