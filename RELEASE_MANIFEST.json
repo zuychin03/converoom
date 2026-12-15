@@ -3,11 +3,11 @@
   "assets": [
     {
       "path": "dist/cli.js",
-      "sha256": "8506980204cb252d1f0f74a86e29ea515b4abd058c2bc0bfc032e4725f28bec1"
+      "sha256": "f3ba5fd770a81497c00079ef8959ca489063c3b81f28e3a1249a967193645358"
     },
     {
       "path": "dist/cli.js.map",
-      "sha256": "0c6f95fe8b2e8940dfd1e95c7209d041bac49112e7d926e62c4848ef171ca895"
+      "sha256": "2ad5025627941e96def08d47bc7419c7d06dc847d52ef2aba8e890d771af1752"
     },
     {
       "path": "dist/cursor-hook.js",
@@ -19,11 +19,11 @@
     },
     {
       "path": "dist/server.js",
-      "sha256": "2b6f62e65bf8bd5c6a5caadb379073aea1b9fc12eb40001aee296579832f47cc"
+      "sha256": "46e705bdcdaed18703a34fdeb0677c10a6d41416cfff63ac341a288b2d9b68ac"
     },
     {
       "path": "dist/server.js.map",
-      "sha256": "86f1ac06612aee155b8c06fbe7c13961965a3a21fe35eeecdf22f4f7c436abb5"
+      "sha256": "19fe09261ad443d1d8043b9b7c6602272002d2787c53d0970fbff25ae47530ea"
     },
     {
       "path": "dist/ui/assets/hubot-sans-latin-ext-wdth-normal-BuZvgPRv.woff2",
@@ -91,27 +91,27 @@
     },
     {
       "path": "README.md",
-      "sha256": "8ad317274bf99abae7150e795e272890bd566a875d00b4513607e9a2c25e9a15"
+      "sha256": "fb230950daac896333bd585febbf35dc2a4d0f98a6c649a3130a9f09a8f57f59"
     },
     {
       "path": "docs/WINDOWS_SHARED_PILOT.md",
-      "sha256": "a6199100efe60e2f679018e434a96c11c55c1c953cce9a1f0cc4e7f029c14428"
+      "sha256": "eb7abd9bc72c8b972761b090a55d8329b504f186a7f2b9d28fe5a89b78b87f9b"
     },
     {
       "path": "docs/PREVIEW_ACCEPTANCE.md",
-      "sha256": "3fbb3e829a6cc45a549337806c7a1e7b626a7aa53e76a37e77f7d45810373b6f"
+      "sha256": "01d76855d2f130c254cecdf48db6aceb9692c7d16dabf9e07560bb9be5054bd9"
     },
     {
       "path": "docs/AGENT_SUPPORT.md",
-      "sha256": "402813a993ea5947f3e1f84a3db8243db0381718f991a01d4b9eaa1461b9d1ad"
+      "sha256": "31f029952993d047f0d6af7a44fafabc4e957a6a51bc95d72ea43fd68726ee18"
     },
     {
       "path": "docs/REQUIREMENT_MATRIX.md",
-      "sha256": "fa3cd014c389b44ee5993c4922abe6738446c4b9e039175fbb8134072e815883"
+      "sha256": "96ec7bb913a043bc645ef470ec9418dae3e33ce26d7b32d27882ca3dc0e8179e"
     },
     {
       "path": "docs/WINDOWS_INSTALL.md",
-      "sha256": "4fe1747c99f264f71e856bf3f0e536d49f2d632eaec22fb7cb65c3bd24964617"
+      "sha256": "0a09781095c59cdddea2cf95c367ef93e4b657d0b4c6e2aa8429e77deacf335a"
     },
     {
       "path": "scripts/install-windows.ps1",
@@ -122,9 +122,9 @@
       "sha256": "699eace9c7854fc1317f26009c59387a9f2f5df6820c6ffe7d7c02b6a4f54fb7"
     }
   ],
-  "version": "0.6.0",
-  "date": "11/12/2026",
-  "status": "Windows 0.6.0 preview; live vendor acceptance, the real shared-room pilot and mandatory acceptance gates remain open",
+  "version": "0.7.0",
+  "date": "15/12/2026",
+  "status": "Windows 0.7.0 preview; live vendor acceptance, the benchmark, the real shared-room pilot and mandatory acceptance gates remain open",
   "supportedPreview": {
     "os": "Windows 11",
     "arch": "x64",
@@ -135,7 +135,7 @@
     ]
   },
   "lockfile": "npm-shrinkwrap.json",
-  "lockfileSha256": "6afd4e0474e4241897b759942377dcc4e898efd4189d7a1d1df341d35b876ad7",
+  "lockfileSha256": "cc9e53a1eb82f595acb57ad0fd83d0d9b2c68aa938d04232ae46782969c693ff",
   "native": [
     {
       "path": "native/bin/win32-x64/converoom-supervisor.exe",

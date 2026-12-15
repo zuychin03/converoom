@@ -1,10 +1,10 @@
 # Windows preview acceptance
 
-10/12/2026. Converoom 0.6.0 is a Windows preview. Since 0.5.0 a room runs itself from a goal, and the owner approves its plan; 0.6.0 makes its results more honest and passed a live gate with real agents. It is not full V1, V1.1 or V1.2 certification. The public [requirement matrix](REQUIREMENT_MATRIX.md) preserves all 97 requirements and the remaining gates, with a note on which of them 0.5.0 replaces or changes. The full implementation specification is local-only. Sections from earlier previews are kept below as history.
+15/12/2026. Converoom 0.7.0 is a Windows preview. Since 0.5.0 a room runs itself from a goal, and the owner approves its plan; 0.6.0 made its results more honest and passed a live gate with real agents, and 0.7.0 lets the owner choose how much discussion comes before the plan. It is not full V1, V1.1 or V1.2 certification. The public [requirement matrix](REQUIREMENT_MATRIX.md) preserves all 97 requirements and the remaining gates, with a note on which of them 0.5.0 replaces or changes. The full implementation specification is local-only. Sections from earlier previews are kept below as history.
 
 ## 0.7.0 live coverage, 12/12/2026 to 13/12/2026
 
-0.7.0 is not released. Its work ran with real agents on a test installation with its own data folder, built from the working tree, which still reports version 0.6.0. The projects were two copies of wordtools, the benchmark's first task, whose `npm test` runs `node --test`. The agents were Claude Code 2.1.319, Cursor 2026.07.23-e383d2b and Antigravity 1.5.22.
+0.7.0 is the Windows preview of 15/12/2026. On 12/12 and 13/12/2026 its work ran with real agents on a test installation with its own data folder, built from the working tree, which still reported version 0.6.0. The projects were two copies of wordtools, the benchmark's first task, whose `npm test` runs `node --test`. The agents were Claude Code 2.1.319, Cursor 2026.07.23-e383d2b and Antigravity 1.5.22.
 
 Room BCEA, a code change opened from a chat, ran from 02:05 to 02:28 AEDT in 8 turns. The owner's Claude Code chat, connected to the test installation for this project only, called `room_open` with one round of discussion, Claude Code as lead and Cursor, and the plan waiting for the owner. This is the first room opened from a chat in the new flow, the first with one round, and the first with Cursor as a managed seat.
 

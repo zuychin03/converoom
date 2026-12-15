@@ -1,10 +1,10 @@
 # Windows installation bundle
 
-10/12/2026. Windows 11 x64 preview, package 0.6.0. Use 64-bit Windows PowerShell 5.1 or PowerShell 7. The default installer installs Converoom, a private Node 26.13.0 runtime, missing Git and Tailscale, and Codex when missing. No existing Node, npm, repository checkout, native compiler or application build is needed.
+15/12/2026. Windows 11 x64 preview, package 0.7.0. Use 64-bit Windows PowerShell 5.1 or PowerShell 7. The default installer installs Converoom, a private Node 26.13.0 runtime, missing Git and Tailscale, and Codex when missing. No existing Node, npm, repository checkout, native compiler or application build is needed.
 
 ## Install in one run
 
-Download `converoom-0.6.0-windows-x64.zip` from the [0.6.0 release](https://github.com/zuychin03/converoom/releases/tag/v0.6.0) and extract it into a local folder. For a development build, download the `converoom-windows-x64` artefact from a successful [Windows preview workflow](https://github.com/zuychin03/converoom/actions/workflows/windows-preview.yml) instead, check its source commit matches the version you want, and extract the artefact and the bundle zip inside it. Review this guide and `install.ps1`, then open PowerShell in the extracted bundle directory:
+Download `converoom-0.7.0-windows-x64.zip` from the [0.7.0 release](https://github.com/zuychin03/converoom/releases/tag/v0.7.0) and extract it into a local folder. For a development build, download the `converoom-windows-x64` artefact from a successful [Windows preview workflow](https://github.com/zuychin03/converoom/actions/workflows/windows-preview.yml) instead, check its source commit matches the version you want, and extract the artefact and the bundle zip inside it. Review this guide and `install.ps1`, then open PowerShell in the extracted bundle directory:
 
 ```powershell
 powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\install.ps1
@@ -37,7 +37,7 @@ Useful options:
 
 Stop the runtime, then run a newer bundle's `install.ps1` the same way. When another version is already installed it runs `converoom upgrade`. That backs up room data under `backups`, points the launcher and agent registrations at the new version and keeps the previous one for `converoom recover --rollback`. An older bundle is refused. See the [README](../README.md#upgrade-recover-and-uninstall) for recover.
 
-An upgrade from 0.5.0 keeps your rooms. An upgrade from a version before 0.5.0 starts with no rooms. Before you run that one, finish or write out anything you still need from your rooms, for example with `converoom export ROOM_ID --output room.md`, because 0.5.0 and later do not show them. That upgrade then does this:
+An upgrade from 0.5.0 or later keeps your rooms. An upgrade from a version before 0.5.0 starts with no rooms. Before you run that one, finish or write out anything you still need from your rooms, for example with `converoom export ROOM_ID --output room.md`, because 0.5.0 and later do not show them. That upgrade then does this:
 
 1. It backs up the old store, `converoom.sqlite`, and the artefacts under `backups`.
 2. It creates a new store, `converoom2.sqlite`, in the same data folder, with your identity as owner, the credentials of your connected agents and your settings. Connected agents keep working.

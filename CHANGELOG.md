@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.7.0 (unreleased)
+## 0.7.0 (Windows preview, 15/12/2026)
 
 You choose how much discussion comes before the plan. The new-room form has Discussion beside Plan approval: Two rounds, as before, One round, or None. It starts at Two rounds for every new room and is not remembered. With One round each agent gives its view once and the lead plans from those views; round one no longer tells the agents they will answer the others. With None the lead reads the project folder, if there is one, and writes the plan on its own, and the room page shows the Discuss stage as skipped. A chat can ask for the same with `discussionRounds` (0, 1 or 2) on `room_open`. A debate always has two rounds, and a room made before this version keeps two. The Markdown export says how much discussion a room had, and a room of one round that stops at its plan turn asks for the plan again with the views it has, instead of running round one again.
 
@@ -8,7 +8,7 @@ Cursor works as a managed seat. In its first live room Cursor built one part and
 
 The lead's result names the branch. A code change room's lead is now told that the accepted work is one commit on a new local branch and that your folder is unchanged. Before, a lead could guess that nothing was committed. The lead is also told each check Converoom ran on the combined parts and its outcome, so the result no longer says a check was only run by the agent that built a part.
 
-For contributors: the benchmark kit in `bench/` now holds three tasks for the 0.7.0 benchmark, with hidden tests that stay out of Git until every counted run is scored, and scripts to prepare a run, time the owner's own minutes with a stopwatch that saves each start and pause, ask Antigravity for a review, collect time (and how much of it waited for the owner), turns and tokens from the agents' own records and a room's export, score runs blind and print the table. `decide.mjs` applies the rules fixed before the runs: which cells to repeat, the default discussion depth, and whether the integration repair bar is met. The hidden tests' SHA-256 hashes are in `bench/FROZEN.json`, recorded on 13/12/2026 before the first counted run. A rehearsal on the kit's own task checked the kit end to end on 13/12/2026; no counted run has been made yet.
+For contributors: the benchmark kit in `bench/` now holds three tasks for the benchmark, with hidden tests that stay out of Git until every counted run is scored, and scripts to prepare a run, time the owner's own minutes with a stopwatch that saves each start and pause, ask Antigravity for a review, collect time (and how much of it waited for the owner), turns and tokens from the agents' own records and a room's export, score runs blind and print the table. `decide.mjs` applies the rules fixed before the runs: which cells to repeat, the default discussion depth, and whether the integration repair bar is met. The hidden tests' SHA-256 hashes are in `bench/FROZEN.json`, recorded on 13/12/2026 before the first counted run. A rehearsal on the kit's own task checked the kit end to end on 13/12/2026; no counted run has been made yet. The counted runs were planned for this version and now come before 1.0, so Discussion still starts at Two rounds and the choice of default waits for their results.
 
 ## 0.6.0 (Windows preview, 11/12/2026)
 

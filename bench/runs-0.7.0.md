@@ -1,10 +1,12 @@
-# 0.7.0 benchmark run sheet
+# Benchmark run sheet
+
+Planned in 0.7.0 and moved to before 1.0 on 15/12/2026, so the counted runs measure a build close to 1.0.
 
 The rules are in [README.md](README.md). One task a day where your subscriptions allow. Tick a run when it is collected.
 
 ## Before the first counted run
 
-- [ ] P1 to P3 are committed, the test installation runs from that commit with its own data folder, and this repository stays at that commit until the last run.
+- [ ] The build to measure is committed, the test installation runs from that commit with its own data folder, and this repository stays at that commit until the last run.
 - [ ] `settings.json` in the bench root fixes each product's model and effort for every arm, with the test installation's data folder, for example `{ "claude": { "model": "claude-opus-5-5", "effort": "high" }, "antigravity": { "model": "gemini-4-neon", "effort": "high" }, "converoom": { "dataDir": "C:\\...\\data" } }`. Use the names `prepare.mjs` prints in the New room form.
 - [ ] In the test installation, Settings, Limits for new rooms: Room time limit 1 hour; Turn limit and Rework rounds at their defaults (60 minutes and 2).
 - [ ] Antigravity keeps no memory across conversations: `%USERPROFILE%\.gemini\antigravity-cli\knowledge` holds nothing but `knowledge.lock`.

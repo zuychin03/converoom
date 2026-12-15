@@ -6,7 +6,7 @@ This folder holds the kit for comparing three ways of doing the same coding task
 - **review**: Claude Code, then an Antigravity review that you ask for by hand and pass back to Claude Code once.
 - **room**: a Converoom room with a Code change result, Claude Code as lead and Antigravity as the second seat.
 
-Both products use the same model and effort in every arm, so a difference comes from the workflow. A Codex review is not measured. The kit is not part of the npm package. The 0.7.0 benchmark runs it as [runs-0.7.0.md](runs-0.7.0.md) lists, and its results go into `docs/BENCHMARK.md` whatever they show, with no claim of statistical significance.
+Both products use the same model and effort in every arm, so a difference comes from the workflow. A Codex review is not measured. The kit is not part of the npm package. The benchmark planned in 0.7.0, now set to run before 1.0, runs it as [runs-0.7.0.md](runs-0.7.0.md) lists, and its results go into `docs/BENCHMARK.md` whatever they show, with no claim of statistical significance.
 
 ## Tasks
 
