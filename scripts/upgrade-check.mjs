@@ -5,7 +5,7 @@
 import { spawn, execFile } from 'node:child_process';
 import { createHash, randomUUID } from 'node:crypto';
 import { existsSync } from 'node:fs';
-import { mkdir, mkdtemp, readFile, rename, rm, stat, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, realpath, rename, rm, stat, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
@@ -237,7 +237,8 @@ async function upgradeFrom(version, next, work, browser, step) {
   }
 }
 
-const work = await mkdtemp(join(tmpdir(), 'cvv-upgrade-')), results = [];
+// The real path: a CI runner spells its temp folder with an 8.3 short name, and Converoom registers the agents with the real one.
+const work = await realpath(await mkdtemp(join(tmpdir(), 'cvv-upgrade-'))), results = [];
 let browser;
 try {
   const given = resolve(options.bundle ?? JSON.parse(await readFile('.artifacts/windows-bundle/latest.json', 'utf8')).archive);
