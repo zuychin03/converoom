@@ -580,6 +580,16 @@ export function earlierRooms(state: Snapshot) {
   const earlier = record(record(state.about).earlier), rooms = num(earlier, 'rooms');
   return string(earlier, 'file') && rooms !== undefined ? { file: string(earlier, 'file'), rooms: plural(rooms, 'room') } : undefined;
 }
+export function lastBackup(state: Snapshot) {
+  const backup = record(record(state.about).backup), at = num(backup, 'at');
+  return string(backup, 'path') && at !== undefined ? { path: string(backup, 'path'), restore: string(backup, 'restore'),
+    when: new Date(at).toLocaleString('en-AU', { day: '2-digit', month: '2-digit', year: 'numeric', hour: '2-digit', minute: '2-digit' }) } : undefined;
+}
+// Why a closed room was closed, when what closed it gave a reason: a restore does, the owner's own Close room does not.
+export function closedReason(state: Snapshot, room: RecordData) {
+  const closing = roomEvents(state, string(room, 'id')).filter((e) => e.type === 'room.lifecycle' && ['completed', 'cancelled'].includes(string(data(e), 'lifecycle'))).at(-1);
+  return closing ? string(data(closing), 'reason') : '';
+}
 export const LIMIT_DEFAULTS = { maxTurnMs: 3600000, maxReworks: 2, maxDurationMs: null as number | null };
 export function limitsOf(state: Snapshot) {
   const saved = state.preferences[0] ?? {};

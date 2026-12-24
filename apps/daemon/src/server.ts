@@ -18,6 +18,7 @@ import {
 import { TOOL_DEFINITIONS, removedTool, validateToolArgs } from '../../../packages/mcp/src/tools.js';
 import { redactTransport } from '../../../packages/store/src/index.js';
 import { earlierStore } from '../../../packages/store/src/open.js';
+import { lastBackup } from '../../../packages/store/src/backup.js';
 import { MANAGED_TOOLS, type ManagedScope } from '../../../packages/mcp/src/managed.js';
 import { SHARED_READS, SHARED_WRITES } from '../../../packages/core/src/membership.js';
 import { READ_COMMANDS } from '../../../packages/core/src/index.js';
@@ -26,6 +27,7 @@ import { installationAuthority } from '../../../packages/core/src/audit.js';
 import type { SharedArtefact } from '../../../packages/shared/src/contracts.js';
 import { hash, humanIdentity, issueBridgeCredential, revokeBridgeCredential, secret } from './bridges.js';
 import { latestDiscovery } from '../../cli/src/discovery.js';
+import { restoreCommand } from '../../cli/src/support.js';
 import { preferencesFor, teamsFor } from '../../../packages/core/src/preferences.js';
 import { createWakeHub, SESSION_ID } from './wakes.js';
 import { createOpenCodeServer } from './opencode.js';
@@ -109,9 +111,10 @@ export function snapshot(runtime: Runtime, roomId?: string, ownerId?: string): R
   state.discovery = latestDiscovery(runtime.dataDir);
   // `shared` is where an invitation sends the other person: the shared listener's configured origin, or null while it is off.
   // `earlier` is there while the store of a version before 0.5.0 sits in the data folder: its file name and the rooms left in it.
-  const earlier = earlierStore(store, runtime.dataDir);
+  // `backup` is the last backup, with the command that restores it.
+  const earlier = earlierStore(store, runtime.dataDir), backup = lastBackup(store, runtime.dataDir);
   state.about = { version: VERSION, dataDir: resolve(runtime.dataDir), shared: runtime.core.shared ? { origin: runtime.core.shared.origin } : null,
-    ...(earlier ? { earlier } : {}) };
+    ...(earlier ? { earlier } : {}), ...(backup ? { backup: { ...backup, restore: restoreCommand(runtime.dataDir, backup.path) } } : {}) };
   // The caller's own defaults for new rooms and saved teams.
   state.preferences = ownerId ? redact(preferencesFor(store, ownerId)) : [];
   state.teams = ownerId ? redact(teamsFor(store, ownerId)) : [];

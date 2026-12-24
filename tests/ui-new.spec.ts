@@ -1,5 +1,9 @@
 import { test, expect, type APIRequestContext, type BrowserContext, type Page, type Route, type TestInfo } from '@playwright/test';
 import { AxeBuilder } from '@axe-core/playwright';
+import { mkdtemp, readdir, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { restore } from '../apps/cli/src/restore.js';
 import { PANEL_HTML } from '../packages/mcp/src/panel.js';
 
 // V2: the new interface, each flow at 1280 px and 360 px with the accessibility checks. The fixture server has no scheduler,
@@ -1320,6 +1324,86 @@ flow('shows the people of a shared room with their agents and consent, confirms 
   await expect(add).toHaveCount(0);
   await expect(meta).toHaveText('1 person · 2 invitations · 2 artefacts');
   await axe(page);
+  expect(errors).toEqual([]);
+});
+
+flow('backs up from Settings to the backups folder and to a chosen one, and shows the command that restores it, at desktop and mobile', async ({ page, request, context }, info) => {
+  const errors = watch(page), sent = sentOf(page, 'backup_request');
+  const { elsewhere } = await (await request.get(CONTROL + '/folders')).json() as { elsewhere: string };
+  await context.grantPermissions(['clipboard-read', 'clipboard-write']);
+  await page.goto('/?view=settings');
+  const backups = page.getByRole('region', { name: 'Backups' }), now = backups.getByRole('button', { name: 'Back up now' }), away = backups.getByRole('button', { name: 'Back up to a folder' });
+  await expect(backups.locator('.set-row')).toHaveText(['No backup yet']);
+  await expect(backups.locator('.quiet-line')).toHaveText('A backup is private and not encrypted, and one on this disk does not help when the disk fails.');
+  await axe(page);
+
+  await now.click();
+  await expect(backups.getByRole('status').first()).toHaveText('Backed up');
+  const saved = async () => (await records(page)).about.backup as unknown as { path: string; at: number; restore: string };
+  const own = await saved(), rows = backups.locator('.set-row');
+  expect(own.path.startsWith((await records(page)).about.dataDir!)).toBe(true);
+  await expect(rows).toHaveCount(2);
+  await expect(rows.nth(0)).toContainText('Last backup');
+  await expect(rows.nth(0)).toContainText(/\d\d\/\d\d\/\d{4}, \d\d:\d\d [ap]m/i);
+  await expect(rows.nth(0).locator('code')).toHaveText(own.path);
+  await expect(rows.nth(1).locator('code')).toHaveText(own.restore);
+  await backups.getByRole('button', { name: 'Restore', exact: true }).click();
+  await expect(openTips(page)).toHaveText('Stop Converoom with converoom stop, then run this in a terminal. Rooms that are here by then move to the backups folder first. ' +
+    'Your agents need connecting again afterwards.', seen);
+  await page.keyboard.press('Escape');
+  await backups.getByRole('button', { name: 'Copy restore command' }).click();
+  await expect(backups.getByText('Restore command copied')).toBeAttached();
+  expect(await page.evaluate(() => navigator.clipboard.readText())).toBe(own.restore);
+  expect(await fits(page)).toBe(true);
+  await axe(page);
+  await shot(page, info, 'settings-backups');
+
+  // The chooser opens on the computer, so its answer is stood in for: cancelled, a folder that has gone, then one outside the data folder.
+  let picked: Record<string, unknown> = { cancelled: true };
+  await page.route('**/api/commands', (route) => (route.request().postDataJSON() as { name: string }).name === 'folder_pick' ? route.fulfill({ json: { result: picked } }) : route.fallback());
+  await away.click();
+  await expect(away).toBeEnabled();
+  expect(sent).toEqual([{}]);
+  picked = { path: join(elsewhere, 'unplugged') };
+  await away.click();
+  await expect(backups.getByRole('alert')).toContainText(`There is no folder at ${join(elsewhere, 'unplugged')}. Choose another folder.`);
+  await expect(rows.nth(0).locator('code')).toHaveText(own.path);
+  await axe(page);
+  await shot(page, info, 'settings-backups-refused');
+  picked = { path: elsewhere };
+  await away.click();
+  await expect.poll(async () => (await saved()).path.startsWith(join(elsewhere, 'converoom-backup-'))).toBe(true);
+  await expect(backups.getByRole('alert')).toHaveCount(0);
+  await expect(rows.nth(0).locator('code')).toHaveText((await saved()).path);
+  expect(sent.slice(1)).toEqual([{ folder: join(elsewhere, 'unplugged') }, { folder: elsewhere }]);
+  await page.reload();
+  await expect(rows.nth(0).locator('code')).toHaveText((await saved()).path);
+
+  // What the page made is a backup the command line restores.
+  const target = await mkdtemp(join(tmpdir(), 'converoom-restored-'));
+  try {
+    expect((await restore((await saved()).path, target, false))[0]).toMatch(/^Restored \d+ rooms? from /);
+    expect(await readdir(target)).toContain('converoom2.sqlite');
+  } finally { await rm(target, { recursive: true, force: true }); }
+  expect(errors).toEqual([]);
+});
+
+flow('says why a room was closed when the event that closed it does, at desktop and mobile', async ({ page, request }, info) => {
+  const errors = watch(page), goal = 'Closed by a restore ' + info.project.name, { roomId } = await seed(request, { stage: 'build', goal });
+  const reason = 'Restored from a backup that was made while this room was still open. The agents\' working copies are not in a backup, so the room could not go on';
+  expect((await request.post(CONTROL + '/close', { data: { roomId, reason } })).ok()).toBe(true);
+  await openRoom(page, roomId, goal);
+  await expect(chips(page)).toHaveText(['Closed']);
+  await expect(page.locator('.closed-why')).toHaveText(reason);
+  expect(await fits(page)).toBe(true);
+  await axe(page);
+  await shot(page, info, 'closed-why');
+  // The owner's own Close room gives no reason, and then nothing is said.
+  const other = await seed(request, { stage: 'build', goal: goal + ' two' });
+  expect((await request.post(CONTROL + '/close', { data: { roomId: other.roomId } })).ok()).toBe(true);
+  await openRoom(page, other.roomId, goal + ' two');
+  await expect(chips(page)).toHaveText(['Closed']);
+  await expect(page.locator('.closed-why')).toHaveCount(0);
   expect(errors).toEqual([]);
 });
 

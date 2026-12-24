@@ -4,7 +4,7 @@ import {
   agentChoices, agentRows, allowedTools, awayWord, backLabel, budgetLine, canShare, clock, closeQuestion, conductedRooms, confirmQuestion, connectAbout, connectFailures, connectable, connectionViews, connectionsNeed,
   consentArgs, consentView, contextView, disconnectQuestion, earlierRooms, exportAuthor,
   guestOf, guestState, guestView, openerOf, pendingContexts, peopleOf, publicMessages, removeQuestion, sharedAddress, sharedRoomOf, sharedRooms, skipLines, stageName, stagesOf, turnSpent,
-  requestPrompt, discussion, durationChoices, emptyDraft, limitsOf, listState, mergeDiffs, needsCount, openArgs,
+  closedReason, lastBackup, requestPrompt, discussion, durationChoices, emptyDraft, limitsOf, listState, mergeDiffs, needsCount, openArgs,
   approvalGrants, holdText, limitsPolicy, partViews, partsMeta, planMeta, timerOffText, requestView, resultView, roomLimits, roomState, roomTeam, savedTeam, seatSummary, stageAbout, suggestedTeam, talkMeta, teamNote, teamOf,
   toolsMeta, unstopped, wokenChats, writing, skipQuestion, SKIPPED_LINE,
 } from '../apps/ui/src/conduct.js';
@@ -33,6 +33,22 @@ const state = (stage: string, parts: Record<string, unknown> = {}, over: Record<
   snap({ conductors: [con(stage, { parts })], plans: [plan({ status: stage === 'approval' ? 'proposed' : 'approved' })], ...over });
 const word = (s: ReturnType<typeof parseSnapshot>, r: Record<string, unknown> = room()) => listState(roomState(s, r, NOW));
 
+describe('the last backup and why a room was closed', () => {
+  it('gives the day, the time, the place and the command, and nothing before the first backup', () => {
+    const at = new Date(2026, 11, 24, 15, 3).getTime();
+    expect(lastBackup(snap({ about: { version: '0.8.0' } }))).toBeUndefined();
+    expect(lastBackup(snap({ about: { backup: { path: 'E:\\one', at, restore: 'converoom restore' } } }))).toEqual({ path: 'E:\\one', restore: 'converoom restore',
+      when: expect.stringMatching(/^24\/12\/2026, 0?3:03\s?pm$/i) });
+  });
+  it('gives the reason of the event that closed the room, and only for a closed room', () => {
+    const closing = (lifecycle: string, reason?: string, seq = 2) => ({ roomId: 'r1', seq, type: 'room.lifecycle', actorId: 'runtime', at: 1, data: { lifecycle, previous: 'active', ...(reason ? { reason } : {}) } });
+    const why = (lifecycle: string, events: unknown[]) => closedReason(snap({ events }), room({ lifecycle }));
+    expect(why('cancelled', [closing('paused', 'Lunch', 1), closing('cancelled', 'Restored from a backup')])).toBe('Restored from a backup');
+    expect(why('cancelled', [{ ...closing('cancelled', 'Another room'), roomId: 'r2' }])).toBe('');
+    expect(why('completed', [closing('paused', 'Lunch', 1), closing('completed')])).toBe('');
+    expect(why('paused', [closing('paused', 'Lunch')])).toBe('');
+  });
+});
 describe('the state of a conducted room', () => {
   it('names one state for each stage and marks the stage strip', () => {
     const at = (stage: string, parts: Record<string, unknown> = {}) => roomState(state(stage, parts), room(), NOW);

@@ -1,10 +1,10 @@
 import Database from 'better-sqlite3';
 import { createHash } from 'node:crypto';
-import { createReadStream, existsSync } from 'node:fs';
-import { mkdir, open, readdir, readFile, rename, rm, rmdir, stat, writeFile } from 'node:fs/promises';
-import { join, relative } from 'node:path';
+import { createReadStream, existsSync, readdirSync } from 'node:fs';
+import { cp, mkdir, open, readdir, readFile, realpath, rename, rm, rmdir, stat, writeFile } from 'node:fs/promises';
+import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { pipeline } from 'node:stream/promises';
-import { ConveroomError } from '../../shared/src/contracts.js';
+import { ConveroomError, type Store } from '../../shared/src/contracts.js';
 import { STORE_FILE } from './open.js';
 
 export const BACKUP_FILE = 'backup.json';
@@ -53,6 +53,71 @@ export async function writeBackupInfo(dir: string, info: { kind: string; version
   const schema = existsSync(join(dir, STORE_FILE)) ? await storeSchema(join(dir, STORE_FILE)) : undefined;
   await writeFile(join(dir, BACKUP_FILE), JSON.stringify({ schemaVersion: FORMAT, ...info, createdAt: Date.now(),
     ...(schema === undefined ? {} : { storeSchema: schema }), files } satisfies BackupInfo) + '\n', { mode: 0o600 });
+}
+
+const BACKUPS = 'backups';
+// The setting that names the last backup saved outside the backups folder, which cannot be found by looking there.
+export const LAST_BACKUP = 'last_backup';
+export interface LastBackup { path: string; at: number }
+const within = (dir: string, path: string) => {
+  const to = relative(dir, path);
+  return to !== '..' && !to.startsWith('..' + sep) && !isAbsolute(to);
+};
+
+// The newest finished backup this version can restore: by name in the backups folder, or the one recorded as saved elsewhere, whose
+// drive may be out. A folder that is gone from the data folder itself is not named.
+export function lastBackup(store: Store, dataDir: string): LastBackup | undefined {
+  const own = join(resolve(dataDir), BACKUPS), elsewhere = store.get<LastBackup>('setting', LAST_BACKUP);
+  const found = (existsSync(own) ? readdirSync(own) : []).flatMap((name) => {
+    const at = Number(/^(?:backup|upgrade-.+)-(\d+)$/.exec(name)?.[1]);
+    return at ? [{ path: join(own, name), at }] : [];
+  }).sort((a, b) => b.at - a.at).find(({ path }) => existsSync(join(path, BACKUP_FILE)) && existsSync(join(path, STORE_FILE)));
+  if (!elsewhere || (found && found.at >= elsewhere.at) || (within(resolve(dataDir), elsewhere.path) && !existsSync(elsewhere.path))) return found;
+  return { path: elsewhere.path, at: elsewhere.at };
+}
+
+const refuseFolder = (message: string) => new ConveroomError('backup_folder', message);
+const noFolder = (folder: string) => refuseFolder(`There is no folder at ${folder}. Choose another folder.`);
+const stamp = (now = new Date()) => {
+  const two = (n: number) => String(n).padStart(2, '0');
+  return `${now.getFullYear()}-${two(now.getMonth() + 1)}-${two(now.getDate())}-${two(now.getHours())}${two(now.getMinutes())}${two(now.getSeconds())}`;
+};
+function notMade(error: unknown, path: string, made: boolean): ConveroomError {
+  const code = String((error as NodeJS.ErrnoException | null)?.code ?? '');
+  if (!made && code === 'EEXIST') return new ConveroomError('backup_exists', `${path} already exists. Give a folder that does not exist yet.`);
+  if (!made && code === 'ENOENT') return noFolder(dirname(path));
+  if (['ENOSPC', 'SQLITE_FULL'].includes(code))
+    return new ConveroomError('backup_failed', 'The disk is full, so the backup was not made. Free some space, or choose a folder on another disk.');
+  if (['EACCES', 'EPERM', 'EROFS', 'SQLITE_READONLY', 'SQLITE_CANTOPEN'].includes(code))
+    return new ConveroomError('backup_failed', `Converoom cannot write to ${dirname(path)}, so the backup was not made. Choose another folder.`);
+  return new ConveroomError('backup_failed', `The backup was not made: ${error instanceof Error ? error.message : 'unknown error'}`);
+}
+// Saves to the backups folder, to a new folder inside `folder`, or as `path`, which must not exist yet. A failed one is removed again.
+export async function saveBackup(store: Store, dataDir: string, version: string, to: { path?: string; folder?: string }): Promise<string> {
+  const { path: chosen, folder } = to, own = join(resolve(dataDir), BACKUPS);
+  if (chosen && folder) throw new ConveroomError('invalid_argument', 'Give a folder or a path for the backup, not both');
+  if (!isAbsolute(chosen ?? folder ?? own)) throw refuseFolder(`Give the full path of the folder, not ${chosen ?? folder}.`);
+  if (folder) {
+    if (!(await stat(folder).then((entry) => entry.isDirectory(), () => false))) throw noFolder(folder);
+    // Some virtual drives have no real path to give.
+    if (within(await realpath(dataDir), await realpath(folder).catch(() => resolve(folder))))
+      throw refuseFolder(`${folder} is in Converoom's own data folder. Choose another folder, or use Back up now, which saves to the backups folder there.`);
+  }
+  const path = chosen ?? (folder ? join(folder, 'converoom-backup-' + stamp()) : join(own, 'backup-' + Date.now()));
+  let made = false;
+  try {
+    if (!chosen && !folder) await mkdir(own, { recursive: true, mode: 0o700 });
+    await mkdir(path, { mode: 0o700 });
+    made = true;
+    await store.backup(join(path, STORE_FILE));
+    if (existsSync(join(dataDir, ARTEFACTS))) await cp(join(dataDir, ARTEFACTS), join(path, ARTEFACTS), { recursive: true });
+    await writeBackupInfo(path, { kind: 'private local backup', version });
+  } catch (error) {
+    if (made) await rm(path, { recursive: true, force: true, maxRetries: 3, retryDelay: 100 }).catch(() => undefined);
+    throw notMade(error, path, made);
+  }
+  if (chosen || folder) store.put('setting', LAST_BACKUP, { id: LAST_BACKUP, path: resolve(path), at: Date.now() });
+  return path;
 }
 
 const newer = () => new ConveroomError('backup_newer', 'This backup was made by a newer version of Converoom. Install that version or a later one, then restore it there.');

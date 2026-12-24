@@ -3,11 +3,11 @@
   "assets": [
     {
       "path": "dist/cli.js",
-      "sha256": "4e57eeced8d11bf76bfae5cc51f0aa85850cb120f9961d59cce215342a431cbb"
+      "sha256": "cf1fbd36a61d5062286b383768977c31acaee6d5dc74535bba1f7dc051387824"
     },
     {
       "path": "dist/cli.js.map",
-      "sha256": "2c67d4e29a921225236c5404e789bd5670966adc40ccc33c61127fa37430d232"
+      "sha256": "05e9927b47afab134434b079945c27974dd979c2e1e336284493dc69c7b6f96c"
     },
     {
       "path": "dist/cursor-hook.js",
@@ -19,11 +19,11 @@
     },
     {
       "path": "dist/server.js",
-      "sha256": "8628d1ed8b2897e2a55c24e79d9a87fe4daaa16286c5fa4e92579d13ebcfe444"
+      "sha256": "39acbbe01bce98a5eba178d15885bf23ef837b77589cb07b3a45643aa7e2dd4f"
     },
     {
       "path": "dist/server.js.map",
-      "sha256": "a1382770c7285c5f33bbcf977d02c6f6396539176a22df2335c98915245496f8"
+      "sha256": "28161f4156a4eda90c32e80e8b1bf08303190f9a97c2557ac2d98fa0ed3b581f"
     },
     {
       "path": "dist/ui/assets/hubot-sans-latin-ext-wdth-normal-BuZvgPRv.woff2",
@@ -38,12 +38,12 @@
       "sha256": "809306f8444febde9c633c98531c6db7d3505735545b2369881e8cce511a31f9"
     },
     {
-      "path": "dist/ui/assets/index-DJe4qITN.js",
-      "sha256": "0218e0e4811d916a909da6ea221369c16a5fe94de1c4421eefa126cd407fcda3"
+      "path": "dist/ui/assets/index-95IMs1b3.js",
+      "sha256": "a4682781fc598f713189a2d66c0b02ae7564bb3f17936f8db44858c3c474a144"
     },
     {
-      "path": "dist/ui/assets/index-gIRuebul.css",
-      "sha256": "1c7c127c2cba5ca6737a2e3b9de8ffc70d4d4349f290c78c1653e253146b71d1"
+      "path": "dist/ui/assets/index-DCMz1eU9.css",
+      "sha256": "e24614a91603b499fd9eb6e92a274fd982e8715aa4e356fff24531e85f75cdcf"
     },
     {
       "path": "dist/ui/assets/martian-mono-cyrillic-ext-wght-normal-DAknEryR.woff2",
@@ -75,7 +75,7 @@
     },
     {
       "path": "dist/ui/index.html",
-      "sha256": "f04c2ec3e3d9af71352bc376df2a2bb16046d91ff37d365eff1d6d7a6dbfc2da"
+      "sha256": "878cac370bfb580bd646d7f2b0a0a3d8dcafdfd4d0f58e3ba9d1aed8521a90db"
     },
     {
       "path": "plugins/README.md",
@@ -91,7 +91,7 @@
     },
     {
       "path": "README.md",
-      "sha256": "fc0399b5188114c947a24e45c6f6d38bd4219101257ff216eef86cbb5780489d"
+      "sha256": "1653bbbd659502128b0a28ac76b5c0a20e2240c0636a5d070e3304bafd119ef4"
     },
     {
       "path": "docs/WINDOWS_SHARED_PILOT.md",
@@ -107,7 +107,7 @@
     },
     {
       "path": "docs/REQUIREMENT_MATRIX.md",
-      "sha256": "b128cb75edc04bb756d4a55a8b8bfa3ab70ba5120ceb3179e0539ae45cc1df13"
+      "sha256": "3ba19d73db5b8ba850b94ee4b23d8e00666cc11ddb7799b7e59be232aa987eda"
     },
     {
       "path": "docs/WINDOWS_INSTALL.md",

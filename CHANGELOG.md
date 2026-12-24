@@ -6,7 +6,11 @@ You can restore a backup. `converoom restore --input` now takes the folder of a 
 
 It works on an installed Converoom. With `--replace` the rooms that are there move to `backups/replaced-VERSION-TIME` first, and that folder can be restored too. Before, a restore needed an empty folder, so an installed Converoom refused even a room export. A restore that is cut short leaves the folder as it was.
 
-Some things do not come back, on purpose: agent connections, the people and invitations of shared rooms, connections to other people's rooms, and approvals that stand without you. The restore lists the agents to connect again. A room that was still going when the backup was made comes back closed, and its exported transcript says why.
+Some things do not come back, on purpose: agent connections, the people and invitations of shared rooms, connections to other people's rooms, and approvals that stand without you. The restore lists the agents to connect again. A room that was still going when the backup was made comes back closed, and its page and its exported transcript say why.
+
+Settings has a Backups section. It shows when the last backup was made and where it is, and the command that restores it, with a button to copy it. Back up now saves to `backups` in the data folder, and Back up to a folder saves to one you choose, such as on another drive. The backup an upgrade makes counts as the last one too. Restoring stays on the command line, because Converoom must be stopped for it.
+
+A backup that cannot be made now says why, for example that the disk is full or the folder cannot be written to, and leaves nothing half made behind.
 
 `converoom backup` no longer needs `--output`: it saves to `backups` in the data folder. A backup now lists its version, its time and a SHA-256 digest of each file, and a restore refuses one with a changed or missing file.
 

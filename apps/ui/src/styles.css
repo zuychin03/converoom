@@ -2412,6 +2412,7 @@ details[open] > summary .row-chev,
 .set-head .act {
   display: inline-flex;
   flex-wrap: wrap;
+  align-items: center;
   justify-content: flex-end;
   gap: var(--space-2);
 }
@@ -2432,6 +2433,28 @@ details[open] > summary .row-chev,
   grid-column: 1 / -1;
   justify-self: end;
   margin: 0;
+}
+.set-row.backup {
+  grid-template-columns: auto minmax(0, 1fr);
+}
+.backup-value {
+  display: grid;
+  justify-items: end;
+  gap: var(--space-1);
+  min-width: 0;
+  font-size: var(--text-xs);
+  text-align: right;
+}
+.backup-value.command {
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+  gap: var(--space-2);
+}
+.closed-why {
+  max-width: 72ch;
+}
+.backup-note {
+  margin: var(--space-2) 0 0;
 }
 .stops {
   display: grid;

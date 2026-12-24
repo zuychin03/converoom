@@ -62,7 +62,7 @@ it('writes the version, the time, the schema and a digest of each file into a ba
   expect((await readdir(s.backup)).sort()).toEqual(['artefacts', 'backup.json', STORE_FILE]);
   const app = await start(s.dataDir), chosen = join(root, 'elsewhere');
   await expect(app.runtime.core.dispatch(s.owner, 'backup_request', { path: chosen })).resolves.toMatchObject({ path: chosen });
-  await expect(app.runtime.core.dispatch(s.owner, 'backup_request', { path: chosen })).rejects.toThrow(/EEXIST/);
+  await expect(app.runtime.core.dispatch(s.owner, 'backup_request', { path: chosen })).rejects.toThrow(/already exists/);
 });
 
 it('names what a restore does with every record kind the source writes', async () => {
@@ -110,7 +110,9 @@ it('restores an installation in use: rooms and settings come back, unfinished ro
   expect(humanIdentity(app.runtime)).toEqual(f.owner);
   expect(store.list('preference')).toMatchObject([{ maxReworks: 1 }]);
   expect(store.list('team')).toMatchObject([{ name: 'Usual team' }]);
-  expect(store.list('setting')).toMatchObject([{ name: 'The Owner', email: 'owner@example.com' }]);
+  expect(store.get('setting', 'export_author')).toMatchObject({ name: 'The Owner', email: 'owner@example.com' });
+  expect(store.list('setting').length).toBe(2);
+  expect(store.get('setting', 'last_backup')).toEqual({ id: 'last_backup', path, at: expect.any(Number) });
 
   // The finished room is as it was, and its owner can still ask it for changes.
   expect(room(f.done.id)).toMatchObject({ lifecycle: 'active', seq: seq[f.done.id] });

@@ -16,16 +16,17 @@ export function supportedNode(version = process.versions.node) {
     [floorMajor, floorMinor] = MIN_NODE.split('.').map(Number);
   return major > floorMajor || (major === floorMajor && minor >= floorMinor);
 }
-export function dataDirectory() {
-  return (
-    process.env.CONVEROOM_DATA_DIR ??
-    (process.platform === 'win32'
-      ? join(process.env.LOCALAPPDATA ?? homedir(), 'Converoom')
-      : process.platform === 'darwin'
-        ? join(homedir(), 'Library', 'Application Support', 'Converoom')
-        : join(process.env.XDG_DATA_HOME ?? join(homedir(), '.local', 'share'), 'converoom'))
-  );
+export function defaultDataDirectory() {
+  return process.platform === 'win32'
+    ? join(process.env.LOCALAPPDATA ?? homedir(), 'Converoom')
+    : process.platform === 'darwin'
+      ? join(homedir(), 'Library', 'Application Support', 'Converoom')
+      : join(process.env.XDG_DATA_HOME ?? join(homedir(), '.local', 'share'), 'converoom');
 }
+export const dataDirectory = () => process.env.CONVEROOM_DATA_DIR ?? defaultDataDirectory();
+// For any terminal, so a data folder that is not the usual one is named even when this process got it from its environment.
+export const restoreCommand = (dataDir: string, backup: string) =>
+  `converoom restore --input "${backup}" --replace${resolve(dataDir) === resolve(defaultDataDirectory()) ? '' : ` --data-dir "${resolve(dataDir)}"`}`;
 export async function privateDirectory(path: string): Promise<void> {
   await mkdir(path, { recursive: true, mode: 0o700 });
   if (process.platform === 'win32') {

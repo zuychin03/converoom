@@ -36,6 +36,9 @@ const picked = await project({ 'README.md': 'Picked project\n' }), plain = join(
 // A Git project the engine refuses for another rule: it tracks a file that usually holds secrets.
 const secret = await project({ 'README.md': 'Project with a tracked secret\n', '.env': 'TOKEN=fixture\n' });
 await mkdir(plain);
+// Outside the data folder, as another drive is, for a backup made there.
+const elsewhere = dir + '-elsewhere';
+await mkdir(elsewhere);
 const runtime = await createRuntime(dir, { noScheduler: true, pickFolder: async () => picked, openFolder: async (path) => { openedFolders.push(path); } });
 let terminalCode = '';
 const server = await createServer(runtime, {
@@ -90,6 +93,8 @@ async function control(request: IncomingMessage, response: ServerResponse) {
     }
     store.remove('preference', owner.ownerId);
     store.remove('setting', 'export_author');
+    store.remove('setting', 'last_backup');
+    await rm(join(dir, 'backups'), { recursive: true, force: true });
     for (const team of store.list<{ id: string }>('team')) store.remove('team', team.id);
     for (const kind of ['remote_connection', 'remote_proposal', 'context_request']) for (const row of store.list<{ id: string }>(kind)) store.remove(kind, row.id);
     await rm(join(dir, 'discovery.json'), { force: true });
@@ -97,8 +102,15 @@ async function control(request: IncomingMessage, response: ServerResponse) {
     response.writeHead(204).end();
     return;
   }
+  // A room closed as a restore closes one that was still going: by the runtime, with the reason in the event.
+  if (request.method === 'POST' && requestUrl.pathname === '/close') {
+    const { roomId, reason } = await body(request) as { roomId: string; reason?: string };
+    await runtime.core.dispatch(humanIdentity(runtime), 'room_close', { roomId, outcome: 'cancelled', ...(reason ? { reason } : {}) });
+    response.writeHead(204).end();
+    return;
+  }
   if (requestUrl.pathname === '/folders') {
-    response.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify({ project: picked, plain, secret, opened: openedFolders }));
+    response.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify({ project: picked, plain, secret, elsewhere, opened: openedFolders }));
     return;
   }
   // A discovery with agents that can be picked and agents that cannot, each for its own reason.
@@ -504,6 +516,7 @@ const close = async () => {
   proxy.closeAllConnections(); await new Promise<void>((resolve) => proxy.close(() => resolve())); await shared?.close(); agent.destroy();
   await runtime.stop();
   await rm(dir, { recursive: true, force: true });
+  await rm(elsewhere, { recursive: true, force: true });
 };
 process.once('SIGINT', () => void close());
 process.once('SIGTERM', () => void close());

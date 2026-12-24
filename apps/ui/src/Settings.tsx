@@ -1,10 +1,10 @@
 import { useEffect, useId, useState, type FocusEvent, type ReactNode } from 'react';
-import { Link2, RefreshCw } from 'lucide-react';
+import { Check, Copy, Folder, Link2, RefreshCw } from 'lucide-react';
 import { isRecord, objects, string, type Snapshot } from './api.js';
 import { ErrorNotice, State, type Run } from './components.js';
-import { DEFAULT_AUTHOR, agentRows, connectAbout, connectFailures, connectable, durationChoices, earlierRooms, exportAuthor, limitsOf } from './conduct.js';
+import { DEFAULT_AUTHOR, agentRows, connectAbout, connectFailures, connectable, durationChoices, earlierRooms, exportAuthor, lastBackup, limitsOf } from './conduct.js';
 import { Connections } from './Connections.js';
-import { Hint, TipBox, tipProps } from './Tip.js';
+import { Hint, Named, TipBox, tipProps } from './Tip.js';
 import type { ThemeChoice } from './theme.js';
 
 const THEMES: [ThemeChoice, string][] = [['dark', 'Dark'], ['light', 'Light'], ['system', 'System']];
@@ -63,6 +63,66 @@ function AgentAction({ label, about, primary = false, busy, off, run }: { label:
       <button type="button" className={`button small${primary ? ' primary' : ''}`} disabled={off} aria-busy={busy || undefined} onClick={run} {...tipProps(tip, { up: true })}>{label}</button>
       <TipBox id={tip}>{about}</TipBox>
     </>
+  );
+}
+// Restoring stays on the command line, because Converoom must be stopped for it.
+function Backups({ state, run, read }: { state: Snapshot; run: Run; read: Run }) {
+  const last = lastBackup(state), [busy, setBusy] = useState(''), [error, setError] = useState(''), [made, setMade] = useState(false), [copied, setCopied] = useState(false);
+  const fail = (cause: unknown) => setError(cause instanceof Error ? cause.message : 'The backup was not made. Try again.');
+  const work = (key: string, job: () => Promise<boolean>) => {
+    setBusy(key);
+    setError('');
+    setMade(false);
+    job().then(setMade, fail).finally(() => setBusy(''));
+  };
+  const save = (args: Record<string, unknown>) => run('backup_request', args).then(() => true);
+  const choose = async () => {
+    const picked = await read('folder_pick', {}), folder = isRecord(picked) ? string(picked, 'path') : '';
+    return folder ? save({ folder }) : false;
+  };
+  const copy = () => void navigator.clipboard.writeText(last?.restore ?? '').then(() => { setCopied(true); setTimeout(() => setCopied(false), 2000); }, fail);
+  return (
+    <section aria-label="Backups">
+      <div className="set-head">
+        <h2 className="section-label">Backups</h2>
+        <span className="act">
+          <span role="status">{made && <State kind="ok">Backed up</State>}</span>
+          <button type="button" className="button small" disabled={!!busy} aria-busy={busy === 'folder' || undefined} onClick={() => work('folder', choose)}>
+            <Folder size={12} aria-hidden="true" />Back up to a folder
+          </button>
+          <button type="button" className="button small" disabled={!!busy} aria-busy={busy === 'now' || undefined} onClick={() => work('now', () => save({}))}>Back up now</button>
+        </span>
+      </div>
+      {error && <ErrorNotice dismiss={() => setError('')}>{error}</ErrorNotice>}
+      <ul className="rows">
+        {!last && <li className="set-row"><span className="set-name muted">No backup yet</span></li>}
+        {last && (
+          <>
+            <li className="set-row backup">
+              <span className="set-name">Last backup</span>
+              <span className="backup-value"><span className="num">{last.when}</span><code>{last.path}</code></span>
+            </li>
+            <li className="set-row backup">
+              <span className="set-name">
+                <Hint up about="Stop Converoom with converoom stop, then run this in a terminal. Rooms that are here by then move to the backups folder first. Your agents need connecting again afterwards.">Restore</Hint>
+              </span>
+              <span className="backup-value command">
+                <code>{last.restore}</code>
+                <Named name="Copy restore command">
+                  {(name) => (
+                    <button type="button" className="icon-button small" onClick={copy} {...name}>
+                      {copied ? <Check size={13} aria-hidden="true" /> : <Copy size={13} aria-hidden="true" />}
+                    </button>
+                  )}
+                </Named>
+                <span className="sr-only" role="status">{copied ? 'Restore command copied' : ''}</span>
+              </span>
+            </li>
+          </>
+        )}
+      </ul>
+      <p className="quiet-line backup-note">A backup is private and not encrypted, and one on this disk does not help when the disk fails.</p>
+    </section>
   );
 }
 
@@ -212,6 +272,7 @@ export function Settings({ state, run, read, theme, back, toForm }: {
             </ul>
           </section>
           <Connections state={state} run={run} read={read} />
+          <Backups state={state} run={run} read={read} />
           {about && (
             <section aria-label="About">
               <div className="set-head"><h2 className="section-label">About</h2></div>

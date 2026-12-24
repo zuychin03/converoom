@@ -5,7 +5,7 @@ import { authority, installationAuthority } from '../../../packages/core/src/aud
 import { cancelTurn, handoff, type Permission } from '../../../packages/core/src/index.js';
 import { ConveroomError, ENDED_ROOMS, type Actor, type Conductor, type Room, type Seat, type Store, type ToolArgs, type Turn } from '../../../packages/shared/src/contracts.js';
 import { isProduct } from '../../../packages/shared/src/products.js';
-import { ARTEFACTS, STAGING, checkStore, fileDigest, filesIn, placeStore, pruneStore, readBackupInfo, undoRestore } from '../../../packages/store/src/backup.js';
+import { ARTEFACTS, LAST_BACKUP, STAGING, checkStore, fileDigest, filesIn, placeStore, pruneStore, readBackupInfo, undoRestore } from '../../../packages/store/src/backup.js';
 import { createStore } from '../../../packages/store/src/index.js';
 import { OLD_STORE_FILE, STORE_FILE, snapshotDatabase } from '../../../packages/store/src/open.js';
 import { importHistory } from './history.js';
@@ -40,6 +40,7 @@ const UNFINISHED: Turn['status'][] = ['queued', 'dispatching', 'running', 'cance
 // An attempt in one of these states says no more than the record of what was made: nothing runs in it and it keeps no paths from other work.
 const SETTLED_ATTEMPTS = ['submitted', 'retained', 'released', 'superseded', 'removed'];
 const CUT_TURN = 'The backup was made before this turn finished, so its answer is not in it';
+const ASIDE = 'moved aside by a restore';
 const CLOSED = 'Restored from a backup that was made while this room was still open. The agents\' working copies are not in a backup, so the room could not go on';
 const MIRRORED = 'Restored from a backup. This is the local side of another person\'s room, and the connection to the other person\'s room is not restored';
 
@@ -139,6 +140,9 @@ async function fromBackup(input: string, dataDir: string, staging: string): Prom
     const closed = store.transaction(() => {
       rebase(store, dataDir);
       const titles = settle(store);
+      // The store names the backup before this one, perhaps on another computer. The last one known now is the one being restored.
+      if (info.createdAt && info.kind !== ASIDE) store.put('setting', LAST_BACKUP, { id: LAST_BACKUP, path: input, at: info.createdAt });
+      else store.remove('setting', LAST_BACKUP);
       installationAuthority(store, store.get<Actor>('identity', 'human') ?? { kind: 'human', principalId: 'runtime', ownerId: 'runtime' }, 'store.restored', {
         from: basename(input), kind: info.kind, ...(version ? { version } : {}), ...(info.createdAt ? { madeAt: info.createdAt } : {}), storeDigest, rooms, closed: titles.length });
       return titles;
@@ -178,7 +182,7 @@ export async function restore(input: string, dataDir: string, replace: boolean):
     try {
       const staging = await mkdtemp(join(dataDir, STAGING));
       lines = kind.isDirectory() ? await fromBackup(input, dataDir, staging) : await fromExport(input, staging);
-      aside = await placeStore(dataDir, staging, join(dataDir, 'backups', `replaced-${VERSION}-${Date.now()}`), { kind: 'moved aside by a restore', version: VERSION });
+      aside = await placeStore(dataDir, staging, join(dataDir, 'backups', `replaced-${VERSION}-${Date.now()}`), { kind: ASIDE, version: VERSION });
     } catch (error) {
       // What this cannot put back now, the next start, restore, upgrade or recover does.
       await undoRestore(dataDir).catch(() => undefined);

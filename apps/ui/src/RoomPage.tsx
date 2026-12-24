@@ -11,7 +11,7 @@ import { fmtClock, num, pendingPermissions, roomEvents, shortId } from './model.
 import { DebateResult } from './Debate.js';
 import { Markdown } from './Markdown.js';
 import {
-  acceptedCount, allowedTools, buildGoal, canShare, checkCommands, debateView, roomTeam, stagesOf, type TeamSeat, closeQuestion, conductorOf, confirmQuestion, contextView, discussion, durationChoices, guestOf, limitsPolicy, mergeDiffs, openerOf, partViews, partsMeta, peopleOf,
+  acceptedCount, allowedTools, buildGoal, canShare, checkCommands, debateView, roomTeam, stagesOf, type TeamSeat, closeQuestion, closedReason, conductorOf, confirmQuestion, contextView, discussion, durationChoices, guestOf, limitsPolicy, mergeDiffs, openerOf, partViews, partsMeta, peopleOf,
   planMeta, unstopped, holdText, notReviewed, REVIEW_WORDS, SKIPPED_LINE, skipQuestion, approvalGrants, timerOffText,
   planOf, pendingContexts, requestView, requestsLabel, resultOf, resultView, roomLimits, roomState, seatName, skipLines, stageAbout, stageName, talkMeta, teamOf, toolsMeta, wokenChats, writing,
   type Mate, type PartView, type RequestView, type RoomState, type TalkEntry,
@@ -675,7 +675,7 @@ export function RoomPage({ room, state, run, read, wide, back, loadEarlier, star
   const requests = s.ended ? [] : pendingPermissions(state, now, roomId), contexts = s.ended ? [] : pendingContexts(state, now, roomId);
   const blocked = string(isRecord(con?.blocked) ? con.blocked : {}, 'reason'), held = isRecord(con?.hold);
   const title = string(room, 'title', 'Untitled room'), goal = string(room, 'goal', string(room, 'objective')), folder = string(room, 'projectDir');
-  const answer = s.type === 'answer', debate = s.type === 'debate', opener = openerOf(state, roomId);
+  const answer = s.type === 'answer', debate = s.type === 'debate', opener = openerOf(state, roomId), why = closedReason(state, room);
   const fail = (cause: unknown) => setError(failure(cause));
   const act = (command: string, args: RecordData = {}) => { setError(''); return run(command, { roomId, ...args }); };
   const lifecycle = (command: string) => () => void act(command).catch(fail);
@@ -739,6 +739,7 @@ export function RoomPage({ room, state, run, read, wide, back, loadEarlier, star
             </div>
             {goal && goal !== title && <p className="rp-goal">{goal}</p>}
             {folder && <p className="rp-folder"><Folder size={13} aria-hidden="true" /><code>{folder}</code></p>}
+            {why && <p className="quiet-line closed-why">{why}</p>}
             {opener && <p className="rp-folder"><MessageSquare size={13} aria-hidden="true" /><span>Opened from {opener}</span></p>}
           </header>
           <Band key={s.stage} team={team} s={s} wide={wide} />
