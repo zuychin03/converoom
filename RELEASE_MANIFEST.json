@@ -3,11 +3,11 @@
   "assets": [
     {
       "path": "dist/cli.js",
-      "sha256": "06c9a49099a0501a9bdc55748bf47ffccc7ade5ec28ee08f4e95fbed3938edd7"
+      "sha256": "33e765d05c6f182bcdbe8a61b2872895d7ac376dd95156108ce7ee1bec1ed0a3"
     },
     {
       "path": "dist/cli.js.map",
-      "sha256": "a9f5a7391dc82d66cf382678df87c07ec2342d96396bc5904ecbe94165950973"
+      "sha256": "19b51e2c8c93f3bdd064d940c23ea8930d17224a569888e037beeb5d1aa7cf1b"
     },
     {
       "path": "dist/cursor-hook.js",
@@ -19,11 +19,11 @@
     },
     {
       "path": "dist/server.js",
-      "sha256": "a32ac6a03a07526b26b6374a60362174b656ce0ab74595c535e75c13bb51d8b6"
+      "sha256": "518b1e84eabab19a59931c0788ba78bad9ff5bcc57e611eb4a06a999475890f9"
     },
     {
       "path": "dist/server.js.map",
-      "sha256": "0bcfb97b384706dd32d77f878aa8b58db98938b0bf1b58fd35d6324536edd1ee"
+      "sha256": "6d2e962c40e95578a7eae4b09a29fed5c35e7392cf304dbf187ea4decd22ef79"
     },
     {
       "path": "dist/ui/assets/hubot-sans-latin-ext-wdth-normal-BuZvgPRv.woff2",
@@ -38,8 +38,8 @@
       "sha256": "809306f8444febde9c633c98531c6db7d3505735545b2369881e8cce511a31f9"
     },
     {
-      "path": "dist/ui/assets/index-DEd8pLgx.js",
-      "sha256": "03339dca0ebaa110647cdd5f5caf4778712a47bedd9c50d454f2bbda5c751533"
+      "path": "dist/ui/assets/index-DJe4qITN.js",
+      "sha256": "0218e0e4811d916a909da6ea221369c16a5fe94de1c4421eefa126cd407fcda3"
     },
     {
       "path": "dist/ui/assets/index-gIRuebul.css",
@@ -75,7 +75,7 @@
     },
     {
       "path": "dist/ui/index.html",
-      "sha256": "5964ad667092d8e416ca231bf8f789ce8976252b116e5802b238a2a781169802"
+      "sha256": "f04c2ec3e3d9af71352bc376df2a2bb16046d91ff37d365eff1d6d7a6dbfc2da"
     },
     {
       "path": "plugins/README.md",
@@ -91,19 +91,19 @@
     },
     {
       "path": "README.md",
-      "sha256": "ddd3028d4ed62518b03ad5c9906d673ffb02cb7155624ff0f386c89ef1facfa9"
+      "sha256": "7c18017bf5f76ac07ee419117669182b5339f9fa807e97591fb4d6987f68abca"
     },
     {
       "path": "docs/WINDOWS_SHARED_PILOT.md",
-      "sha256": "de8131a3dac3d091abd156f8437137b9c6b18523f428d2805823b1a449e125cd"
+      "sha256": "7c086bc7264c7cb940c260d7f9066f913407952f3aae15c254986883b48a1123"
     },
     {
       "path": "docs/PREVIEW_ACCEPTANCE.md",
-      "sha256": "355439e0092012eea6f28c6013f9e5a5310fda2840e7f4b332006377a71c49aa"
+      "sha256": "1afe3441c92383904e0d15e8c0818ba74adb1c063c50fd66d31c64100f6ac577"
     },
     {
       "path": "docs/AGENT_SUPPORT.md",
-      "sha256": "721f3bebdb3c53ebd8df39deef2a6d6c8437596a974420e57e4b91aca0beaafb"
+      "sha256": "5173a0bb141cf19dcceaf07176304e6c6733ed05fce1e05a4751ce84072c82c4"
     },
     {
       "path": "docs/REQUIREMENT_MATRIX.md",
@@ -111,7 +111,7 @@
     },
     {
       "path": "docs/WINDOWS_INSTALL.md",
-      "sha256": "1ebba0f0f5adef6ac9f22e94b221d6b7f8e1cd393d3f36c2218165c0565ed6f7"
+      "sha256": "9c49b80378fa1c12b0d559134a0fee995633df1823800744e6b651f38db94c99"
     },
     {
       "path": "scripts/install-windows.ps1",
@@ -119,23 +119,23 @@
     },
     {
       "path": "scripts/windows-install.psm1",
-      "sha256": "699eace9c7854fc1317f26009c59387a9f2f5df6820c6ffe7d7c02b6a4f54fb7"
+      "sha256": "b96e9c4b5293ac0bfa552808da6d7a027aa423d101b8351a57073f0af5bea8b2"
     }
   ],
-  "version": "0.7.1",
-  "date": "16/12/2026",
-  "status": "Windows 0.7.1 preview; live vendor acceptance, the benchmark, the real shared-room pilot and mandatory acceptance gates remain open",
+  "version": "0.7.2",
+  "date": "24/12/2026",
+  "status": "Windows 0.7.2 preview; live vendor acceptance, the benchmark, the real shared-room pilot and mandatory acceptance gates remain open",
   "supportedPreview": {
     "os": "Windows 11",
     "arch": "x64",
     "node": ">=24.14",
     "testedNode": [
       "24.22.2",
-      "26.13.0"
+      "26.15.1"
     ]
   },
   "lockfile": "npm-shrinkwrap.json",
-  "lockfileSha256": "911b2bde2a2b106906df15459342956d6fd4f400c66124d3ad49fcc0f893ccf6",
+  "lockfileSha256": "1564d8429ccf48ba9244420e53f8aae927ba27b47a2df2cc8f2abfd47f592665",
   "native": [
     {
       "path": "native/bin/win32-x64/converoom-supervisor.exe",
@@ -1773,7 +1773,7 @@
     },
     {
       "name": "semver",
-      "version": "7.8.5",
+      "version": "7.8.6",
       "license": "ISC",
       "noticeStatus": "included licence text",
       "notices": [

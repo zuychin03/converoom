@@ -4,12 +4,13 @@ import { once } from 'node:events';
 import { existsSync } from 'node:fs';
 import { mkdtemp, mkdir, writeFile, readFile, readdir, rm } from 'node:fs/promises';
 import { createHash, randomUUID } from 'node:crypto';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { main } from '../apps/cli/src/index.js';
 import { editConfig, privateJson, VERSION } from '../apps/cli/src/support.js';
 import { installationStatus, storeFile, withoutPathEntry } from '../apps/cli/src/lifecycle.js';
 import { useCredentialStore } from '../apps/cli/src/credentials.js';
+import { cursorHooksFile, installCursorHooks, installedCursorHooks } from '../apps/cli/src/cursor-hooks.js';
 import { createStore, scopeDigest } from '../packages/store/src/index.js';
 import { OLD_STORE_FILE, STORE_FILE, openStore } from '../packages/store/src/open.js';
 
@@ -101,6 +102,29 @@ it('upgrades to this package: backs up the store, repoints registrations keeping
     expect(existsSync(f.old)).toBe(true);
     expect(output(log)).toContain(join(f.skills.cursor, 'SKILL.md'));
   } finally { log.mockRestore(); await rm(root, { recursive: true, force: true }); }
+}, 180000);
+
+it('moves connections from an earlier bundled Node to the bundled Node running the upgrade, and keeps any other Node', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'converoom-bundled-node-')), running = process.execPath;
+  const log = vi.spyOn(console, 'log').mockImplementation(() => {});
+  try {
+    vi.stubEnv('USERPROFILE', root);
+    const f = await installation(root, { version: OLD, selectedAt: 1 });
+    const bundled = (version: string) => join(f.dataDir, 'tools', 'node-v' + version, 'node.exe');
+    const earlier = bundled('26.13.0'), current = bundled('26.15.1'), own = join(root, 'own', 'node.exe');
+    for (const file of [earlier, current, own]) { await mkdir(dirname(file), { recursive: true }); await writeFile(file, 'node'); }
+    await editConfig(f.codexConfig, 'codex', { command: earlier, args: [f.old, 'mcp', '--client', 'codex', '--data-dir', f.dataDir, '--auto-start'] });
+    await editConfig(f.cursorConfig, 'cursor', { command: own, args: [f.old, 'mcp', '--client', 'cursor', '--data-dir', f.dataDir] });
+    const hooks = cursorHooksFile();
+    expect(hooks.startsWith(root)).toBe(true);
+    await installCursorHooks({ file: hooks, node: earlier, script: join(dirname(f.old), 'cursor-hook.js'), dataDir: f.dataDir, holdMs: 0, tools: [] });
+    process.execPath = current;
+    await main(['upgrade', '--data-dir', f.dataDir]);
+    const stable = join(f.dataDir, 'runtime', VERSION, 'dist', 'cli.js');
+    expect(await registered('codex', f.codexConfig)).toMatchObject({ command: current, args: [stable, 'mcp', '--client', 'codex', '--data-dir', f.dataDir, '--auto-start'] });
+    expect(await registered('cursor', f.cursorConfig)).toMatchObject({ command: own, args: [stable, 'mcp', '--client', 'cursor', '--data-dir', f.dataDir] });
+    expect(await installedCursorHooks(hooks, f.dataDir)).toMatchObject({ node: current, script: join(dirname(stable), 'cursor-hook.js') });
+  } finally { process.execPath = running; vi.unstubAllEnvs(); log.mockRestore(); await rm(root, { recursive: true, force: true }); }
 }, 180000);
 
 it('refuses a downgrade, a running runtime, a version mismatch and an interrupted upgrade without changing anything', async () => {

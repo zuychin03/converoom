@@ -53,7 +53,7 @@ function Invoke-ConveroomProgram([string]$Command, [string[]]$Arguments) {
 function Assert-ConveroomBundle([string]$Bundle) {
   $manifest = [System.IO.File]::ReadAllText((Join-Path $Bundle 'bundle.json')) | ConvertFrom-Json
   if ($manifest.schemaVersion -ne 1 -or $manifest.version -notmatch '^\d+\.\d+\.\d+$' -or
-      $manifest.nodeVersion -ne '26.13.0' -or !$manifest.assets.Count) { throw 'Unsupported bundle manifest' }
+      $manifest.nodeVersion -ne '26.15.1' -or !$manifest.assets.Count) { throw 'Unsupported bundle manifest' }
   $seen = @{}
   foreach ($asset in $manifest.assets) {
     if ($asset.path -isnot [string] -or $asset.path -match '[<>:"\\|?*\x00-\x1f]' -or

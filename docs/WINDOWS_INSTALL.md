@@ -1,10 +1,10 @@
 # Windows installation bundle
 
-16/12/2026. Windows 11 x64 preview, package 0.7.1. Use 64-bit Windows PowerShell 5.1 or PowerShell 7. The default installer installs Converoom, a private Node 26.13.0 runtime, missing Git and Tailscale, and Codex when missing. No existing Node, npm, repository checkout, native compiler or application build is needed.
+24/12/2026. Windows 11 x64 preview, package 0.7.2. Use 64-bit Windows PowerShell 5.1 or PowerShell 7. The default installer installs Converoom, a private Node 26.15.1 runtime, missing Git and Tailscale, and Codex when missing. No existing Node, npm, repository checkout, native compiler or application build is needed.
 
 ## Install in one run
 
-Download `converoom-0.7.1-windows-x64.zip` from the [0.7.1 release](https://github.com/zuychin03/converoom/releases/tag/v0.7.1) and extract it into a local folder. For a development build, download the `converoom-windows-x64` artefact from a successful [Windows preview workflow](https://github.com/zuychin03/converoom/actions/workflows/windows-preview.yml) instead, check its source commit matches the version you want, and extract the artefact and the bundle zip inside it. Review this guide and `install.ps1`, then open PowerShell in the extracted bundle directory:
+Download `converoom-0.7.2-windows-x64.zip` from the [0.7.2 release](https://github.com/zuychin03/converoom/releases/tag/v0.7.2) and extract it into a local folder. For a development build, download the `converoom-windows-x64` artefact from a successful [Windows preview workflow](https://github.com/zuychin03/converoom/actions/workflows/windows-preview.yml) instead, check its source commit matches the version you want, and extract the artefact and the bundle zip inside it. Review this guide and `install.ps1`, then open PowerShell in the extracted bundle directory:
 
 ```powershell
 powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\install.ps1
@@ -37,6 +37,8 @@ Useful options:
 
 Stop the runtime, then run a newer bundle's `install.ps1` the same way. When another version is already installed it runs `converoom upgrade`. That backs up room data under `backups`, points the launcher and agent registrations at the new version and keeps the previous one for `converoom recover --rollback`. An older bundle is refused. See the [README](../README.md#upgrade-recover-and-uninstall) for recover.
 
+Bundles before 0.7.2 include a Node release with a [critical flaw in how it reads JSON](https://github.com/advisories/GHSA-x786-6gw9-p85p), so upgrade with the newer bundle, not with npm: only the bundle replaces that Node. The upgrade moves the launcher, your agents' connections and the Cursor hooks to the new Node; a connection that uses a Node of your own keeps it. Restart your agents afterwards. The earlier Node stays in its own `node-v` folder under `tools`, which you can delete once no agent is running from it.
+
 An upgrade from 0.5.0 or later keeps your rooms. An upgrade from a version before 0.5.0 starts with no rooms. Before you run that one, finish or write out anything you still need from your rooms, for example with `converoom export ROOM_ID --output room.md`, because 0.5.0 and later do not show them. That upgrade then does this:
 
 1. It backs up the old store, `converoom.sqlite`, and the artefacts under `backups`.
@@ -55,7 +57,7 @@ The default installer installs Tailscale but does not join a tailnet, change Ser
 
 ## Build and check the bundle
 
-On a development machine with the repository's pinned dependencies and Node 26.13.0:
+On a development machine with the repository's pinned dependencies and Node 26.15.1:
 
 ```powershell
 npm run build
@@ -68,4 +70,4 @@ The builder downloads the exact official Node Windows ZIP and verifies its pinne
 
 Installer behaviour tests replace machine-level software installation with controlled fixtures. The extracted-bundle smoke uses the actual bundled Node/runtime, isolated user/data directories and real local MCP registration. It reads the rooms over MCP with `room_list`, pairs a browser, saves a team there, restarts and shuts down, and checks that the agent's connection and the saved team are still there after the restart. It opens no room, so no agent starts in it. It simulates Git/Tailscale availability and Tailscale's logged-out status. It does not establish a fresh-machine MSI install, actual vendor inference, live Tailscale connectivity or three fresh-user onboarding timings. Those acceptance gates remain open.
 
-Sources: [Node 26.13.0 release and SHA-256](https://github.com/nodejs/nodejs.org/blob/main/apps/site/pages/en/blog/release/v26.13.0.md), [WinGet installation flags](https://learn.microsoft.com/en-us/windows/package-manager/winget/install), [Tailscale Windows installation and native login](https://tailscale.com/docs/install/windows), [Codex](https://github.com/openai/codex), [Claude Code npm installation](https://code.claude.com/docs/en/setup#install-with-npm), [OpenCode Windows installation](https://opencode.ai/docs/#windows), [Qoder installation](https://docs.qoder.com/cli/installation).
+Sources: [Node 26.15.1 release and SHA-256](https://github.com/nodejs/nodejs.org/blob/main/apps/site/pages/en/blog/release/v26.15.1.md), [WinGet installation flags](https://learn.microsoft.com/en-us/windows/package-manager/winget/install), [Tailscale Windows installation and native login](https://tailscale.com/docs/install/windows), [Codex](https://github.com/openai/codex), [Claude Code npm installation](https://code.claude.com/docs/en/setup#install-with-npm), [OpenCode Windows installation](https://opencode.ai/docs/#windows), [Qoder installation](https://docs.qoder.com/cli/installation).

@@ -4,7 +4,7 @@ import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { createHash } from 'node:crypto';
 
-const nodeVersion = '26.13.0';
+const nodeVersion = '26.15.1';
 if (process.platform !== 'win32' || process.arch !== 'x64' || process.versions.node !== nodeVersion) {
   throw new Error('Build the Windows x64 bundle with Node ' + nodeVersion);
 }
@@ -13,7 +13,7 @@ const root = process.cwd(), meta = JSON.parse(await readFile('package.json', 'ut
 const output = resolve('.artifacts/windows-bundle'), stage = join(output, 'build-' + Date.now());
 const bundle = join(stage, 'converoom-' + meta.version + '-windows-x64');
 const nodeFile = 'node-v' + nodeVersion + '-win-x64.zip';
-const nodeSha256 = 'dcc60d59a0746999f99064a01c020445d54d84228c691cdbf25b49ac3b59150a';
+const nodeSha256 = 'd2547f11d5f9b9d227c73ae32ce7c47ea9acfdf1fe77421268909c5e0c37de1e';
 const nodeUrl = 'https://nodejs.org/dist/v' + nodeVersion + '/' + nodeFile;
 await mkdir(bundle, { recursive: true });
 const cache = join(output, nodeFile);

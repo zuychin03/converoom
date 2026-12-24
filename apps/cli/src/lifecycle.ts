@@ -106,13 +106,20 @@ async function ownEntry(product: Product, config: string | undefined, dataDir: s
   return entry && at >= 0 && samePath(entry.args[at + 1] ?? '', dataDir) ? entry : undefined;
 }
 
-// Keeps the Node executable a registration was written with while it still exists, and the credential it already holds.
+// Each Windows bundle installs its own Node in tools/node-v<version> beside the earlier ones.
+const bundledNode = (dataDir: string, node: string) =>
+  basename(dirname(node)).startsWith('node-v') && samePath(dirname(dirname(node)), join(dataDir, 'tools'));
+// A bundle upgrade moves connections off an earlier bundled Node, which may be replaced for a security fix; any other Node is the owner's choice.
+const connectionNode = (dataDir: string, node?: string) =>
+  node && existsSync(node) && !(bundledNode(dataDir, node) && bundledNode(dataDir, process.execPath)) ? node : process.execPath;
+
+// Keeps the credential a registration already holds, and its Node executable as connectionNode decides.
 async function repoint(dataDir: string, cli: string, refreshSkills: boolean): Promise<string[]> {
   const notes: string[] = [];
   for (const { product, file, saved } of await clients(dataDir)) {
     const entry = await ownEntry(product, saved.config, dataDir);
     if (entry && !samePath(entry.args[0] ?? '', cli)) {
-      await editConfig(saved.config!, product, { command: entry.command && existsSync(entry.command) ? entry.command : process.execPath,
+      await editConfig(saved.config!, product, { command: connectionNode(dataDir, entry.command),
         args: mcpArgs(cli, product, dataDir, entry.args.includes('--auto-start')) });
       notes.push(`Pointed ${product} at ${cli} in ${saved.config}`);
     }
@@ -127,7 +134,7 @@ async function repoint(dataDir: string, cli: string, refreshSkills: boolean): Pr
   // The Cursor bridge's hook runs from the same runtime copy as the Cursor registration.
   const file = cursorHooksFile(), hooks = await installedCursorHooks(file, dataDir), script = join(dirname(cli), 'cursor-hook.js');
   if (hooks && !samePath(hooks.script, script)) {
-    await installCursorHooks({ file, node: existsSync(hooks.node) ? hooks.node : process.execPath, script, dataDir, holdMs: hooks.holdMs,
+    await installCursorHooks({ file, node: connectionNode(dataDir, hooks.node), script, dataDir, holdMs: hooks.holdMs,
       tools: TOOL_DEFINITIONS.map((t) => t.name) });
     notes.push(`Pointed the Converoom hooks in ${file} at ${script}`);
   }

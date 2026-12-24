@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.7.2 (Windows preview, 24/12/2026)
+
+The Windows installer now includes Node 26.15.1. The Node 26.13.0 it included before has a [critical flaw in how it reads JSON](https://github.com/advisories/GHSA-x786-6gw9-p85p): malformed JSON can crash the process or run code in it. Converoom reads the JSON in most requests before it checks who sent them. It listens only on your own machine, so the risk there is low. It is higher for a shared room's address, which is off by default and which other machines on your private network can reach. If you used the Windows installer, stop Converoom and run the new bundle's `install.ps1`. If you installed from npm and use Node 26, update Node to 26.15.1 or later.
+
+An upgrade with the Windows installer now moves your agents' connections, and the hooks of the Cursor push bridge, to the new bundled Node. Before, a connection kept the Node it was made with for as long as that file existed, so an agent you did not select in the installer stayed on the old one. A connection that uses a Node of your own keeps it.
+
+`semver` is now 7.8.6, which fixes a moderate advisory about slow version ranges. Fastify uses it only to check its own plugins, so nothing from outside reached it. Rooms carry over from 0.5.0 and later.
+
+For contributors: the pinned Node is 26.15.1 and Vite is 8.3.7. The Vite advisory affects only a development server that is open to the network, which this repository's is not.
+
 ## 0.7.1 (Windows preview, 16/12/2026)
 
 Dependencies are updated so `npm audit` reports no known vulnerabilities. 0.7.0's dependency tree had advisories in 11 packages, one of them critical, all in packages that other packages bring in. None was reached in a way that mattered. The critical one, in `cross-spawn`, is used only by the MCP SDK's stdio client, which Converoom does not use, and Converoom starts agents without a shell. Two were on a live path but limited: `zod`, which checks every incoming message under a 64 KB body limit, and `@hono/node-server`, which the shared room endpoint reaches only after sign-in. Fastify is now 5.12.9 and `@fastify/static` 11.0.0, whose new dotfile default Converoom already overrides. Nothing else changes, and rooms carry over from 0.5.0 and later.

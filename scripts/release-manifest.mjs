@@ -92,9 +92,9 @@ writeFileSync(
       schemaVersion: 1,
       assets,
       version: meta.version,
-      date: '16/12/2026',
-      status: 'Windows 0.7.1 preview; live vendor acceptance, the benchmark, the real shared-room pilot and mandatory acceptance gates remain open',
-      supportedPreview: { os: 'Windows 11', arch: 'x64', node: '>=24.14', testedNode: ['24.22.2', '26.13.0'] },
+      date: '24/12/2026',
+      status: 'Windows 0.7.2 preview; live vendor acceptance, the benchmark, the real shared-room pilot and mandatory acceptance gates remain open',
+      supportedPreview: { os: 'Windows 11', arch: 'x64', node: '>=24.14', testedNode: ['24.22.2', '26.15.1'] },
       lockfile: 'npm-shrinkwrap.json',
       lockfileSha256: digest(productionLockfile(readFileSync('npm-shrinkwrap.json', 'utf8'))),
       native: [

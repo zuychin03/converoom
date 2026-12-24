@@ -14,7 +14,7 @@ jobs:
       matrix:
         include:
           - node: 24.22.2
-          - node: 26.13.0
+          - node: 26.15.1
             bundle: true
     env:
       CONVEROOM_EXPECT_NODE: ${{ matrix.node }}

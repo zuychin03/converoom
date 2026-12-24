@@ -31,7 +31,7 @@ export async function serveMcp(
   const cursor = client === 'cursor' && local;
   const instructions = opencodeServer ? OPENCODE_INSTRUCTIONS : cursor ? CURSOR_INSTRUCTIONS : undefined;
   const server = new Server(
-    { name: 'converoom', version: '0.7.1' },
+    { name: 'converoom', version: '0.7.2' },
     sessionId
       ? { capabilities: { tools: {}, resources: {}, prompts: {}, experimental: { 'claude/channel': {} } }, instructions: CHANNEL_INSTRUCTIONS }
       : { capabilities: { tools: {}, resources: {}, prompts: {} }, ...(instructions ? { instructions } : {}) },

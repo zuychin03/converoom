@@ -1,6 +1,6 @@
 # Windows preview acceptance
 
-16/12/2026. Converoom 0.7.1 is a Windows preview. Since 0.5.0 a room runs itself from a goal, and the owner approves its plan; 0.6.0 made its results more honest and passed a live gate with real agents, and 0.7.0 lets the owner choose how much discussion comes before the plan. 0.7.1 changes only dependencies. It is not full V1, V1.1 or V1.2 certification. The public [requirement matrix](REQUIREMENT_MATRIX.md) preserves all 97 requirements and the remaining gates, with a note on which of them 0.5.0 replaces or changes. The full implementation specification is local-only. Sections from earlier previews are kept below as history.
+24/12/2026. Converoom 0.7.2 is a Windows preview. Since 0.5.0 a room runs itself from a goal, and the owner approves its plan; 0.6.0 made its results more honest and passed a live gate with real agents, and 0.7.0 lets the owner choose how much discussion comes before the plan. 0.7.1 changes only dependencies. 0.7.2 updates the Node in the Windows installer and moves connections to it on an upgrade. It is not full V1, V1.1 or V1.2 certification. The public [requirement matrix](REQUIREMENT_MATRIX.md) preserves all 97 requirements and the remaining gates, with a note on which of them 0.5.0 replaces or changes. The full implementation specification is local-only. Sections from earlier previews are kept below as history.
 
 ## 0.7.0 live coverage, 12/12/2026 to 13/12/2026
 

@@ -5,7 +5,7 @@ Thanks for helping. Converoom is a Windows preview maintained by one person, so 
 ## Before you start
 
 - Windows 11 x64 is the only platform Converoom is built, tested and released for. macOS and Linux support is deferred until those platforms can be tested, so changes for them can't be verified or merged yet.
-- Use Node 24.14 or later, and Git. Node 26.13.0 is pinned as a dev dependency, so npm scripts run on it.
+- Use Node 24.14 or later, and Git. Node 26.15.1 is pinned as a dev dependency, so npm scripts run on it.
 - Pull requests target `develop`.
 - Converoom stays local. It runs on loopback, never needs a publicly reachable endpoint, never bundles vendor binaries or credentials, and has no model API-key fallback. Changes that go against these won't be merged.
 
