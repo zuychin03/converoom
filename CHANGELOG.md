@@ -18,6 +18,8 @@ A backup that cannot be made now says why, for example that the disk is full or 
 
 `converoom uninstall --confirm` finishes on an installation made with the Windows installer. Before, with an agent connected, it stopped halfway with an `EPERM` error. Rooms and backups were safe, but `converoom` no longer ran and could not finish the uninstall. To repair that, run a newer bundle's `install.ps1`.
 
+The Windows installer adds its folders to your user PATH and leaves your own entries as they were written. Before, an entry such as `%USERPROFILE%\.dotnet\tools` came back as a fixed path.
+
 ## 0.7.2 (Windows preview, 24/12/2026)
 
 The Windows installer now includes Node 26.15.1. The Node 26.13.0 it included before has a [critical flaw in how it reads JSON](https://github.com/advisories/GHSA-x786-6gw9-p85p): malformed JSON can crash the process or run code in it. Converoom reads the JSON in most requests before it checks who sent them. It listens only on your own machine, so the risk there is low. It is higher for a shared room's address, which is off by default and which other machines on your private network can reach. If you used the Windows installer, stop Converoom and run the new bundle's `install.ps1`. If you installed from npm and use Node 26, update Node to 26.15.1 or later.

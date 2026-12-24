@@ -8,6 +8,8 @@ if ($Action -eq 'create') {
   # S-1-5-32-545 is Users: a standard account, not an administrator.
   Add-LocalGroupMember -SID 'S-1-5-32-545' -Member $Name
   [Environment]::SetEnvironmentVariable('Path', $MachinePath, 'Machine')
+  # GitHub's machines send every account's global npm packages to C:\npm\prefix.
+  [Environment]::SetEnvironmentVariable('npm_config_prefix', $null, 'Machine')
   exit 0
 }
 # With no environment given, Windows builds one from the account's own profile and registry, as it does for a new terminal.

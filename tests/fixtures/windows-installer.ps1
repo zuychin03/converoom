@@ -34,6 +34,20 @@ try {
         'a "quote"', '', 'C:\space path\', '$(literal); & whoami', 'Tiếng Việt')
       return ($output | ConvertFrom-Json)
     } $NodePath
+  } elseif ($Mode -eq 'path') {
+    $receipt = & $module {
+      if (!(Get-Command Set-ConveroomUserPath).Parameters.ContainsKey('Key')) { throw 'This would change the real user PATH' }
+      $name = 'Software\ConveroomTest-' + [guid]::NewGuid()
+      $registry = [Microsoft.Win32.Registry]::CurrentUser.CreateSubKey($name)
+      $read = { @{ path = $registry.GetValue('Path', '', 'DoNotExpandEnvironmentNames'); kind = [string]$registry.GetValueKind('Path') } }
+      try {
+        Set-ConveroomUserPath @('C:\Data\bin') $name
+        $fresh = & $read
+        $registry.SetValue('Path', '%USERPROFILE%\.dotnet\tools;C:\Own;%USERPROFILE%\Mine;', 'ExpandString')
+        foreach ($time in 1, 2) { Set-ConveroomUserPath @('C:\Data\bin', (Join-Path $env:USERPROFILE 'Mine')) $name }
+        return @{ fresh = $fresh; existing = & $read }
+      } finally { $registry.Dispose(); [Microsoft.Win32.Registry]::CurrentUser.DeleteSubKeyTree($name) }
+    }
   } else {
   $receipt = & $module {
     param($Root, $Mode, $Calls, $Data)

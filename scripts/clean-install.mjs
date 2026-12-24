@@ -5,7 +5,7 @@
 //   node scripts/clean-install.mjs --bundle ZIP | --npm TGZ [--new-user] [--local-only] [--guide FILE] [--report FILE]
 import { spawn, execFile } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
-import { existsSync } from 'node:fs';
+import { existsSync, writeFileSync } from 'node:fs';
 import { access, copyFile, mkdir, mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { basename, dirname, join, resolve } from 'node:path';
@@ -41,12 +41,13 @@ const helper = (action, extra, env = {}) => ['powershell.exe', ['-NoProfile', '-
 const windows = process.env.SystemRoot, node = dirname(process.execPath);
 const machinePath = [join(windows, 'system32'), windows, join(windows, 'System32/Wbem'), join(windows, 'System32/WindowsPowerShell/v1.0'),
   join(process.env.ProgramFiles, 'Git/cmd'), join(process.env.ProgramFiles, 'Tailscale'), ...(fromBundle ? [] : [node])].map((path) => resolve(path)).join(';');
-let root, home, data, standIn, ownPath = '';
+let root, home, data, lines, standIn, ownPath = '';
 
 async function prepare() {
   if (newUser) {
     await promisify(execFile)(...helper('create', ['-MachinePath', machinePath]));
     home = join(process.env.SystemDrive + '\\', 'Users', user);
+    await mkdir(lines = join(process.env.ProgramData, 'converoom-clean-install'), { recursive: true });
     // The folder of the new account does not exist until its first terminal.
     await type('Set-ExecutionPolicy Restricted -Scope CurrentUser -Force', { directory: windows, minutes: 4 });
     // Installing for the whole computer needs an administrator's approval, which the new user cannot give. So the runner, which is one, installs
@@ -57,11 +58,15 @@ async function prepare() {
       report.wingetAsAdministrator = done;
       if (done !== 'worked') { localOnly = true; console.log('::warning::winget could not install Tailscale here, so the guide is followed with -LocalOnly. ' + done.replace(/\s+/g, ' ')); }
     }
-    // Node's own Windows installer sets this prefix; the zip that GitHub's machines use does not.
-    if (!fromBundle) await writeFile(join(node, 'node_modules/npm/npmrc'), 'prefix=${APPDATA}\\npm\n');
+    // Node's own Windows installer sets this prefix and puts it on the user PATH; the zip that GitHub's machines use does neither.
+    if (!fromBundle) {
+      await writeFile(join(node, 'node_modules/npm/npmrc'), 'prefix=${APPDATA}\\npm\n');
+      await type(`Set-ItemProperty 'HKCU:\\Environment' Path -Type ExpandString -Value (([string](Get-Item 'HKCU:\\Environment').GetValue('Path', '', 'DoNotExpandEnvironmentNames')).TrimEnd(';') + ';' + $env:APPDATA + '\\npm').TrimStart(';')`);
+    }
   } else {
     root = await mkdtemp(join(tmpdir(), 'converoom-clean-install-'));
     home = join(root, 'home');
+    await mkdir(lines = join(root, 'lines'));
     for (const folder of ['AppData/Local/Temp', 'AppData/Roaming/npm', 'Downloads', 'stand-ins']) await mkdir(join(home, folder), { recursive: true });
     // Onboarding opens the page through explorer.exe, which would be the browser of the person running this. where.exe does nothing with either's words.
     for (const name of ['explorer.exe', 'winget.exe']) await copyFile(join(windows, 'System32/where.exe'), join(home, 'stand-ins', name));
@@ -77,10 +82,14 @@ async function prepare() {
 
 // A new terminal, with one line typed in it. Its PATH is what a terminal opened at that moment gets.
 const terminals = new Set();
+let typedLines = 0;
 function terminal(line, { directory = home, prompt = 'powershell' } = {}) {
-  const typed = `$ProgressPreference='SilentlyContinue'\n${line}\n$ok=$?; if ($null -ne $LASTEXITCODE) { exit $LASTEXITCODE }; if (!$ok) { exit 1 }`;
+  // Windows takes at most 1024 characters when it starts a program as another user, so the line is read from a file. It is not run as a
+  // script file, which is refused here.
+  const text = join(lines, `${++typedLines}.txt`);
+  writeFileSync(text, `$ProgressPreference='SilentlyContinue'\n${line}\n$ok=$?; if ($null -ne $LASTEXITCODE) { exit $LASTEXITCODE }; if (!$ok) { exit 1 }`);
   const [program, words] = prompt === 'cmd' ? ['cmd.exe', `/d /s /c "${line}"`]
-    : ['powershell.exe', `-NoLogo -NoProfile -NonInteractive -OutputFormat Text -EncodedCommand ${Buffer.from(typed, 'utf16le').toString('base64')}`];
+    : ['powershell.exe', `-NoLogo -NoProfile -NonInteractive -OutputFormat Text -Command "& ([scriptblock]::Create([System.IO.File]::ReadAllText('${text}')))"`];
   let child;
   if (newUser) {
     const [file, args, settings] = helper('run', ['-Directory', directory], { CONVEROOM_CLEAN_PROGRAM: join(windows, prompt === 'cmd' ? 'System32' : 'System32/WindowsPowerShell/v1.0', program),
@@ -91,7 +100,7 @@ function terminal(line, { directory = home, prompt = 'powershell' } = {}) {
     const PATH = [join(home, 'stand-ins'), machinePath, ...installed, join(home, 'AppData/Roaming/npm'), ownPath].join(';');
     child = spawn(program, [words], { cwd: directory, windowsHide: true, windowsVerbatimArguments: true, env: { ...standIn, PATH }, stdio: ['ignore', 'pipe', 'pipe'] });
   }
-  const open = { line, output: '', code: undefined };
+  const open = { line: line.split('\n')[0].slice(0, 200), output: '', code: undefined };
   for (const stream of [child.stdout, child.stderr]) stream.setEncoding('utf8').on('data', (text) => { open.output += text; });
   open.ended = new Promise((done) => { child.once('error', (error) => { open.output += error.message; done(1); }); child.once('exit', done); })
     .then(async (code) => { await pause(200); terminals.delete(open); return open.code = code ?? 1; });
@@ -102,8 +111,8 @@ const shown = (open) => open.output.trim().split(/\r?\n/).slice(-25).join('\n').
 async function type(line, settings = {}) {
   const open = terminal(line, settings), limit = settings.minutes ?? 2;
   const code = await Promise.race([open.ended, pause(limit * 60000).then(() => 'late')]);
-  assert(code !== 'late', `"${line}" did not end within ${limit} minutes:\n${shown(open)}`);
-  assert(code === 0, `"${line}" ended with ${code}:\n${shown(open)}`);
+  assert(code !== 'late', `"${open.line}" did not end within ${limit} minutes:\n${shown(open)}`);
+  assert(code === 0, `"${open.line}" ended with ${code}:\n${shown(open)}`);
   return open.output.trim();
 }
 async function shows(open, text, minutes) {
@@ -153,7 +162,7 @@ async function files(folder = home, inside = '') {
   const found = [];
   for (const entry of await readdir(folder, { withFileTypes: true }).catch(() => [])) {
     const path = inside + entry.name, own = path.startsWith('AppData/Local/Converoom');
-    if (/^(NTUSER|ntuser)/.test(path) || /^AppData\/(LocalLow|Roaming\/(Microsoft|npm-cache)|Local\/(Microsoft|Packages|Temp|npm-cache|ConnectedDevicesPlatform|D3DSCache|PlaceholderTileLogoFolder|Comms|VirtualStore|Publishers))/.test(path)) continue;
+    if (/^(ntuser|(Contacts|Favorites|Links|Saved Games|Searches)\/|Desktop\/Microsoft Edge\.lnk$|(.*\/)?desktop\.ini$)/i.test(path) || /^AppData\/(LocalLow|Roaming\/(Microsoft|npm-cache)|Local\/(Microsoft|Packages|Temp|npm-cache|ConnectedDevicesPlatform|D3DSCache|PlaceholderTileLogoFolder|Comms|VirtualStore|Publishers))/.test(path)) continue;
     if (entry.isDirectory() && !(own && path.split('/').length > 4) && !/\/node_modules\/(@[^/]+\/)?[^@/][^/]*$/.test(path)) found.push(...await files(join(folder, entry.name), path + '/'));
     else if (!entry.isSymbolicLink()) found.push(path + (entry.isDirectory() ? '/' : ''));
   }
@@ -200,7 +209,6 @@ try {
     says('On a default Windows 11, type these in Command Prompt.');
     assert(last === 'converoom start', 'The README no longer ends the npm steps with converoom start');
     assert(lines[0]?.includes('@converoom/cli@preview'), 'The README no longer installs @converoom/cli@preview');
-    if (newUser) await type(`[Environment]::SetEnvironmentVariable('Path', [Environment]::GetEnvironmentVariable('Path', 'User') + ';' + $env:APPDATA + '\\npm', 'User')`);
     for (const line of lines) await type(line.replace('@converoom/cli@preview', `"${download}"`), { ...shell, minutes: 5 });
     opened = terminal(last, shell);
     await shows(opened, 'Ctrl+C stops the runtime.', 1);
@@ -257,7 +265,9 @@ try {
   assert(!extra.length, 'Left behind, and the guide does not say so: ' + extra.join(', '));
   assert(!last.credentials.length, 'Left in Credential Manager: ' + last.credentials.join(', '));
   assert(!last.running.length, 'Still running: ' + last.running.join(', '));
-  const paths = report.left.path.filter((entry) => !/\\Converoom\\tools\\(node-v[\d.]+|agents)$/i.test(entry) && !/\\Roaming\\npm$/i.test(entry));
+  const changed = before.path.filter((entry) => !last.path.includes(entry));
+  assert(!changed.length, 'Taken off the user PATH, or changed: ' + changed.join(', '));
+  const paths = report.left.path.filter((entry) => !/\\Converoom\\tools\\(node-v[\d.]+|agents)$/i.test(entry));
   assert(!paths.length, 'Left on the user PATH: ' + paths.join(', '));
   const config = await readFile(join(home, '.codex/config.toml'), 'utf8').catch(() => '');
   assert(!/converoom/i.test(config), "Converoom is still in Codex's settings:\n" + config);

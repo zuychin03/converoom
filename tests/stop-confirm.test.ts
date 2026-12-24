@@ -358,6 +358,8 @@ it('releases the copy of a part that was left out, and of a closed and of a fini
   await expect.poll(() => copy().status, { timeout: 30000 }).toBe('released');
   expect(conductor()).toMatchObject({ stage: 'work', parts: { p2: { status: 'working' } } });
   expect(events('attempt.released').map((e) => [e.data.attemptId, e.data.reason])).toEqual([[attemptId, 'Its part was left out of the result']]);
+  // A part counts as working before its agent is prompted, and an agent held after this release would wait for ever.
+  await expect.poll(() => gates.size, { timeout: 60000 }).toBe(1);
   for (const release of gates) release();
   await stage('done');
   expect(conductor().parts).toMatchObject({ p1: { status: 'unresolved' }, p2: { status: 'accepted' } });

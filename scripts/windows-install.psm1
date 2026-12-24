@@ -13,11 +13,17 @@ function Update-ConveroomPath {
   $env:PATH = ($paths | Where-Object { $_ }) -join ';'
 }
 
-function Set-ConveroomUserPath([string[]]$Paths) {
-  $existing = [Environment]::GetEnvironmentVariable('Path', 'User')
-  $entries = @($existing -split ';' | Where-Object { $_ })
-  foreach ($path in $Paths) { if ($entries -notcontains $path) { $entries += $path } }
-  [Environment]::SetEnvironmentVariable('Path', ($entries -join ';'), 'User')
+# Read and written in the registry: [Environment] would write the owner's own entries, such as %USERPROFILE%\bin, back as fixed paths.
+function Set-ConveroomUserPath([string[]]$Paths, [string]$Key = 'Environment') {
+  $registry = [Microsoft.Win32.Registry]::CurrentUser.CreateSubKey($Key)
+  try {
+    $kind = if ($registry.GetValueNames() -contains 'Path') { $registry.GetValueKind('Path') } else { 'ExpandString' }
+    $entries = @(([string]$registry.GetValue('Path', '', 'DoNotExpandEnvironmentNames')) -split ';' | Where-Object { $_ })
+    $known = @($entries | ForEach-Object { [Environment]::ExpandEnvironmentVariables($_) })
+    $registry.SetValue('Path', (($entries + @($Paths | Where-Object { $known -notcontains $_ })) -join ';'), $kind)
+  } finally { $registry.Dispose() }
+  # Only tells open programs that the environment has changed.
+  [Environment]::SetEnvironmentVariable('CONVEROOM_PATH_REFRESH', $null, 'User')
 }
 
 function Invoke-ConveroomProgram([string]$Command, [string[]]$Arguments) {

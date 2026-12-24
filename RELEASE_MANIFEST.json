@@ -119,7 +119,7 @@
     },
     {
       "path": "scripts/windows-install.psm1",
-      "sha256": "b364a5fea1b591e735b6f11d62b8219f2e4237c13592610260fe189e56cb2c11"
+      "sha256": "8fd5e579b6db3f4555941a41534668353ecf2fe2b36f352d2312630cbeb6607d"
     }
   ],
   "version": "0.7.2",

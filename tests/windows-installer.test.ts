@@ -52,6 +52,13 @@ it('installs missing Git, Tailscale and the selected agent before reporting loca
   expect(result.launcher).toContain('tools/node-v26.15.1');
 });
 
+it('adds its folders to the user PATH once and leaves the other entries as they were written', async () => {
+  const result = await install('path');
+  expect(result.error).toBeNull();
+  expect(result.receipt).toEqual({ fresh: { path: 'C:\\Data\\bin', kind: 'ExpandString' },
+    existing: { path: '%USERPROFILE%\\.dotnet\\tools;C:\\Own;%USERPROFILE%\\Mine;C:\\Data\\bin', kind: 'ExpandString' } });
+});
+
 it('starts from a new PowerShell terminal that runs no script files, and survives an uninstall that deletes its launcher', async () => {
   const result = await install('launcher');
   expect(result.error).toBeNull();
