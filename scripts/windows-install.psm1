@@ -13,14 +13,33 @@ function Update-ConveroomPath {
   $env:PATH = ($paths | Where-Object { $_ }) -join ';'
 }
 
+# A Node from a zip keeps what npm installs globally in its own folder.
+function Get-ConveroomNodePackage([string]$Node) {
+  foreach ($folder in @(Get-ChildItem -LiteralPath (Join-Path $Node 'node_modules') -Directory -ErrorAction SilentlyContinue)) {
+    if ($folder.Name -like '@*') {
+      Get-ChildItem -LiteralPath $folder.FullName -Directory | Where-Object { $_.Name -notlike '.*' } | ForEach-Object { $folder.Name + '/' + $_.Name }
+    } elseif ($folder.Name -notlike '.*' -and $folder.Name -notin 'npm', 'corepack') { $folder.Name }
+  }
+}
+
 # Read and written in the registry: [Environment] would write the owner's own entries, such as %USERPROFILE%\bin, back as fixed paths.
-function Set-ConveroomUserPath([string[]]$Paths, [string]$Key = 'Environment') {
+# The folder of an earlier bundled Node, beside $Node, comes off. One with programs the owner installed goes last instead, so they are still found.
+function Set-ConveroomUserPath([string[]]$Paths, [string]$Node, [string]$Key = 'Environment') {
+  $earlier = '^' + [regex]::Escape((Join-Path (Split-Path $Node -Parent) 'node-v')) + '[^\\/]+$'
   $registry = [Microsoft.Win32.Registry]::CurrentUser.CreateSubKey($Key)
   try {
     $kind = if ($registry.GetValueNames() -contains 'Path') { $registry.GetValueKind('Path') } else { 'ExpandString' }
-    $entries = @(([string]$registry.GetValue('Path', '', 'DoNotExpandEnvironmentNames')) -split ';' | Where-Object { $_ })
-    $known = @($entries | ForEach-Object { [Environment]::ExpandEnvironmentVariables($_) })
-    $registry.SetValue('Path', (($entries + @($Paths | Where-Object { $known -notcontains $_ })) -join ';'), $kind)
+    $entries = @(); $known = @(); $last = @()
+    foreach ($entry in @(([string]$registry.GetValue('Path', '', 'DoNotExpandEnvironmentNames')) -split ';' | Where-Object { $_ })) {
+      $folder = [Environment]::ExpandEnvironmentVariables($entry).TrimEnd('\')
+      if ($folder -eq $Node -or $folder -notmatch $earlier) { $entries += $entry; $known += $folder; continue }
+      $packages = @(Get-ConveroomNodePackage $folder)
+      if (!$packages.Count) { continue }
+      $last += $entry
+      Write-Host ('Programs you installed with an earlier Node are in ' + $folder + '. It stays on your PATH, last, so they still work. ' +
+        'To move them to the new Node, run this in a new terminal: npm install --global ' + ($packages -join ' '))
+    }
+    $registry.SetValue('Path', (($entries + @($Paths | Where-Object { $known -notcontains $_ }) + $last) -join ';'), $kind)
   } finally { $registry.Dispose() }
   # Only tells open programs that the environment has changed.
   [Environment]::SetEnvironmentVariable('CONVEROOM_PATH_REFRESH', $null, 'User')
@@ -99,7 +118,12 @@ function Install-ConveroomBundle {
   $Bundle = [System.IO.Path]::GetFullPath($Bundle)
   $DataDirectory = [System.IO.Path]::GetFullPath($DataDirectory)
   $manifest = Assert-ConveroomBundle $Bundle
-  if ([System.IO.File]::Exists((Join-Path $DataDirectory 'runtime.lock'))) { throw 'Stop the runtime before installing or repairing Converoom. Existing files were preserved.' }
+  # As the commands do: a lock whose process has gone was left behind, by a restart of Windows for one. Any other may belong to a running Converoom.
+  $lock = Join-Path $DataDirectory 'runtime.lock'
+  if ([System.IO.File]::Exists($lock)) {
+    $owner = try { [int]([System.IO.File]::ReadAllText($lock) | ConvertFrom-Json).pid } catch { 0 }
+    if ($owner -le 0 -or (Get-Process -Id $owner -ErrorAction SilentlyContinue)) { throw 'Stop the runtime before installing or repairing Converoom. Existing files were preserved.' }
+  }
   $definitions = @{
     codex = @{ command = 'codex'; npm = '@openai/codex' }
     claude = @{ command = 'claude'; npm = '@anthropic-ai/claude-code' }
@@ -179,7 +203,7 @@ exit $LASTEXITCODE
   [System.IO.File]::WriteAllText((Join-Path $bin 'converoom.cmd'),
     '@goto #_leave_# 2>nul || title %COMSPEC% & powershell.exe -NoProfile -ExecutionPolicy Bypass -File "%~dp0converoom-launcher.ps1" %*' + "`r`n")
   [System.IO.File]::Delete((Join-Path $bin 'converoom.ps1'))
-  if (!$NoPath) { Set-ConveroomUserPath @($bin, $tools, $agents) }
+  if (!$NoPath) { Set-ConveroomUserPath @($bin, $tools, $agents) $tools }
   return @{ version = $manifest.version; node = $node; cli = $cli; dataDirectory = $DataDirectory; products = $Products;
     localInstallation = 'verified'; vendorSignIn = 'required or unverified'; tailscale = $tailscale; sharedAccess = 'disabled' }
 }

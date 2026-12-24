@@ -59,6 +59,15 @@ it('adds its folders to the user PATH once and leaves the other entries as they 
     existing: { path: '%USERPROFILE%\\.dotnet\\tools;C:\\Own;%USERPROFILE%\\Mine;C:\\Data\\bin', kind: 'ExpandString' } });
 });
 
+it('takes the folders of earlier bundled Nodes off the user PATH, and only moves one with programs of the owner to its end', async () => {
+  const result = await install('earlier-node');
+  expect(result.error).toBeNull();
+  expect(result.receipt.path.split(';')).toEqual(['%USERPROFILE%\\Mine', 'DATA\\bin', 'DATA\\tools\\agents', 'DATA\\tools\\node-v26.13.0\\own',
+    'D:\\Other\\tools\\node-v26.13.0', 'C:\\Program Files\\nodejs', 'DATA\\tools\\node-v26.15.1', 'DATA\\tools\\node-v24.1.0']);
+  expect(result.output).toContain('npm install --global @openai/codex opencode-ai');
+  expect(result.output).not.toContain('node-v26.13.0');
+});
+
 it('starts from a new PowerShell terminal that runs no script files, and survives an uninstall that deletes its launcher', async () => {
   const result = await install('launcher');
   expect(result.error).toBeNull();
@@ -101,11 +110,17 @@ it('does not report readiness after a prerequisite installer fails', async () =>
   expect(result.calls.some((c: { args: string[] }) => c.args.includes('setup'))).toBe(false);
 });
 
-it('preserves a locked runtime before modifying its tools or registrations', async () => {
-  const result = await install('locked');
+it.each(['locked', 'locked-by-a-running-process'])('changes nothing in a folder that is %s', async (mode) => {
+  const result = await install(mode);
   expect(result.error).toMatch(/stop.*runtime/i);
   expect(result.calls).toEqual([]);
   expect(result.retained).toBe('keep existing work');
+});
+
+it('installs over the lock of a runtime that has gone, as one is left when Windows restarts', async () => {
+  const result = await install('lock-left-behind');
+  expect(result.error).toBeNull();
+  expect(result.calls.some((c: { args: string[] }) => c.args.includes('setup'))).toBe(true);
 });
 
 it('passes quotes, empty arguments and shell characters literally to native installers', async () => {

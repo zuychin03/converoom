@@ -20,6 +20,12 @@ A backup that cannot be made now says why, for example that the disk is full or 
 
 The Windows installer adds its folders to your user PATH and leaves your own entries as they were written. Before, an entry such as `%USERPROFILE%\.dotnet\tools` came back as a fixed path.
 
+An upgrade with the Windows installer takes the folders of earlier bundled Nodes off your user PATH. Before, they stayed there ahead of the new one, so `node` and `npm` in a terminal were still the earlier ones. If you installed programs with an earlier Node's `npm install --global`, they are in its folder. In that case the folder stays on your PATH, last, so they still work, and the installer prints the command that installs them for the new Node.
+
+The Windows installer also runs after Windows restarted with Converoom still open. That leaves a lock file behind. Before, the installer took the file for a running Converoom and asked you to stop it, and `converoom stop` found nothing to stop.
+
+For contributors: two more checks run on GitHub for every push. One follows the install guide as a new Windows user, with `scripts/clean-install.mjs`. The other upgrades the published bundles of 0.5.0, 0.6.0, 0.7.0 and 0.7.2 to the new build and rolls each back, with `scripts/upgrade-check.mjs`.
+
 ## 0.7.2 (Windows preview, 24/12/2026)
 
 The Windows installer now includes Node 26.15.1. The Node 26.13.0 it included before has a [critical flaw in how it reads JSON](https://github.com/advisories/GHSA-x786-6gw9-p85p): malformed JSON can crash the process or run code in it. Converoom reads the JSON in most requests before it checks who sent them. It listens only on your own machine, so the risk there is low. It is higher for a shared room's address, which is off by default and which other machines on your private network can reach. If you used the Windows installer, stop Converoom and run the new bundle's `install.ps1`. If you installed from npm and use Node 26, update Node to 26.15.1 or later.

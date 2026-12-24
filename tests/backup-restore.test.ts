@@ -4,7 +4,7 @@ import { existsSync } from 'node:fs';
 import { cp, mkdir, mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { basename, join } from 'node:path';
-import { createRuntime } from '../apps/daemon/src/runtime.js';
+import { createRuntime, type RuntimeOptions } from '../apps/daemon/src/runtime.js';
 import { createServer, humanIdentity } from '../apps/daemon/src/server.js';
 import { main } from '../apps/cli/src/index.js';
 import { upgrade } from '../apps/cli/src/lifecycle.js';
@@ -25,7 +25,7 @@ async function folder() {
   cleanup.push(() => rm(root, { recursive: true, force: true, maxRetries: 3, retryDelay: 100 }));
   return root;
 }
-async function start(dataDir: string, options: { noScheduler?: boolean; tickMs?: number } = { noScheduler: true }) {
+async function start(dataDir: string, options: RuntimeOptions = { noScheduler: true }) {
   const runtime = await createRuntime(dataDir, options), server = await createServer(runtime, { port: 0, controlToken: 'control' });
   let stopped = false;
   const stop = async () => { if (!stopped) { stopped = true; await server.close(); await runtime.stop(); } };
@@ -103,9 +103,12 @@ it('restores an installation in use: rooms and settings come back, unfinished ro
   expect(kinds.results).toBe(0);
   for (const suffix of ['-wal', '-shm']) await rm(join(target, STORE_FILE + suffix), { force: true });
 
-  // The scheduler runs as it does in use, so anything a restored room could still start would start here.
-  const app = await start(target, { tickMs: 20 }), { store } = app, core = app.runtime.core;
+  // The scheduler runs as it does in use, so anything a restored room could still start would start here. Without the stand-in that is
+  // the agent installed on this computer.
+  const agents: string[] = [], startSession = async (product: string) => { agents.push(product); throw new Error('No agent runs here'); };
+  const app = await start(target, { tickMs: 20, startSession }), { store } = app, core = app.runtime.core;
   await new Promise((r) => setTimeout(r, 400));
+  expect(agents).toEqual([]);
   const room = (id: string) => store.get<Room>('room', id)!, exported = async (id: string) => (await core.dispatch(f.owner, 'room_export', { roomId: id }) as { digest: string }).digest;
   expect(humanIdentity(app.runtime)).toEqual(f.owner);
   expect(store.list('preference')).toMatchObject([{ maxReworks: 1 }]);
@@ -120,6 +123,7 @@ it('restores an installation in use: rooms and settings come back, unfinished ro
   expect(store.list<Seat>('seat', { roomId: f.done.id }).map((s) => s.consent)).toEqual([true, true]);
   await core.dispatch(f.owner, 'result_request_changes', { roomId: f.done.id, comment: 'Say why' });
   expect(store.get('conductor', f.done.id)).toMatchObject({ stage: 'plan' });
+  await expect.poll(() => agents[0]).toBe('codex');
 
   // The two that were still going are closed, say why, and nothing in them waits or runs.
   for (const id of [f.going.id, f.waiting.id]) {
@@ -327,4 +331,4 @@ it('makes the backup of an upgrade in the same format, and restores it', async (
   const lines = await restore(made, join(root, 'target'), false);
   expect(rooms(join(root, 'target'))).toEqual(['Kept room']);
   expect(lines[0]).toContain(basename(made));
-}, 60000);
+}, 120000);

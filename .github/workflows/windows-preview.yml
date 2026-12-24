@@ -97,3 +97,36 @@ jobs:
           if-no-files-found: ignore
           include-hidden-files: true
           retention-days: 30
+  # Released versions, each with a finished room, a saved team and two connected agents, upgraded to this one and rolled back.
+  upgrades:
+    name: upgrades from released versions
+    needs: verify
+    runs-on: windows-2025
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38
+        with:
+          node-version: 26.15.1
+          cache: npm
+          cache-dependency-path: npm-shrinkwrap.json
+      - run: npm ci --ignore-scripts
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: converoom-windows-x64
+          path: .artifacts/windows-bundle
+      # The script holds the digests of the published bundles.
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with:
+          path: .artifacts/published
+          key: published-bundles-${{ hashFiles('scripts/upgrade-check.mjs') }}
+      - shell: bash
+        run: node scripts/upgrade-check.mjs --bundle .artifacts/windows-bundle/build-*/converoom-*-windows-x64.zip
+      - if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: upgrades
+          path: .artifacts/upgrade-check/report.json
+          if-no-files-found: ignore
+          include-hidden-files: true
+          retention-days: 30

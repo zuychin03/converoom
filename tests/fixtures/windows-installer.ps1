@@ -6,7 +6,11 @@ $failure = $null
 $data = Join-Path $Root 'data'
 New-Item -ItemType Directory -Path $data -Force | Out-Null
 Set-Content -LiteralPath (Join-Path $data 'retained.txt') -Value 'keep existing work' -NoNewline
-if ($Mode -eq 'locked') { Set-Content -LiteralPath (Join-Path $data 'runtime.lock') -Value '{}' }
+if ($Mode -like '*lock*') {
+  $owner = @{ 'locked' = $null; 'locked-by-a-running-process' = $PID; 'lock-left-behind' = 0 }[$Mode]
+  if ($Mode -eq 'lock-left-behind') { $owner = (Start-Process cmd.exe '/c exit' -WindowStyle Hidden -PassThru -Wait).Id }
+  Set-Content -LiteralPath (Join-Path $data 'runtime.lock') -Value (ConvertTo-Json -Compress @{ pid = $owner })
+}
 if ($Mode -eq 'upgrade' -or $Mode -eq 'legacy') {
   New-Item -ItemType Directory -Path (Join-Path $data 'runtime/0.1.9') -Force | Out-Null
   Set-Content -LiteralPath (Join-Path $data 'runtime/0.1.9/installation.json') -Value '{"version":"0.1.9"}' -NoNewline
@@ -34,20 +38,31 @@ try {
         'a "quote"', '', 'C:\space path\', '$(literal); & whoami', 'Tiếng Việt')
       return ($output | ConvertFrom-Json)
     } $NodePath
-  } elseif ($Mode -eq 'path') {
+  } elseif ($Mode -eq 'path' -or $Mode -eq 'earlier-node') {
     $receipt = & $module {
+      param($Mode, $Data)
       if (!(Get-Command Set-ConveroomUserPath).Parameters.ContainsKey('Key')) { throw 'This would change the real user PATH' }
+      $bin = Join-Path $Data 'bin'; $agents = Join-Path $Data 'tools/agents'; $node = Join-Path $Data 'tools/node-v26.15.1'
       $name = 'Software\ConveroomTest-' + [guid]::NewGuid()
       $registry = [Microsoft.Win32.Registry]::CurrentUser.CreateSubKey($name)
       $read = { @{ path = $registry.GetValue('Path', '', 'DoNotExpandEnvironmentNames'); kind = [string]$registry.GetValueKind('Path') } }
       try {
-        Set-ConveroomUserPath @('C:\Data\bin') $name
+        if ($Mode -eq 'earlier-node') {
+          $plain = Join-Path $Data 'tools/node-v26.13.0'; $used = Join-Path $Data 'tools/node-v24.1.0'; $gone = Join-Path $Data 'tools/node-v22.1.0'
+          foreach ($folder in @("$plain/node_modules/npm", "$plain/node_modules/corepack", "$used/node_modules/npm", "$used/node_modules/@openai/codex",
+            "$used/node_modules/@openai/.codex-x1", "$used/node_modules/opencode-ai")) { [System.IO.Directory]::CreateDirectory($folder) | Out-Null }
+          $registry.SetValue('Path', (@('%USERPROFILE%\Mine', $bin, $used, ($plain + '\'), $agents, ($plain + '\own'), 'D:\Other\tools\node-v26.13.0', $gone.ToUpperInvariant(),
+            'C:\Program Files\nodejs') -join ';'), 'ExpandString')
+          foreach ($time in 1, 2) { Set-ConveroomUserPath @($bin, $node, $agents) -Node $node -Key $name }
+          return @{ path = (& $read).path.Replace($Data, 'DATA') }
+        }
+        Set-ConveroomUserPath @('C:\Data\bin') -Node $node -Key $name
         $fresh = & $read
         $registry.SetValue('Path', '%USERPROFILE%\.dotnet\tools;C:\Own;%USERPROFILE%\Mine;', 'ExpandString')
-        foreach ($time in 1, 2) { Set-ConveroomUserPath @('C:\Data\bin', (Join-Path $env:USERPROFILE 'Mine')) $name }
+        foreach ($time in 1, 2) { Set-ConveroomUserPath @('C:\Data\bin', (Join-Path $env:USERPROFILE 'Mine')) -Node $node -Key $name }
         return @{ fresh = $fresh; existing = & $read }
       } finally { $registry.Dispose(); [Microsoft.Win32.Registry]::CurrentUser.DeleteSubKeyTree($name) }
-    }
+    } $Mode (Join-Path $Root 'own [1]+data')
   } else {
   $receipt = & $module {
     param($Root, $Mode, $Calls, $Data)

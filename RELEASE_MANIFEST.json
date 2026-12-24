@@ -107,11 +107,11 @@
     },
     {
       "path": "docs/REQUIREMENT_MATRIX.md",
-      "sha256": "1ec088146b3f14ce5be41fafa1e0b9ef604aec423b507bd7393a91bdfd788d93"
+      "sha256": "1a451aabb382f791d16c38ee4afbb2a4745f02afca6dd6a77f95bfa28f927542"
     },
     {
       "path": "docs/WINDOWS_INSTALL.md",
-      "sha256": "5c4dfae43d39eaa6b236d353db062be7a392be3f5bccc3c3de741ba212e2c66d"
+      "sha256": "494e6bcb076fbdb013a617f072c0cf1ae4a5fd4f7ac8e2ce25674f8edb26de94"
     },
     {
       "path": "scripts/install-windows.ps1",
@@ -119,7 +119,7 @@
     },
     {
       "path": "scripts/windows-install.psm1",
-      "sha256": "8fd5e579b6db3f4555941a41534668353ecf2fe2b36f352d2312630cbeb6607d"
+      "sha256": "812b0ec1acd6c291b19f700fa912d94979c37def63d5ec651c47b0c373e53676"
     }
   ],
   "version": "0.7.2",
