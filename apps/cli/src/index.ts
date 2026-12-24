@@ -6,13 +6,13 @@ import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { createInterface } from 'node:readline/promises';
 import { humanCommand } from './human.js';
-import { restoreHistory } from './history.js';
 import { onboard, parseOnboardProducts } from './onboard.js';
 import { createRuntime } from '../../daemon/src/runtime.js';
 import { createServer } from '../../daemon/src/server.js';
 import { createSharedServer } from '../../daemon/src/shared-server.js';
 import { sharedStartOptions } from './shared.js';
 import { assertCurrent, cleanStartLines, ensureInstalled, installationStatus, recover, storeStatus, uninstall, upgrade } from './lifecycle.js';
+import { restore } from './restore.js';
 import { cleanupPreviewLines, cleanupResultLines } from './cleanup.js';
 import { credentialLocation, credentialStorage, migrateCredentials, removeCredential } from './credentials.js';
 import { serveMcp } from '../../../packages/mcp/src/index.js';
@@ -40,7 +40,8 @@ import { executable } from '../../../packages/adapters/src/process.js';
 import { OPENCODE_TESTED } from '../../daemon/src/opencode.js';
 import { PRODUCT_IDS, isProduct } from '../../../packages/shared/src/products.js';
 import { redactPublic } from '../../../packages/store/src/index.js';
-import { OLD_STORE_FILE, STORE_FILE, startClean } from '../../../packages/store/src/open.js';
+import { undoRestore } from '../../../packages/store/src/backup.js';
+import { startClean } from '../../../packages/store/src/open.js';
 import { PUSH_BRIDGES } from '../../../packages/core/src/attachments.js';
 import { exportTranscript, type RoomExport } from '../../../packages/core/src/transcript.js';
 import type { Product, ToolArgs } from '../../../packages/shared/src/contracts.js';
@@ -108,7 +109,7 @@ export async function main(argv = process.argv.slice(2)): Promise<void> {
       'Converoom ' +
         VERSION +
         '\nProducts: ' + products.join(', ') +
-        '\nstart [--port 0] [--data-dir PATH] [--shared-origin HTTPS_ORIGIN --shared-port PORT]\npair | status | stop\nsetup | doctor [--discover] | upgrade | recover [--rollback [--confirm]] | uninstall [--confirm [--delete-data DATA_DIR]]\nonboard --products codex,cursor | onboard --auto [--no-open]\nconnect PRODUCT [--config PATH] [--remote-connection ID] [--auto-start] | disconnect PRODUCT\nremote-connect --origin HTTPS_ORIGIN --room ID --product PRODUCT\nremote-disconnect ID | remote-enable ID --max-turns N --max-turn-ms N\nbridge enable|disable claude|opencode|cursor [--hold MINUTES]\nopencode [DIR] [-s SESSION]\nmcp --client PRODUCT\nexport ROOM_ID --output PATH | backup --output PATH\nrestore --input PATH (empty data directory only)\ncleanup [--confirm CODE] | cleanup --attempt ID --confirm\ninterrupted | interrupted-clear ID\n\nShared access is disabled by default. Tailscale Serve setup is explicit and separate. Never expose the local control listener. Native subscription sign-in remains with vendors. No model API fallback.',
+        '\nstart [--port 0] [--data-dir PATH] [--shared-origin HTTPS_ORIGIN --shared-port PORT]\npair | status | stop\nsetup | doctor [--discover] | upgrade | recover [--rollback [--confirm]] | uninstall [--confirm [--delete-data DATA_DIR]]\nonboard --products codex,cursor | onboard --auto [--no-open]\nconnect PRODUCT [--config PATH] [--remote-connection ID] [--auto-start] | disconnect PRODUCT\nremote-connect --origin HTTPS_ORIGIN --room ID --product PRODUCT\nremote-disconnect ID | remote-enable ID --max-turns N --max-turn-ms N\nbridge enable|disable claude|opencode|cursor [--hold MINUTES]\nopencode [DIR] [-s SESSION]\nmcp --client PRODUCT\nexport ROOM_ID --output PATH | backup [--output PATH]\nrestore --input BACKUP_FOLDER_OR_ROOM_EXPORT [--replace]\ncleanup [--confirm CODE] | cleanup --attempt ID --confirm\ninterrupted | interrupted-clear ID\n\nShared access is disabled by default. Tailscale Serve setup is explicit and separate. Never expose the local control listener. Native subscription sign-in remains with vendors. No model API fallback.',
     );
     return;
   }
@@ -208,6 +209,12 @@ export async function main(argv = process.argv.slice(2)): Promise<void> {
         'An active or unidentifiable runtime lock exists. No process was killed. Inspect: ' +
           lockPath,
       );
+    });
+    // A restore that was cut short is undone before anything opens the store, and under the lock, so not while one runs.
+    await undoRestore(dataDir).catch(async (e) => {
+      await lock.close();
+      await unlink(lockPath).catch(() => {});
+      throw e;
     });
     const storage = await credentialStorage(), moved = await migrateCredentials(dataDir);
     // A folder that was never set up has no upgrade step, so its first start on this version creates the store. Done here, under the
@@ -420,17 +427,15 @@ export async function main(argv = process.argv.slice(2)): Promise<void> {
     return;
   }
   if (command === 'backup') {
-    const output = resolve(flag('--output') ?? join(dataDir, 'backup-' + Date.now()));
-    await call('backup_request', { path: output });
-    console.log('Backup: ' + output);
+    const output = flag('--output');
+    const { path } = (await call('backup_request', output ? { path: resolve(output) } : {})) as { path: string };
+    console.log('Backup: ' + path);
     return;
   }
   if (command === 'restore') {
     const input = flag('--input');
-    if (!input || [STORE_FILE, OLD_STORE_FILE].some((file) => existsSync(join(dataDir, file))))
-      throw new Error('Restore requires --input and an empty data directory');
-    await restoreHistory(resolve(input), dataDir);
-    console.log('Read-only history restored. Re-register local execution resources.');
+    if (!input) throw new Error('Give what to restore: converoom restore --input PATH, where PATH is the folder of a backup or the file of a room export.');
+    console.log((await restore(resolve(input), dataDir, argv.includes('--replace'))).join('\n'));
     return;
   }
   if (command === 'cleanup') {

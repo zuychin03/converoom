@@ -117,7 +117,7 @@ export function usedBudgets(store: Store, r: Room, now = Date.now()): RoomBudget
   return (['message', 'turn', 'time'] as const).filter((b) => b === 'message' ? store.eventCount(r.id, 'message') >= max
     : b === 'turn' ? store.count('turn', { roomId: r.id }) >= max : roomTimeExhausted(r, now));
 }
-function handoff(store: Store, r: Room, stopped: Turn[]): ToolArgs {
+export function handoff(store: Store, r: Room, stopped: Turn[]): ToolArgs {
   const turns = store.list<Turn & { retainedAnswer?: unknown }>('turn', { roomId: r.id });
   return {
     agendaSeq: store.lastEvent(r.id, 'agenda')?.seq ?? null,

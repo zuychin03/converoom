@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.8.0 (unreleased)
+
+You can restore a backup. `converoom restore --input` now takes the folder of a backup as well as a room export. It brings back your rooms with their messages, plans, results and history, the attached files, saved teams, settings and preferences. It takes backups from 0.5.0 on, including the ones an upgrade makes. Before, a backup could only be read by hand.
+
+It works on an installed Converoom. With `--replace` the rooms that are there move to `backups/replaced-VERSION-TIME` first, and that folder can be restored too. Before, a restore needed an empty folder, so an installed Converoom refused even a room export. A restore that is cut short leaves the folder as it was.
+
+Some things do not come back, on purpose: agent connections, the people and invitations of shared rooms, connections to other people's rooms, and approvals that stand without you. The restore lists the agents to connect again. A room that was still going when the backup was made comes back closed, and its exported transcript says why.
+
+`converoom backup` no longer needs `--output`: it saves to `backups` in the data folder. A backup now lists its version, its time and a SHA-256 digest of each file, and a restore refuses one with a changed or missing file.
+
 ## 0.7.2 (Windows preview, 24/12/2026)
 
 The Windows installer now includes Node 26.15.1. The Node 26.13.0 it included before has a [critical flaw in how it reads JSON](https://github.com/advisories/GHSA-x786-6gw9-p85p): malformed JSON can crash the process or run code in it. Converoom reads the JSON in most requests before it checks who sent them. It listens only on your own machine, so the risk there is low. It is higher for a shared room's address, which is off by default and which other machines on your private network can reach. If you used the Windows installer, stop Converoom and run the new bundle's `install.ps1`. If you installed from npm and use Node 26, update Node to 26.15.1 or later.

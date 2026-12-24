@@ -47,7 +47,9 @@ An upgrade from 0.5.0 or later keeps your rooms. An upgrade from a version befor
 
 The old file is never opened, changed or deleted by 0.5.0 or later, and the clones and checkpoints of old rooms stay in the data folder. Rooms, saved room templates, registered repositories, the people of shared rooms and connections to other people's rooms are not carried over. To read an old room later, stop Converoom, run `converoom recover --rollback` and start `converoom` again: after the rollback the bundle's launcher points at the earlier version, which reads its own store. Run the newer bundle's `install.ps1` again to come back. Nothing is copied a second time, and rooms made since are kept. `converoom doctor` names both store files, and Settings shows an Earlier rooms line under About with how many rooms stay in the old file.
 
-To remove Converoom, run `converoom uninstall` to see what would change, then `converoom uninstall --confirm`. It removes Converoom's registrations, unedited room skills, runtime files, launchers and PATH entry. Git, Tailscale, the bundled Node and the agent CLIs under `tools`, and room data remain. Add `--delete-data` followed by the data folder's path to delete room data as well.
+To remove Converoom, run `converoom uninstall` to see what would change, then `converoom uninstall --confirm`. It removes Converoom's registrations, unedited room skills, runtime files, launchers and PATH entry. Git, Tailscale, the bundled Node and the agent CLIs under `tools`, and room data remain. Add `--delete-data` followed by the data folder's path to delete room data as well, with the backups in it.
+
+To move your rooms to a new installation, run `converoom backup --output DIRECTORY` on the old one, copy that folder across, install Converoom on the new one, stop it with `converoom stop` and run `converoom restore --input DIRECTORY --replace`. See [Back up and restore](../README.md#back-up-and-restore) for what comes back.
 
 ## Finish account sign-in
 

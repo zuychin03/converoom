@@ -5,6 +5,7 @@ import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { ConveroomError, type Product } from '../../../packages/shared/src/contracts.js';
 import { isProduct } from '../../../packages/shared/src/products.js';
+import { undoRestore, writeBackupInfo } from '../../../packages/store/src/backup.js';
 import { backupDatabase, createStore, databaseSchema, scopeDigest } from '../../../packages/store/src/index.js';
 import { OLD_STORE_FILE, STORE_FILE, snapshotDatabase, startClean, type CleanStart } from '../../../packages/store/src/open.js';
 import { revokeBridgeCredential } from '../../daemon/src/bridges.js';
@@ -83,7 +84,7 @@ const alive = (pid: number) => {
   try { process.kill(pid, 0); return true; } catch (e) { return (e as NodeJS.ErrnoException).code !== 'ESRCH'; }
 };
 // A lock whose process has exited was left by a crash; any other lock may belong to a running runtime.
-async function requireStopped(dataDir: string) {
+export async function requireStopped(dataDir: string) {
   const lock = join(dataDir, 'runtime.lock');
   if (existsSync(lock)) {
     const pid = (await json<{ pid?: unknown }>(lock).catch(() => undefined))?.pid;
@@ -92,6 +93,7 @@ async function requireStopped(dataDir: string) {
     await rm(lock);
   }
   await rm(join(dataDir, 'runtime.json'), { force: true });
+  await undoRestore(dataDir);
 }
 
 async function clients(dataDir: string) {
@@ -174,8 +176,7 @@ async function backupStore(dataDir: string, destination: string, from: string) {
     else await backupDatabase(source, join(destination, file));
   }
   if (existsSync(join(dataDir, 'artefacts'))) await cp(join(dataDir, 'artefacts'), join(destination, 'artefacts'), { recursive: true });
-  await writeFile(join(destination, 'backup.json'),
-    JSON.stringify({ schemaVersion: 1, kind: 'pre-upgrade backup', from, to: VERSION, createdAt: Date.now() }) + '\n', { mode: 0o600 });
+  await writeBackupInfo(destination, { kind: 'pre-upgrade backup', version: from, to: VERSION });
 }
 
 export async function upgrade(dataDir: string): Promise<string[]> {

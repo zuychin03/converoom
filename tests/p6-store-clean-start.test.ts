@@ -218,10 +218,10 @@ it('restores exported history into this version\'s store, and only into a folder
     const restored = await start(target);
     expect(restored.store.get<Room>('room', room.id)).toMatchObject({ title: 'Exported', lifecycle: 'archived' });
     await restored.stop();
-    await expect(main(['restore', '--input', input, '--data-dir', target])).rejects.toThrow(/empty data directory/);
+    await expect(main(['restore', '--input', input, '--data-dir', target])).rejects.toThrow(/already holds rooms/);
     await mkdir(holding);
     createStore(join(holding, OLD_STORE_FILE)).close();
-    await expect(main(['restore', '--input', input, '--data-dir', holding])).rejects.toThrow(/empty data directory/);
+    await expect(main(['restore', '--input', input, '--data-dir', holding])).rejects.toThrow(/already holds rooms/);
     expect(await readdir(holding)).toEqual([OLD_STORE_FILE]);
   } finally { log.mockRestore(); }
 }, 60000);

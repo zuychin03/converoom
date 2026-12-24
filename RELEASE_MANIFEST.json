@@ -3,11 +3,11 @@
   "assets": [
     {
       "path": "dist/cli.js",
-      "sha256": "33e765d05c6f182bcdbe8a61b2872895d7ac376dd95156108ce7ee1bec1ed0a3"
+      "sha256": "4e57eeced8d11bf76bfae5cc51f0aa85850cb120f9961d59cce215342a431cbb"
     },
     {
       "path": "dist/cli.js.map",
-      "sha256": "19b51e2c8c93f3bdd064d940c23ea8930d17224a569888e037beeb5d1aa7cf1b"
+      "sha256": "2c67d4e29a921225236c5404e789bd5670966adc40ccc33c61127fa37430d232"
     },
     {
       "path": "dist/cursor-hook.js",
@@ -19,11 +19,11 @@
     },
     {
       "path": "dist/server.js",
-      "sha256": "518b1e84eabab19a59931c0788ba78bad9ff5bcc57e611eb4a06a999475890f9"
+      "sha256": "8628d1ed8b2897e2a55c24e79d9a87fe4daaa16286c5fa4e92579d13ebcfe444"
     },
     {
       "path": "dist/server.js.map",
-      "sha256": "6d2e962c40e95578a7eae4b09a29fed5c35e7392cf304dbf187ea4decd22ef79"
+      "sha256": "a1382770c7285c5f33bbcf977d02c6f6396539176a22df2335c98915245496f8"
     },
     {
       "path": "dist/ui/assets/hubot-sans-latin-ext-wdth-normal-BuZvgPRv.woff2",
@@ -91,7 +91,7 @@
     },
     {
       "path": "README.md",
-      "sha256": "7c18017bf5f76ac07ee419117669182b5339f9fa807e97591fb4d6987f68abca"
+      "sha256": "fc0399b5188114c947a24e45c6f6d38bd4219101257ff216eef86cbb5780489d"
     },
     {
       "path": "docs/WINDOWS_SHARED_PILOT.md",
@@ -107,11 +107,11 @@
     },
     {
       "path": "docs/REQUIREMENT_MATRIX.md",
-      "sha256": "96ec7bb913a043bc645ef470ec9418dae3e33ce26d7b32d27882ca3dc0e8179e"
+      "sha256": "b128cb75edc04bb756d4a55a8b8bfa3ab70ba5120ceb3179e0539ae45cc1df13"
     },
     {
       "path": "docs/WINDOWS_INSTALL.md",
-      "sha256": "9c49b80378fa1c12b0d559134a0fee995633df1823800744e6b651f38db94c99"
+      "sha256": "12af13b5c051634fa610171b51af994d22f01390d41f8af10cdd8adb30a50aad"
     },
     {
       "path": "scripts/install-windows.ps1",

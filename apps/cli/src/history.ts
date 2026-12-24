@@ -1,7 +1,5 @@
-import { mkdir, mkdtemp, readdir, readFile, stat, link, rm } from 'node:fs/promises';
-import { join, resolve, relative, isAbsolute } from 'node:path';
+import { readFile, stat } from 'node:fs/promises';
 import { createStore, scopeDigest, redactTransport } from '../../../packages/store/src/index.js';
-import { STORE_FILE } from '../../../packages/store/src/open.js';
 import { ConveroomError, type Event, type ToolArgs } from '../../../packages/shared/src/contracts.js';
 interface History {
   schemaVersion: number;
@@ -41,45 +39,34 @@ function validate(value: unknown): History {
   for (const [id, room] of rooms) if (room.seq !== (cursors.get(id) ?? 0)) invalid();
   return e;
 }
-export async function restoreHistory(input: string, dataDir: string): Promise<void> {
+// Writes a room export into a new store file as read-only history.
+export async function importHistory(input: string, file: string): Promise<void> {
   const maximum = 64 * 1024 * 1024;
   if ((await stat(input)).size > maximum) throw new ConveroomError('export_limit', 'Export exceeds the 64 MiB restore limit');
   const content = await readFile(input, 'utf8');
   if (Buffer.byteLength(content) > maximum) throw new ConveroomError('export_limit', 'Export exceeds the 64 MiB restore limit');
   const e = validate(JSON.parse(content));
-  const target = resolve(dataDir);
-  await mkdir(target, { recursive: true, mode: 0o700 });
-  if ((await readdir(target)).length) throw new ConveroomError('restore_target', 'Restore requires an empty data directory');
-  const staging = await mkdtemp(join(target, '.restore-'));
-  const owned = relative(target, staging);
-  if (!owned || owned.startsWith('..') || isAbsolute(owned))
-    throw new ConveroomError('restore_path', 'Restore staging path escaped its target');
+  const store = createStore(file);
   try {
-    const store = createStore(join(staging, STORE_FILE));
-    try {
-      store.transaction(() => {
-        for (const r of e.records) {
-          const value = { ...redactTransport(r.value) };
-          for (const key of ['path', 'dataPath', 'basePath', 'workspace', 'foundationPath']) delete value[key];
-          if (r.kind === 'turn') value.status = 'uncertain';
-          // A restored room is read-only history; a cancelled one keeps its outcome. Older exports carry status instead.
-          if (r.kind === 'room') {
-            value.lifecycle = value.lifecycle === 'cancelled' ? 'cancelled' : 'archived';
-            value.phase ??= e.events.some((v) => v.roomId === r.id && v.type === 'decision') ? 'decision_proposed' : 'deliberation';
-            delete value.status;
-          }
-          if (r.kind === 'seat') { value.consent = false; value.status = 'left'; }
-          if (r.kind === 'permission') value.status = 'denied';
-          if (r.kind === 'round_robin' && ['proposed', 'running'].includes(String(value.status))) value.status = 'stopped';
-          store.put(r.kind, r.id, value);
+    store.transaction(() => {
+      for (const r of e.records) {
+        const value = { ...redactTransport(r.value) };
+        for (const key of ['path', 'dataPath', 'basePath', 'workspace', 'foundationPath']) delete value[key];
+        if (r.kind === 'turn') value.status = 'uncertain';
+        // A restored room is read-only history; a cancelled one keeps its outcome. Older exports carry status instead.
+        if (r.kind === 'room') {
+          value.lifecycle = value.lifecycle === 'cancelled' ? 'cancelled' : 'archived';
+          value.phase ??= e.events.some((v) => v.roomId === r.id && v.type === 'decision') ? 'decision_proposed' : 'deliberation';
+          delete value.status;
         }
-        store.importEvents(redactTransport(e.events));
-        const ownerId = String(e.records.find((r) => r.kind === 'room')!.value.ownerId);
-        store.put('identity', 'human', { kind: 'human', principalId: ownerId, ownerId });
-      });
-    } finally { store.close(); }
-    await link(join(staging, STORE_FILE), join(target, STORE_FILE));
-  } finally {
-    await rm(staging, { recursive: true, force: true, maxRetries: 3, retryDelay: 100 });
-  }
+        if (r.kind === 'seat') { value.consent = false; value.status = 'left'; }
+        if (r.kind === 'permission') value.status = 'denied';
+        if (r.kind === 'round_robin' && ['proposed', 'running'].includes(String(value.status))) value.status = 'stopped';
+        store.put(r.kind, r.id, value);
+      }
+      store.importEvents(redactTransport(e.events));
+      const ownerId = String(e.records.find((r) => r.kind === 'room')!.value.ownerId);
+      store.put('identity', 'human', { kind: 'human', principalId: ownerId, ownerId });
+    });
+  } finally { store.close(); }
 }

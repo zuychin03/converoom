@@ -1,4 +1,4 @@
-import { mkdir, cp, writeFile, realpath, stat } from 'node:fs/promises';
+import { mkdir, cp, realpath, stat } from 'node:fs/promises';
 import { PRODUCT_IDS, PRODUCT_PROFILES, isProduct, type Product } from '../../../packages/shared/src/products.js';
 import { openSignIn, updateProduct, type UpdateResult } from '../../../packages/adapters/src/update.js';
 import { join, dirname, resolve, isAbsolute } from 'node:path';
@@ -12,6 +12,7 @@ import {
   redactTransport,
 } from '../../../packages/store/src/index.js';
 import { STORE_FILE, openStore } from '../../../packages/store/src/open.js';
+import { writeBackupInfo } from '../../../packages/store/src/backup.js';
 import {
   advanceTurnPolicies,
   cancelTurn,
@@ -46,6 +47,7 @@ import { currentTurnAuthority } from '../../../packages/core/src/membership.js';
 import { authority, installationAuthority } from '../../../packages/core/src/audit.js';
 import { isConnected, latestDiscovery, markConnected, runDiscovery } from '../../cli/src/discovery.js';
 import { connectProduct } from '../../cli/src/connect.js';
+import { VERSION } from '../../cli/src/support.js';
 import { issueBridgeCredential, ownerIdentity, revokeBridgeCredential } from './bridges.js';
 import type { FetchLike } from '@modelcontextprotocol/sdk/shared/transport.js';
 import {
@@ -930,7 +932,9 @@ export async function createRuntime(
   });
   core.register('backup_request', async (a, x) => {
     core.requireOwner(a);
-    const path = String(x.path);
+    const own = join(dataDir, 'backups'), chosen = typeof x.path === 'string' && x.path ? x.path : undefined;
+    if (!chosen) await mkdir(own, { recursive: true, mode: 0o700 });
+    const path = chosen ?? join(own, 'backup-' + Date.now());
     await mkdir(path, { recursive: false, mode: 0o700 });
     await store.backup(join(path, STORE_FILE));
     await cp(join(dataDir, 'artefacts'), join(path, 'artefacts'), { recursive: true }).catch(
@@ -938,15 +942,7 @@ export async function createRuntime(
         if (e.code !== 'ENOENT') throw e;
       },
     );
-    await writeFile(
-      join(path, 'backup.json'),
-      JSON.stringify({
-        schemaVersion: 1,
-        kind: 'private local backup',
-        executionRestore: 'inspection only; no credential/session reactivation',
-      }),
-      { mode: 0o600 },
-    );
+    await writeBackupInfo(path, { kind: 'private local backup', version: VERSION });
     return { saved: true, privateContent: true, path };
   });
   core.register('managed_stop', async (a, x) => {
