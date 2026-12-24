@@ -1,13 +1,14 @@
 import { it, expect, vi } from 'vitest';
-import { spawn } from 'node:child_process';
+import { execFile, spawn } from 'node:child_process';
 import { once } from 'node:events';
 import { existsSync } from 'node:fs';
 import { mkdtemp, mkdir, writeFile, readFile, readdir, rm } from 'node:fs/promises';
 import { createHash, randomUUID } from 'node:crypto';
 import { dirname, join } from 'node:path';
 import { tmpdir } from 'node:os';
+import { promisify } from 'node:util';
 import { main } from '../apps/cli/src/index.js';
-import { editConfig, privateJson, VERSION } from '../apps/cli/src/support.js';
+import { editConfig, installStable, privateJson, VERSION } from '../apps/cli/src/support.js';
 import { installationStatus, storeFile, withoutPathEntry } from '../apps/cli/src/lifecycle.js';
 import { useCredentialStore } from '../apps/cli/src/credentials.js';
 import { cursorHooksFile, installCursorHooks, installedCursorHooks } from '../apps/cli/src/cursor-hooks.js';
@@ -192,7 +193,14 @@ it.each([['0.3.2', '0.3.1', OLD_STORE_FILE], ['0.5.5', '0.5.0', STORE_FILE]])(
     const f = await installation(root, { version: newer, previous: older, selectedAt: 1, backup, previousSchema: 1, schema: 1 }, newer);
     await payload(f.dataDir, newer);
     const target = await payload(f.dataDir, older);
+    // The name an installer before 0.8.0 gave the launcher, and today's.
+    const launchers = ['converoom.ps1', 'converoom-launcher.ps1'].map((name) => join(f.dataDir, 'bin', name));
+    const launcher = launchers[newer === '0.3.2' ? 0 : 1]!;
+    await mkdir(dirname(launcher), { recursive: true });
+    await writeFile(launcher, `& node (Join-Path $root 'runtime/${newer}/dist/cli.js') @args`);
     await main(['recover', '--rollback', '--data-dir', f.dataDir]);
+    expect(await readFile(launcher, 'utf8')).toBe(`& node (Join-Path $root 'runtime/${older}/dist/cli.js') @args`);
+    expect(launchers.filter((path) => existsSync(path))).toEqual([launcher]);
     expect(JSON.parse(await readFile(f.activeFile, 'utf8'))).toMatchObject({ version: older });
     expect((await registered('codex', f.codexConfig)).args[0]).toBe(target);
     expect((await registered('cursor', f.cursorConfig)).args[0]).toBe(target);
@@ -296,6 +304,21 @@ it('moves saved credentials into Credential Manager on upgrade and deletes them 
     expect(vault.size).toBe(0);
   } finally { useCredentialStore(previous); log.mockRestore(); await rm(root, { recursive: true, force: true }); }
 }, 180000);
+
+// Windows does not delete a library a process has loaded, and an owner's converoom runs from the runtime this deletes.
+it('uninstalls from the installed copy it is running from, with an agent connected', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'converoom-uninstall-self-'));
+  try {
+    const f = await installation(root, { version: VERSION, selectedAt: 1 }, VERSION), cli = await installStable(f.dataDir);
+    const { stdout } = await promisify(execFile)(process.execPath, [cli, 'uninstall', '--confirm', '--data-dir', f.dataDir],
+      { windowsHide: true, timeout: 60000, env: { ...process.env, USERPROFILE: root, HOME: root, CONVEROOM_CREDENTIAL_STORE: 'file' } });
+    expect(stdout).toContain('Uninstalled Converoom.');
+    for (const gone of ['clients', 'runtime']) expect(existsSync(join(f.dataDir, gone))).toBe(false);
+    expect(await registered('codex', f.codexConfig)).toBeUndefined();
+    const store = createStore(join(f.dataDir, STORE_FILE));
+    try { for (const name of ['codex', 'cursor']) expect(store.get('revoked', name + '-principal')).toBe(true); } finally { store.close(); }
+  } finally { await rm(root, { recursive: true, force: true }); }
+}, 120000);
 
 it('removes only the exact launcher folder from a PATH value', () => {
   expect(withoutPathEntry('C:\\Tools;C:\\Data\\bin\\;D:\\x', 'c:\\data\\bin')).toBe('C:\\Tools;D:\\x');

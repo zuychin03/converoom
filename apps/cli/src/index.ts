@@ -11,7 +11,7 @@ import { createRuntime } from '../../daemon/src/runtime.js';
 import { createServer } from '../../daemon/src/server.js';
 import { createSharedServer } from '../../daemon/src/shared-server.js';
 import { sharedStartOptions } from './shared.js';
-import { assertCurrent, cleanStartLines, ensureInstalled, installationStatus, recover, storeStatus, uninstall, upgrade } from './lifecycle.js';
+import { assertCurrent, cleanStartLines, ensureInstalled, installationStatus, recover, revokeConnections, storeStatus, uninstall, upgrade } from './lifecycle.js';
 import { restore } from './restore.js';
 import { cleanupPreviewLines, cleanupResultLines } from './cleanup.js';
 import { credentialLocation, credentialStorage, migrateCredentials, removeCredential } from './credentials.js';
@@ -357,6 +357,11 @@ export async function main(argv = process.argv.slice(2)): Promise<void> {
       ? 'Its credential is in Windows Credential Manager.' : 'Windows Credential Manager is unavailable here, so its credential is in a private file.'));
     if (autoStart) console.log('Auto-start is on: when Converoom is not running, a ' + product + ' tool call starts it in a new window, ' +
       'which shows the pairing code. Connect again without --auto-start to turn it off.');
+    return;
+  }
+  // The part of uninstall that opens the store.
+  if (command === 'revoke-connections') {
+    await revokeConnections(dataDir);
     return;
   }
   if (command === 'upgrade' || command === 'recover' || command === 'uninstall') {

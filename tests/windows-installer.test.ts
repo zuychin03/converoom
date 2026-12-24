@@ -30,7 +30,7 @@ async function install(mode: string) {
     if (mode === 'entry') await writeFile(join(root, 'install.ps1'), await readFile('scripts/install-windows.ps1'));
     await writeFile(fixture, Buffer.concat([Buffer.from([0xef, 0xbb, 0xbf]), await readFile('tests/fixtures/windows-installer.ps1')]));
     const result = await promisify(execFile)('powershell.exe', ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File',
-      fixture, '-ModulePath', resolve('scripts/windows-install.psm1'), '-NodePath', process.execPath, '-Root', root, '-Mode', mode], { windowsHide: true, timeout: 15000 });
+      fixture, '-ModulePath', resolve('scripts/windows-install.psm1'), '-NodePath', process.execPath, '-Root', root, '-Mode', mode], { windowsHide: true, timeout: mode === 'launcher' ? 45000 : 15000 });
     const receipt = JSON.parse((await readFile(join(root, 'result.json'), 'utf8')).replace(/^\uFEFF/, ''));
     if (mode === 'entry') receipt.receipt = JSON.parse(await readFile(join(root, 'argv.json'), 'utf8'));
     return { ...receipt, output: result.stdout };
@@ -51,6 +51,16 @@ it('installs missing Git, Tailscale and the selected agent before reporting loca
   expect(result.launcher).toContain('dist');
   expect(result.launcher).toContain('tools/node-v26.15.1');
 });
+
+it('starts from a new PowerShell terminal that runs no script files, and survives an uninstall that deletes its launcher', async () => {
+  const result = await install('launcher');
+  expect(result.error).toBeNull();
+  const lines = result.typed.map((text: string) => text.split(/\r?\n/));
+  expect(lines.map((line: string[]) => line.at(-1))).toEqual(['exit 7', 'exit 7']);
+  expect(lines.map((line: string[]) => line.length)).toEqual([2, 2]);
+  expect(JSON.parse(lines[0][0]).slice(0, 2)).toEqual(['start', 'two words']);
+  expect(JSON.parse(lines[1][0])[0]).toBe('uninstall');
+}, 60000);
 
 it.each(['upgrade', 'legacy'])('runs upgrade instead of setup over an earlier %s installation', async (mode) => {
   const result = await install(mode);

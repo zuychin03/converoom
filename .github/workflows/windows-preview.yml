@@ -39,13 +39,61 @@ jobs:
       - if: matrix.bundle
         run: npm run bundle:smoke
       - if: matrix.bundle
+        run: npm pack --pack-destination .artifacts/windows-bundle
+      - if: matrix.bundle
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
           name: converoom-windows-x64
           path: |
             .artifacts/windows-bundle/build-*/converoom-*-windows-x64.zip
+            .artifacts/windows-bundle/converoom-cli-*.tgz
             .artifacts/windows-bundle/latest.json
             .artifacts/windows-bundle/smoke.json
           if-no-files-found: error
+          include-hidden-files: true
+          retention-days: 30
+  # The install guide, followed from start to finish by a new Windows user on a machine that has never had Converoom.
+  clean-install:
+    name: clean install (${{ matrix.from }})
+    needs: verify
+    # Windows Server 2025. The installer refuses anything older than Windows 11.
+    runs-on: windows-2025
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - from: Windows bundle
+            node: 26.15.1
+            payload: --bundle
+            file: build-*/converoom-*-windows-x64.zip
+          - from: npm on Node 24
+            node: 24.22.2
+            payload: --npm
+            file: converoom-cli-*.tgz
+          - from: npm on Node 26
+            node: 26.15.1
+            payload: --npm
+            file: converoom-cli-*.tgz
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38
+        with:
+          node-version: ${{ matrix.node }}
+          cache: npm
+          cache-dependency-path: npm-shrinkwrap.json
+      - run: npm ci --ignore-scripts
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: converoom-windows-x64
+          path: .artifacts/windows-bundle
+      - shell: bash
+        run: node scripts/clean-install.mjs ${{ matrix.payload }} .artifacts/windows-bundle/${{ matrix.file }} --new-user
+      - if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: clean-install ${{ matrix.from }}
+          path: .artifacts/clean-install/report.json
+          if-no-files-found: ignore
           include-hidden-files: true
           retention-days: 30

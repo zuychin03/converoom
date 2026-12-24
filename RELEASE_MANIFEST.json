@@ -3,11 +3,11 @@
   "assets": [
     {
       "path": "dist/cli.js",
-      "sha256": "cf1fbd36a61d5062286b383768977c31acaee6d5dc74535bba1f7dc051387824"
+      "sha256": "250001f0b116f2c4520d43409cbc18de5c1bf0e0d11ef766799eabd91d300e6b"
     },
     {
       "path": "dist/cli.js.map",
-      "sha256": "05e9927b47afab134434b079945c27974dd979c2e1e336284493dc69c7b6f96c"
+      "sha256": "3fec636ddcc6fec68c6fd24d2d7732103ca5c2299323327cdce9d00ff0e227f1"
     },
     {
       "path": "dist/cursor-hook.js",
@@ -19,11 +19,11 @@
     },
     {
       "path": "dist/server.js",
-      "sha256": "39acbbe01bce98a5eba178d15885bf23ef837b77589cb07b3a45643aa7e2dd4f"
+      "sha256": "78b923465178e4c68e2ea55f25fbea0b7e73337951f25456de7e5f0d97d56605"
     },
     {
       "path": "dist/server.js.map",
-      "sha256": "28161f4156a4eda90c32e80e8b1bf08303190f9a97c2557ac2d98fa0ed3b581f"
+      "sha256": "d9cd121ba010ff6ec4130ad646c492cfa7c0d318fdb99edfdb142e90b648c060"
     },
     {
       "path": "dist/ui/assets/hubot-sans-latin-ext-wdth-normal-BuZvgPRv.woff2",
@@ -91,7 +91,7 @@
     },
     {
       "path": "README.md",
-      "sha256": "1653bbbd659502128b0a28ac76b5c0a20e2240c0636a5d070e3304bafd119ef4"
+      "sha256": "25ded62e2b20dfc49f4e1de2dc197e73f590944849ae3831673bdac3ed65bce2"
     },
     {
       "path": "docs/WINDOWS_SHARED_PILOT.md",
@@ -107,19 +107,19 @@
     },
     {
       "path": "docs/REQUIREMENT_MATRIX.md",
-      "sha256": "3ba19d73db5b8ba850b94ee4b23d8e00666cc11ddb7799b7e59be232aa987eda"
+      "sha256": "1ec088146b3f14ce5be41fafa1e0b9ef604aec423b507bd7393a91bdfd788d93"
     },
     {
       "path": "docs/WINDOWS_INSTALL.md",
-      "sha256": "12af13b5c051634fa610171b51af994d22f01390d41f8af10cdd8adb30a50aad"
+      "sha256": "5c4dfae43d39eaa6b236d353db062be7a392be3f5bccc3c3de741ba212e2c66d"
     },
     {
       "path": "scripts/install-windows.ps1",
-      "sha256": "f77cee7fbc87cc335d8b6a4bca138ac411a4f599a45124662a8b784a9aec8f95"
+      "sha256": "c3f884fbc09501a2b016da67aa5a36a6658fce8f33626269704d83320b7d1730"
     },
     {
       "path": "scripts/windows-install.psm1",
-      "sha256": "b96e9c4b5293ac0bfa552808da6d7a027aa423d101b8351a57073f0af5bea8b2"
+      "sha256": "b364a5fea1b591e735b6f11d62b8219f2e4237c13592610260fe189e56cb2c11"
     }
   ],
   "version": "0.7.2",

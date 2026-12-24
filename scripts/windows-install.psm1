@@ -167,8 +167,12 @@ $env:PATH = $tools + ';' + (Join-Path $root 'tools/agents') + ';' + $env:PATH
 & (Join-Path $tools 'node.exe') (Join-Path $root 'runtime/VERSION/dist/cli.js') @args --data-dir $root
 exit $LASTEXITCODE
 '@
-  [System.IO.File]::WriteAllText((Join-Path $bin 'converoom.ps1'), ($launcher.Replace('NODE_RELEASE', $manifest.nodeVersion).Replace('VERSION', $manifest.version) + "`n"))
-  [System.IO.File]::WriteAllText((Join-Path $bin 'converoom.cmd'), '@powershell.exe -NoProfile -ExecutionPolicy Bypass -File "%~dp0converoom.ps1" %*' + "`r`n")
+  # PowerShell picks converoom.ps1 before converoom.cmd, and a default Windows 11 runs no script file. So the script has a name nobody types.
+  [System.IO.File]::WriteAllText((Join-Path $bin 'converoom-launcher.ps1'), ($launcher.Replace('NODE_RELEASE', $manifest.nodeVersion).Replace('VERSION', $manifest.version) + "`n"))
+  # The goto leaves the batch file first, as npm's own launchers do: uninstall deletes this folder while the command still runs.
+  [System.IO.File]::WriteAllText((Join-Path $bin 'converoom.cmd'),
+    '@goto #_leave_# 2>nul || title %COMSPEC% & powershell.exe -NoProfile -ExecutionPolicy Bypass -File "%~dp0converoom-launcher.ps1" %*' + "`r`n")
+  [System.IO.File]::Delete((Join-Path $bin 'converoom.ps1'))
   if (!$NoPath) { Set-ConveroomUserPath @($bin, $tools, $agents) }
   return @{ version = $manifest.version; node = $node; cli = $cli; dataDirectory = $DataDirectory; products = $Products;
     localInstallation = 'verified'; vendorSignIn = 'required or unverified'; tailscale = $tailscale; sharedAccess = 'disabled' }

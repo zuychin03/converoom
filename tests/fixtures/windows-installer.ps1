@@ -12,6 +12,10 @@ if ($Mode -eq 'upgrade' -or $Mode -eq 'legacy') {
   Set-Content -LiteralPath (Join-Path $data 'runtime/0.1.9/installation.json') -Value '{"version":"0.1.9"}' -NoNewline
   if ($Mode -eq 'upgrade') { Set-Content -LiteralPath (Join-Path $data 'runtime/active.json') -Value '{"version":"0.1.9"}' -NoNewline }
 }
+if ($Mode -eq 'launcher') {
+  New-Item -ItemType Directory -Path (Join-Path $data 'bin') -Force | Out-Null
+  Set-Content -LiteralPath (Join-Path $data 'bin/converoom.ps1') -Value 'throw "launcher of an earlier version"' -NoNewline
+}
 try {
   if (![System.IO.File]::Exists($ModulePath)) { throw 'Installer implementation missing' }
   $module = Import-Module $ModulePath -Force -PassThru
@@ -62,9 +66,21 @@ try {
   } $Root $Mode $calls $data
   }
 } catch { $failure = $_.Exception.Message }
-$launcher = Join-Path $data 'bin/converoom.ps1'
+$launcher = Join-Path $data 'bin/converoom-launcher.ps1'
+$typed = @()
+if ($Mode -eq 'launcher' -and !$failure) {
+  # What a new terminal does on a default Windows 11, where PowerShell runs no script file. The stand-in deletes the launcher's folder, as uninstall does.
+  Copy-Item -LiteralPath $NodePath -Destination (Join-Path $data 'tools/node-v26.15.1/node.exe') -Force
+  [System.IO.File]::WriteAllText((Join-Path $data 'runtime/0.2.0/dist/cli.js'),
+    "const fs=require('node:fs');console.log(JSON.stringify(process.argv.slice(2)));if(process.argv[2]==='uninstall')fs.rmSync(process.argv.at(-1)+'/bin',{recursive:true});process.exit(7)")
+  $env:PATH = (Join-Path $data 'bin') + ';' + $env:PATH
+  $ErrorActionPreference = 'Continue'
+  foreach ($line in @("converoom start 'two words'; 'exit ' + `$LASTEXITCODE", "converoom uninstall; 'exit ' + `$LASTEXITCODE")) {
+    $typed += (& powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Restricted -Command $line 2>&1 | Out-String).Trim()
+  }
+}
 $retained = [System.IO.File]::ReadAllText((Join-Path $data 'retained.txt'))
 $launcherText = ''
 if ([System.IO.File]::Exists($launcher)) { $launcherText = [System.IO.File]::ReadAllText($launcher) }
-$result = @{ error = $failure; calls = @($calls.ToArray()); receipt = $receipt; retained = $retained; launcher = $launcherText } | ConvertTo-Json -Depth 12
+$result = @{ error = $failure; calls = @($calls.ToArray()); receipt = $receipt; retained = $retained; launcher = $launcherText; typed = $typed } | ConvertTo-Json -Depth 12
 [System.IO.File]::WriteAllText((Join-Path $Root 'result.json'), $result)

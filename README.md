@@ -72,6 +72,8 @@ converoom setup
 converoom start
 ```
 
+On a default Windows 11, type these in Command Prompt. In PowerShell, `npm` and `converoom` are script files here, and Windows 11 runs none until you allow it, so PowerShell answers that running scripts is disabled.
+
 Or use `npx --ignore-scripts --package @converoom/cli@preview converoom setup`. Setup copies the compiled runtime and production dependencies into the stable application-data directory. MCP registrations point there, not at an npm cache. No pnpm or compiler is needed to run a supported packed release; the Windows supervisor prebuild is included. Releases are published from GitHub Actions with npm provenance, which `npm audit signatures` checks. To install from a checkout instead, run `npm pack` and install `./converoom-cli-0.7.2.tgz` the same way.
 
 ### Upgrade, recover and uninstall

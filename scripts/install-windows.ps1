@@ -15,7 +15,7 @@ Write-Host 'Installing Converoom, its Node runtime, missing Git and Tailscale, a
 Write-Host 'Git/Tailscale package agreements are accepted for this installation. Vendor sign-in remains in each native client.'
 $result = Install-ConveroomBundle -Bundle $Bundle -DataDirectory $DataDirectory -Products $Products -NoPath:$NoPath -LocalOnly:$LocalOnly
 Write-Host ('Local installation verified. Tailscale: ' + $result.tailscale + '. Shared access: disabled.')
-Write-Host ('Launcher: ' + (Join-Path $DataDirectory 'bin/converoom.ps1') + '. New terminals can use converoom.')
+Write-Host ('Launcher: ' + (Join-Path $DataDirectory 'bin/converoom.cmd') + '. New terminals can use converoom.')
 if (!$LocalOnly) { Write-Host 'Sign in to Tailscale using its tray icon.' }
 Write-Host 'Sign in through your chosen native agents before granting a room turn.'
 if (!$NoStart) {

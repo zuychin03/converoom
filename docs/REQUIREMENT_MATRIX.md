@@ -69,7 +69,7 @@ The agent expansion adds Antigravity, Kiro, Qoder and Grok Build to FR-01/05/11/
 | FR-48 | Conditional, previews disabled | Preview services shall have owned lifetimes, bounded retention and tested separation from human approval credentials. |
 | FR-49 | Open V1 acceptance | Every execution profile shall distinguish verified configuration from enforced containment. |
 | FR-50 | Release workflow publishes to npm with provenance from 0.3.0; local packed npm and npx installs pass; clean-machine acceptance open | A public open-source release shall support local npm and npx installation from versioned compiled packages. |
-| FR-51 | Windows bundle locally implemented; fresh-user acceptance open; 0.5.0 changed: the first page is the new-room form | Guided setup shall detect prerequisites, select subscription profiles, register vendor tools/skills and verify a first room. |
+| FR-51 | Windows bundle locally implemented; 0.8.0 adds a CI job that follows the install guide as a new Windows user; fresh-user acceptance open; 0.5.0 changed: the first page is the new-room form | Guided setup shall detect prerequisites, select subscription profiles, register vendor tools/skills and verify a first room. |
 | FR-52 | Open V1 acceptance; 0.5.0 changed: room data survives on disk, but 0.5.0 starts with no rooms and reads only its own store file | Runtime, plugin assets and persistent room data shall survive npm/npx bootstrap cache loss and version changes. |
 | FR-53 | Open V1 acceptance | Managed V1 profiles shall use supported native subscription access, leaving vendor sign-in/credentials with their owning client. |
 | FR-54 | Open V1 acceptance | Quota/auth failures shall preserve work, respect shared account allowance and avoid implicit billing/provider changes. |

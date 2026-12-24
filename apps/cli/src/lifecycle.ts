@@ -2,6 +2,7 @@ import { existsSync } from 'node:fs';
 import { cp, mkdir, readdir, readFile, rename, rm, writeFile } from 'node:fs/promises';
 import { basename, dirname, join } from 'node:path';
 import { execFile } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 import { ConveroomError, type Product } from '../../../packages/shared/src/contracts.js';
 import { isProduct } from '../../../packages/shared/src/products.js';
@@ -144,8 +145,9 @@ async function repoint(dataDir: string, cli: string, refreshSkills: boolean): Pr
 }
 
 async function relaunch(dataDir: string, version: string): Promise<string[]> {
-  const launcher = join(dataDir, 'bin', 'converoom.ps1');
-  if (!existsSync(launcher)) return [];
+  // Installers before 0.8.0 named it converoom.ps1.
+  const launcher = ['converoom-launcher.ps1', 'converoom.ps1'].map((name) => join(dataDir, 'bin', name)).find((path) => existsSync(path));
+  if (!launcher) return [];
   const text = await readFile(launcher, 'utf8'), next = text.replace(/runtime\/[^/']+\/dist\/cli\.js/g, `runtime/${version}/dist/cli.js`);
   if (next === text) return [];
   await writeFile(launcher, next);
@@ -274,6 +276,14 @@ async function setUserPath(value: string) {
   await environment("$k=[Microsoft.Win32.Registry]::CurrentUser.OpenSubKey('Environment', $true); $k.SetValue('Path', $env:CONVEROOM_PATH_VALUE, $k.GetValueKind('Path')); [Environment]::SetEnvironmentVariable('CONVEROOM_PATH_REFRESH', $null, 'User')", value);
 }
 
+export async function revokeConnections(dataDir: string): Promise<void> {
+  await requireStopped(dataDir);
+  const owned = await clients(dataDir);
+  if (!owned.length || !existsSync(database(dataDir))) return;
+  const store = createStore(database(dataDir));
+  try { for (const { saved } of owned) revokeBridgeCredential(store, saved.principalId); } finally { store.close(); }
+}
+
 export async function uninstall(dataDir: string, options: { confirm: boolean; deleteData?: string }): Promise<string[]> {
   await requireStopped(dataDir);
   if (options.deleteData !== undefined && !samePath(options.deleteData, dataDir))
@@ -298,10 +308,12 @@ export async function uninstall(dataDir: string, options: { confirm: boolean; de
   else kept.push(`Room data stays in ${dataDir}.`);
   if (!options.confirm) return ['Uninstall preview. Nothing was changed. Planned changes:', ...plan, ...kept, 'Run converoom uninstall --confirm to apply them.'];
 
-  if (owned.length && existsSync(database(dataDir))) {
-    const store = createStore(database(dataDir));
-    try { for (const { saved } of owned) revokeBridgeCredential(store, saved.principalId); } finally { store.close(); }
-  }
+  // Windows does not delete a library a process has loaded, and an installed Converoom runs from the runtime deleted below. So the store,
+  // which loads one, is opened by a process that ends first.
+  const self = fileURLToPath(import.meta.url);
+  if (self.endsWith('cli.js')) await promisify(execFile)(process.execPath, [self, 'revoke-connections', '--data-dir', dataDir], { windowsHide: true, timeout: 60000 })
+    .catch((error) => { throw new Error(error.stderr?.trim() || error.message); });
+  else await revokeConnections(dataDir);
   for (const { product, file, saved } of owned) {
     if (await ownEntry(product, saved.config, dataDir)) await editConfig(saved.config!, product, {}, true);
     const edited = saved.skill && await removeSkill(saved.skill);

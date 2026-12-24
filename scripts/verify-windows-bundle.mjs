@@ -85,8 +85,10 @@ try {
   assert(!(await readdir(data)).includes('runtime.lock'), 'Owned runtime lock retained after shutdown');
   report.ownedRuntimeShutdown = true;
   await command(['setup']); report.repeatedSetup = true;
-  await run('powershell.exe', ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', join(data, 'bin/converoom.ps1'), 'version'],
-    { env: installedEnv, windowsHide: true, timeout: 30000 }); report.launcher = true;
+  // As typed in a new terminal on a default Windows 11, where PowerShell runs no script file.
+  const typed = await run('powershell.exe', ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Restricted', '-Command', 'converoom version; exit $LASTEXITCODE'],
+    { env: { ...installedEnv, PATH: join(data, 'bin') + ';' + env.PATH }, windowsHide: true, timeout: 30000 });
+  assert(typed.stdout.trim() === receipt.version, 'The launcher did not run from a new terminal'); report.launcher = true;
   daemon = spawn(node, [cli, 'start', '--data-dir', data], { env: installedEnv, windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] });
   let restarted = '';
   exited = once(daemon, 'exit'); daemon.stdout.on('data', (chunk) => { restarted = (restarted + chunk.toString()).slice(-65536); }); daemon.stderr.resume();
