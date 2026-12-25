@@ -128,6 +128,8 @@ export interface PartState {
   reopened?: true;
   // The owner stopped the part's review with review_skip, so its reviewer is not asked again.
   reviewSkipped?: true;
+  // The owner carried the part on where its copy could not take a turn as it was, so the driver opens that copy or makes a fresh one.
+  again?: true;
   note?: string;
 }
 export type ConductorStage = 'start' | 'discuss1' | 'discuss2' | 'plan' | 'approval' | 'work' | 'summary' | 'signoff' | 'revise' | 'more' | 'done';
@@ -394,6 +396,8 @@ export interface Turn {
   untilSeq?: number;
   // V2: the owner paused the room under this turn, so the conductor asks for it again when the room resumes.
   paused?: true;
+  // Converoom itself stopped, or was cut off, while this turn was under way.
+  cutShort?: true;
 }
 export interface Review {
   id: string;

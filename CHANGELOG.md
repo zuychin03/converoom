@@ -14,6 +14,16 @@ A backup that cannot be made now says why, for example that the disk is full or 
 
 `converoom backup` no longer needs `--output`: it saves to `backups` in the data folder. A backup now lists its version, its time and a SHA-256 digest of each file, and a restore refuses one with a changed or missing file.
 
+A part of a code change that waits for you keeps its work for as long as it waits. Before, its copy took no more turns 30 minutes after its agent stopped. If you came back later than that, or Converoom was closed meanwhile, Carry on left the part out of the result. Carry on now goes on from the work in the copy. Where the part's agent had not begun, for example because it was signed out, Carry on starts the part in a fresh copy, as often as you need.
+
+Leave out is a new button beside Carry on. It asks first, then leaves the part out of the result, with any part that comes after it. The files in its copy stay on this computer. A part that waits for you is no longer left out in any other way.
+
+Try again now clears two stops it could not clear before. When Converoom stopped while it was making a part's copy, the room answered "Task already claimed" each time. When one part's agent had finished more than 30 minutes before you pressed Try again, it answered "Attempt is active, expired or fenced by lease/dependency changes". Also, a part whose agent was busy with another part for over an hour no longer waits for ever.
+
+When Converoom itself stopped while an agent was building, by Ctrl+C or a crash, the part now says so. Before, it said that its turn was cancelled, or gave a message meant for developers.
+
+Ctrl+C now ends the checks that are running as well. Before, the window stayed busy until they had finished, without saying why, and one check may take up to 30 minutes. Try again runs them again from the start.
+
 `converoom` now runs in a new PowerShell window on a default Windows 11. Before, the Windows installer's launcher was a script file, and Windows 11 runs none until you allow it, so PowerShell answered that running scripts is disabled. Command Prompt was not affected. In an earlier version, type `converoom.cmd`. The install guide's commands for choosing agents had the same problem and are corrected.
 
 `converoom uninstall --confirm` finishes on an installation made with the Windows installer. Before, with an agent connected, it stopped halfway with an `EPERM` error. Rooms and backups were safe, but `converoom` no longer ran and could not finish the uninstall. To repair that, run a newer bundle's `install.ps1`.

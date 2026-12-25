@@ -33,10 +33,12 @@ const NO_CHECK = { executable: process.execPath, args: ['-e', 'process.exit(0)']
 // A clone starts without these, and an agent that installs or builds in it creates them; they are never part of a submission.
 const GENERATED = ['node_modules', 'dist', 'build', 'out', '.next', 'coverage', 'target', '.venv', '__pycache__'];
 const tail = (text: unknown, n = 1500) => String(text ?? '').trim().slice(-n);
-// How often a paused or finished room's clones are looked at, how close to its end a lease is renewed, and for how long.
+// How often an open room's clones are looked at, how close to its end a lease is renewed, and for how long.
 const HOLD_EVERY_MS = 5000, HOLD_BELOW_MS = 600000, HOLD_FOR_MS = 1800000;
 const REWORK = 'Rework your part. This folder already holds the change that was rejected; change it as the review notes below ask.';
 const UNCERTAIN = 'Converoom stopped while a build step was running, so it is not known whether that step finished. Try again runs it again.';
+const CUT_SHORT = 'Converoom stopped while its agent was working on this part.', NOT_BEGUN = 'Converoom stopped before its agent had begun this part.';
+const LOCKED = ['quarantined', 'uncertain'];
 // A part accepted with no agent's verdict on it.
 const NOT_REVIEWED = { status: 'accepted', unreviewed: true, review: 'none' } as const;
 const KINDS: ReviewKind[] = ['diff', 'account', 'stand-in', 'none'];
@@ -60,15 +62,20 @@ function commitMessage(title: string, plan: Plan, con: Conductor) {
 
 export function mountBuild(core: Core, workspace: { stopped(attemptId: string): boolean }) {
   const { store } = core, kit = core.conductor;
-  // Rooms with a step under way, closed rooms with no clone left to release, releases that were refused, and when each paused or finished room was last looked at.
+  // Rooms with a step under way, closed rooms with no clone left to release, releases that were refused, and when each open room's clones were last looked at.
   const working = new Set<string>(), swept = new Set<string>(), refused = new Set<string>(), held = new Map<string, number>();
+  let stopped = false;
   const get = <T>(kind: string, id?: string) => (id ? store.get<T>(kind, id) : undefined);
   const save = (roomId: string, change: (con: Conductor) => Conductor) => store.transaction(() => {
     const con = store.get<Conductor>('conductor', roomId)!;
     store.put('conductor', roomId, change(con));
   });
+  // Whatever is recorded for a part also answers the owner's Carry on.
   const setPart = (r: Room, part: PlanPart, next: Partial<PartState>) => {
-    save(r.id, (con) => ({ ...con, parts: { ...con.parts, [part.id]: { ...con.parts[part.id]!, ...next } } }));
+    save(r.id, (con) => {
+      const { again: _answered, ...state } = con.parts[part.id]!;
+      return { ...con, parts: { ...con.parts, [part.id]: { ...state, ...next } } };
+    });
     if (next.status) authority(store, RUNTIME, store.get<Room>('room', r.id)!, 'part.status', { partId: part.id, title: part.title, status: next.status,
       ...(next.note ? { note: next.note } : {}) });
   };
@@ -120,6 +127,28 @@ export function mountBuild(core: Core, workspace: { stopped(attemptId: string): 
     };
     const verdictOn = (manifestId?: string) => store.list<Review>('review', { roomId: r.id }).filter((v) => v.manifestId === manifestId)
       .sort((a, b) => b.createdAt - a.createdAt)[0];
+    const ranIn = (attemptId: string) => store.list<Turn>('turn', { roomId: r.id }).some((t) => t.attemptId === attemptId && t.startedAt);
+    // A clone made for the part that no turn has used yet is the one to build in. A claim that a stop cut short, or whose clone could not
+    // be made, leaves that clone locked and the part claimed, so it is released before the part is claimed again.
+    const claim = async (part: PlanPart, state: PartState, step: string, args: ToolArgs = {}) => {
+      const id = taskId(plan, part.id), used = new Set(store.list<Turn>('turn', { roomId: r.id }).map((t) => t.attemptId));
+      for (const at of store.list<Attempt>('attempt', { roomId: r.id, status: ['ready', ...LOCKED] }).filter((v) => v.taskId === id && !used.has(v.id))) {
+        if (at.status === 'ready' && at.leaseExpiresAt > Date.now()) return at;
+        await call('attempt_release', { attemptId: at.id, confirm: true, reason: 'No agent had begun in it' }, 'release-unused:' + at.id);
+      }
+      // A claim that finished before a stop answers with the clone it made then, which may have been released since.
+      for (let key = step; ;) {
+        const made = await call<Attempt>('task_claim', { taskId: id, seatId: seatOf(part, state)?.id, ...args }, key);
+        if (get<Attempt>('attempt', made.id)?.status !== 'released') return made;
+        key = `${step}:after:${made.id}`;
+      }
+    };
+    // Opens the clone that this turn left locked again, with the work that is in it. False where it cannot be opened; a cut step is no such answer.
+    const reopen = (at: Attempt, turnId?: string) => call('attempt_keep', { attemptId: at.id, confirm: true,
+      reason: 'Its agent is confirmed stopped, so the work it had done is kept' }, `keep:${at.id}:${turnId}`).then(() => true, (e: unknown) => {
+      if (e instanceof ConveroomError && ['inactive', 'uncertain_command'].includes(e.code)) throw e;
+      return false;
+    });
 
     if (!con.profileId) {
       const repo = store.get<{ path: string }>('repo', r.repoId)!;
@@ -134,18 +163,14 @@ export function mountBuild(core: Core, workspace: { stopped(attemptId: string): 
     }
 
     for (const part of order(plan)) {
-      const state = con.parts[part.id]!, id = taskId(plan, part.id), reworks = Number(r.policy.maxReworks ?? 2);
+      const state = con.parts[part.id]!, reworks = Number(r.policy.maxReworks ?? 2);
       // A copy that stayed locked because its agent's stop was not confirmed is settled once that stop is, by the engine's proof
       // or the owner's word. It gets what a stop confirmed in time gives: the work of a part that waits is kept, so the part can
       // be carried on, and where that cannot be done, or the part was left out, the copy is released. Neither keeps its paths.
       if (state.status === 'waiting' || state.status === 'unresolved') {
-        const copy = get<Attempt>('attempt', state.attemptId), late = get<Turn>('turn', state.turnId)?.stopConfirmed;
-        if (!copy || !late || refused.has(copy.id) || !['quarantined', 'uncertain'].includes(copy.status) || !workspace.stopped(copy.id)) continue;
-        const kept = state.status === 'waiting' && await call('attempt_keep', { attemptId: copy.id, confirm: true,
-          reason: 'Its agent is confirmed stopped, so the work it had done is kept' }, 'keep:' + copy.id).then(() => true, (e: unknown) => {
-          if (e instanceof ConveroomError && e.code === 'inactive') throw e;
-          return false;
-        });
+        const copy = get<Attempt>('attempt', state.attemptId), last = get<Turn>('turn', state.turnId);
+        if (!copy || !last?.stopConfirmed || refused.has(copy.id) || !LOCKED.includes(copy.status) || !workspace.stopped(copy.id)) continue;
+        const begun = ranIn(copy.id), kept = state.status === 'waiting' && begun && await reopen(copy, last.id);
         const released = !kept && await call('attempt_release', { attemptId: copy.id, confirm: true,
           reason: state.status === 'waiting' ? 'Its agent is confirmed stopped, and its copy could not be opened again' : 'Its part was left out of the result' },
         'release:' + copy.id).then(() => true, (e: unknown) => {
@@ -153,18 +178,19 @@ export function mountBuild(core: Core, workspace: { stopped(attemptId: string): 
             refused.add(copy.id);
             return false;
           });
-        if (state.status === 'waiting' && (kept || released)) setPart(r, part, { note: kept ? 'Its agent is confirmed stopped, and the work it had done is kept in its copy.'
-          : 'Its agent is confirmed stopped. Its copy could not be opened again, so it was released.' });
+        if (state.status === 'waiting' && (kept || released)) setPart(r, part, { note: !begun ? (last.cutShort ? NOT_BEGUN : 'Its agent is confirmed stopped before it had begun this part.')
+          : (last.cutShort ? CUT_SHORT + ' ' : '') + (kept ? 'Its agent is confirmed stopped, and the work it had done is kept in its copy.'
+            : 'Its agent is confirmed stopped. Its copy could not be opened again, so it was released.') });
         return;
       }
       // P3: a rework starts from the rejected submission, in a new clone that holds its files.
       const rework = async (reason: string) => {
         if (state.reworks >= reworks)
           return setPart(r, part, { status: 'unresolved', note: `Still not accepted after ${reworks} rework rounds. ${reason}`.slice(0, 600) });
-        const attempt = await call<Attempt>('task_claim', { taskId: id, seatId: seatOf(part, state)?.id, keepRejected: true }, `claim:${part.id}:rework${state.reworks + 1}`);
+        const attempt = await claim(part, state, `claim:${part.id}:rework${state.reworks + 1}`, { keepRejected: true });
         const turnId = code(part, state, attempt.id, REWORK);
-        setPart(r, part, turnId ? { status: 'working', attemptId: attempt.id, turnId, reworks: state.reworks + 1, unchanged: 0 }
-          : { status: 'waiting', note: 'Its builder could not take the rework turn.' });
+        setPart(r, part, { attemptId: attempt.id, reworks: state.reworks + 1, unchanged: 0,
+          ...(turnId ? { status: 'working', turnId } : { status: 'waiting', note: 'Its builder could not take the rework turn.' }) });
       };
 
       if (state.status === 'pending') {
@@ -176,7 +202,7 @@ export function mountBuild(core: Core, workspace: { stopped(attemptId: string): 
         if (!deps.every((s) => s === 'accepted')) continue;
         // plan_submit refuses such a plan; nothing of the project is ever cloned for another owner's seat.
         if (visiting(seatOf(part, state))) return setPart(r, part, { status: 'unresolved', note: 'Its builder belongs to another person, and building stays on this computer.' });
-        const attempt = await call<Attempt>('task_claim', { taskId: id, seatId: seatOf(part, state)?.id }, 'claim:' + part.id);
+        const attempt = await claim(part, state, 'claim:' + part.id);
         const turnId = code(part, state, attempt.id, 'Build your part.');
         return setPart(r, part, turnId ? { status: 'working', attemptId: attempt.id, turnId }
           : { status: 'waiting', attemptId: attempt.id, note: 'Its builder could not take the turn.' });
@@ -184,6 +210,30 @@ export function mountBuild(core: Core, workspace: { stopped(attemptId: string): 
 
       if (state.status === 'working') {
         const turn = get<Turn & { failure?: string }>('turn', state.turnId), attempt = get<Attempt>('attempt', state.attemptId);
+        const rejected = state.manifestId !== undefined && verdictOn(state.manifestId)?.verdict === 'reject', reseed = rejected ? { keepRejected: true } : {};
+        // The builder was stopped before its part was done: by the room's pause, or for a reason the owner answered with Carry on. It goes on in
+        // the same clone, which holds what it had done; one locked after an agent had worked in it is opened again first. A clone no agent had
+        // begun in, or that cannot be opened, is released, and the part starts in a fresh one.
+        const resume = async (word: string) => {
+          const start = rejected ? REWORK : 'Build your part.';
+          let copy = attempt;
+          if (copy && LOCKED.includes(copy.status)) {
+            if (!workspace.stopped(copy.id)) return setPart(r, part, { status: 'waiting', note: 'Its agent is not confirmed stopped, so its copy is still locked.' });
+            if (ranIn(copy.id) && await reopen(copy, state.turnId)) copy = get<Attempt>('attempt', copy.id);
+          }
+          if (copy && ['ready', 'completed'].includes(copy.status)) {
+            // The builder had finished, and only its clone was left locked: the work is handed in as it is.
+            if (state.again && turn?.status === 'completed' && turn.attemptId === copy.id) return setPart(r, part, {});
+            const turnId = code(part, state, copy.id, copy.status === 'ready' ? start : word);
+            return setPart(r, part, turnId ? { turnId } : { status: 'waiting', note: 'Its builder could not take another turn.' });
+          }
+          if (copy && LOCKED.includes(copy.status))
+            await call('attempt_release', { attemptId: copy.id, confirm: true, reason: 'Its clone holds no work to go on from, so the part starts in a fresh one' }, 'release-locked:' + copy.id);
+          const next = await claim(part, state, `claim:${part.id}:after:${copy?.id ?? 'none'}`, reseed);
+          const turnId = code(part, state, next.id, start);
+          return setPart(r, part, { attemptId: next.id, unchanged: 0, ...(turnId ? { turnId } : { status: 'waiting', note: 'Its builder could not take the turn.' }) });
+        };
+        if (state.again) return resume('Carry on with your part. The work done so far is in this folder.');
         if (!turn || !attempt || !ENDED.includes(turn.status) || ['running', 'checkpointing'].includes(attempt.status)) continue;
         if (turn.status === 'completed') {
           const submit = () => call<{ id: string }>('task_submit', { attemptId: attempt.id }, `submit:${attempt.id}:${state.turnId}`);
@@ -210,31 +260,10 @@ export function mountBuild(core: Core, workspace: { stopped(attemptId: string): 
               : { status: 'waiting', note: 'Its builder could not take another turn.' });
           }
         }
-        if (turn.status === 'cancelled' && turn.paused) {
-          // The room's pause stopped the builder. It carries on in the same clone, which holds what it had done. A clone that was locked
-          // because the pause came as its agent was starting holds nothing yet, so it is released and the part starts in a fresh one.
-          const start = state.reworks ? REWORK : 'Build your part.';
-          if (['ready', 'completed'].includes(attempt.status) && attempt.leaseExpiresAt > Date.now()) {
-            const turnId = code(part, state, attempt.id, attempt.status === 'ready' ? start
-              : 'The room was paused while you worked on this part. What you had done is still in this folder; carry on from it.');
-            return setPart(r, part, turnId ? { turnId } : { status: 'waiting', note: 'Its builder could not take another turn.' });
-          }
-          try {
-            if (!['released', 'superseded'].includes(attempt.status))
-              await call('attempt_release', { attemptId: attempt.id, confirm: true, reason: 'Its clone was locked when the room was paused, so the part starts in a fresh one' },
-                'release-paused:' + attempt.id);
-          } catch (e) {
-            if (!(e instanceof ConveroomError) || e.code !== 'release_refused') throw e;
-            return setPart(r, part, { status: 'waiting', note: 'Its clone was locked when the room was paused, and its agent is not confirmed stopped.' });
-          }
-          const rejected = state.manifestId !== undefined && verdictOn(state.manifestId)?.verdict === 'reject';
-          const next = await call<Attempt>('task_claim', { taskId: id, seatId: seatOf(part, state)?.id, ...(rejected ? { keepRejected: true } : {}) },
-            `claim:${part.id}:after:${attempt.id}`);
-          const turnId = code(part, state, next.id, start);
-          return setPart(r, part, turnId ? { attemptId: next.id, turnId, unchanged: 0 }
-            : { status: 'waiting', attemptId: next.id, note: 'Its builder could not take the turn.' });
-        }
-        if (turn.status === 'cancelled') return setPart(r, part, { status: 'waiting', note: 'Its turn was cancelled.' });
+        if (turn.status === 'cancelled' && turn.paused)
+          return resume('The room was paused while you worked on this part. What you had done is still in this folder; carry on from it.');
+        const cut = turn.cutShort && (!ranIn(attempt.id) ? NOT_BEGUN : CUT_SHORT + (attempt.status === 'completed' ? ' The work it had done is kept in its copy.' : ''));
+        if (turn.status === 'cancelled') return setPart(r, part, { status: 'waiting', note: cut || 'Its turn was cancelled.' });
         const open = attempt.status === 'completed' && attempt.leaseExpiresAt > Date.now();
         if (turn.failure === 'turn_timeout' && open && !state.continued) {
           const turnId = code(part, state, attempt.id, 'Your last turn was stopped at the turn limit. The work you had done is still in this folder; carry on from it.');
@@ -242,16 +271,17 @@ export function mountBuild(core: Core, workspace: { stopped(attemptId: string): 
         }
         const spare = store.list<Seat>('seat', { roomId: r.id }).find((s) => s.mode === 'managed' && s.status !== 'left' && s.role !== 'observer' && s.consent &&
           s.id !== part.reviewerSeatId && s.id !== part.ownerSeatId && s.id !== state.seatId);
-        // A clone already superseded was handed over before a restart; the same key returns the new attempt.
+        // A clone already superseded was handed over before a stop: the part goes on in the clone made for that, or in a fresh one where that was cut short.
         if (['quota_exhausted', 'authentication'].includes(String(turn.failure)) && !state.handedOver && spare &&
           ['completed', 'quarantined', 'superseded'].includes(attempt.status)) {
-          const next = await call<Attempt>('attempt_takeover', { attemptId: attempt.id, toSeatId: spare.id, checkpoint: attempt.checkpointSeq ?? 0,
-            reason: 'The builder could not go on: ' + tail(turn.error, 200) }, 'takeover:' + attempt.id);
-          const turnId = code(part, { ...state, seatId: spare.id }, next.id, 'You are taking this part over from another agent.');
-          return setPart(r, part, turnId ? { turnId, attemptId: next.id, seatId: spare.id, handedOver: true, unchanged: 0 }
-            : { status: 'waiting', attemptId: next.id, seatId: spare.id, handedOver: true, note: 'The agent taking over could not start.' });
+          const next = attempt.status === 'superseded' ? await claim(part, { ...state, seatId: spare.id }, `claim:${part.id}:after:${attempt.id}`, reseed)
+            : await call<Attempt>('attempt_takeover', { attemptId: attempt.id, toSeatId: spare.id, checkpoint: attempt.checkpointSeq ?? 0,
+              reason: 'The builder could not go on: ' + tail(turn.error, 200) }, 'takeover:' + attempt.id);
+          const turnId = code(part, { ...state, seatId: next.seatId }, next.id, 'You are taking this part over from another agent.');
+          return setPart(r, part, turnId ? { turnId, attemptId: next.id, seatId: next.seatId, handedOver: true, unchanged: 0 }
+            : { status: 'waiting', attemptId: next.id, seatId: next.seatId, handedOver: true, note: 'The agent taking over could not start.' });
         }
-        return setPart(r, part, { status: 'waiting', note: tail(turn.error, 300) || 'Its turn did not finish.' });
+        return setPart(r, part, { status: 'waiting', note: cut || tail(turn.error, 300) || 'Its turn did not finish.' });
       }
 
       if (state.status === 'submitted') {
@@ -353,17 +383,18 @@ export function mountBuild(core: Core, workspace: { stopped(attemptId: string): 
     }
   }
 
-  // A paused room's clones stay open: the time it stands still does not count against a lease that was current when it was paused.
-  // Without this a room resumed after half an hour could neither continue nor submit the work its builders had done.
-  const keepOpen = (r: Room) => {
+  // A part's clone stays open until the part is accepted or left out, however long it waits: for the owner, for its agent to be free, or
+  // in a paused room. A lease that ran out while Converoom was off or the computer slept is renewed too, before the scheduler locks the clone.
+  const keepOpen = (r: Room, parts: PartState[]) => {
     const now = Date.now();
     if (now - (held.get(r.id) ?? 0) < HOLD_EVERY_MS) return;
     held.set(r.id, now);
-    const pausedAt = store.lastEvent(r.id, 'room.lifecycle')?.at ?? now;
-    for (const at of store.list<Attempt>('attempt', { roomId: r.id, status: ['ready', 'completed'] }))
-      if (at.leaseExpiresAt > pausedAt && at.leaseExpiresAt < now + HOLD_BELOW_MS)
+    for (const part of parts) {
+      const at = part.status === 'unresolved' ? undefined : get<Attempt>('attempt', part.attemptId);
+      if (at && ['ready', 'completed'].includes(at.status) && at.leaseExpiresAt < now + HOLD_BELOW_MS)
         store.put('attempt', at.id, { ...at, leaseExpiresAt: now + HOLD_FOR_MS,
           ...(at.status === 'ready' ? { approvalDeadline: now + HOLD_FOR_MS } : { submissionDeadline: now + HOLD_FOR_MS }) });
+    }
   };
 
   // A closed room's clones, and a finished room's, must not keep their paths from the next room on the same folder. Each one that still
@@ -384,17 +415,21 @@ export function mountBuild(core: Core, workspace: { stopped(attemptId: string): 
 
   // One step at a time for each room, off the scheduler's tick: a clone or a check run can take minutes.
   const drive = (roomId: string) => {
-    if (working.has(roomId) || swept.has(roomId)) return;
+    if (swept.has(roomId)) return;
     const r = store.get<Room>('room', roomId);
     if (r?.flow !== 2 || r.remoteConnectionId) return;
-    if (r.lifecycle === 'pausing' || r.lifecycle === 'paused') return keepOpen(r);
-    const closed = ENDED_ROOMS.includes(r.lifecycle), finished = !closed && store.get<Conductor>('conductor', roomId)?.stage === 'done';
+    const closed = ENDED_ROOMS.includes(r.lifecycle), course = closed ? undefined : store.get<Conductor>('conductor', roomId), finished = course?.stage === 'done';
+    // While a step is under way as well: a check run can outlast what is left of a lease.
+    if (course && !finished) keepOpen(r, Object.values(course.parts));
+    if (working.has(roomId) || r.lifecycle === 'pausing' || r.lifecycle === 'paused') return;
     if (finished) {
       if (Date.now() - (held.get(roomId) ?? 0) < HOLD_EVERY_MS) return;
       held.set(roomId, Date.now());
     }
     working.add(roomId);
     void (closed || finished ? release(r, closed) : step(roomId)).catch((e: unknown) => {
+      // The store closes under a step that is under way when Converoom stops. The next start finds what it left.
+      if (stopped) return;
       const con = store.get<Conductor>('conductor', roomId), now = store.get<Room>('room', roomId);
       // A step cut short because the room was paused or closed is not a stop for the owner to clear: the next step repeats it.
       const cut = !now || ENDED_ROOMS.includes(now.lifecycle) || (now.lifecycle !== 'active' && e instanceof ConveroomError && e.code === 'inactive');
@@ -414,5 +449,5 @@ export function mountBuild(core: Core, workspace: { stopped(attemptId: string): 
     return core.dispatch(a, 'review_submit', { roomId: r.id, manifestId: x.manifestId, verdict: x.verdict, reason: x.reason,
       clientKey: requiredString(x, 'clientKey', 256) });
   });
-  return { drive };
+  return { drive, stop: () => { stopped = true; } };
 }

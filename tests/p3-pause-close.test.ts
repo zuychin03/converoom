@@ -216,23 +216,32 @@ it('carries a paused builder on in the same clone when the room resumes, and kee
   noStop();
 }, 240000);
 
-it('starts a part again in a fresh clone when the pause left its clone locked, and waits for the owner only on a turn the owner cancelled', async () => {
-  hold = (task) => /Change only these paths/.test(task);
-  await build();
-  await expect.poll(() => waiting, { timeout: 60000 }).toBe(1);
-  const first = part().attemptId!;
-  await pause();
-  await expect.poll(() => attempt(first).status, { timeout: 30000 }).toBe('completed');
-  // The lock a pause leaves when it comes as the builder's agent is starting.
-  store().put('attempt', first, { ...attempt(first), status: 'quarantined' });
-  hold = () => false;
-  await call('room_resume', { roomId: room.id });
-  await finished();
-  expect(attempt(first).status).toBe('released');
+it('goes on when a pause left a part\'s clone locked, in a fresh one where its agent had not begun, and waits for the owner only on a turn the owner cancelled', async () => {
+  const locked = async (begun: boolean) => {
+    hold = (task) => /Change only these paths/.test(task);
+    await build();
+    await expect.poll(() => waiting, { timeout: 60000 }).toBe(1);
+    const { attemptId, turnId } = part(), id = attemptId!;
+    await pause();
+    await expect.poll(() => attempt(id).status, { timeout: 30000 }).toBe('completed');
+    // The lock a pause leaves when it comes as the builder's agent is starting, or before its stop is confirmed.
+    store().put('attempt', id, { ...attempt(id), status: 'quarantined' });
+    if (!begun) store().put('turn', turnId!, { ...store().get<Turn>('turn', turnId!)!, startedAt: undefined });
+    hold = () => false;
+    await call('room_resume', { roomId: room.id });
+    await finished();
+    noStop();
+    return id;
+  };
+  const empty = await locked(false);
+  expect(attempt(empty).status).toBe('released');
   expect(part()).toMatchObject({ status: 'accepted' });
-  expect(part().attemptId).not.toBe(first);
+  expect(part().attemptId).not.toBe(empty);
   expect(asked('Build your part.')).toHaveLength(2);
-  noStop();
+  // What the agent had done in a locked clone is not thrown away: the clone is opened again and the part goes on in it.
+  expect(await locked(true)).toBe(part().attemptId);
+  expect(part()).toMatchObject({ status: 'accepted' });
+  expect(asked('What you had done is still in this folder; carry on from it.')).toHaveLength(1);
 
   hold = (task) => /Change only these paths/.test(task);
   await build();
@@ -448,7 +457,7 @@ it('releases what a finished room still reserves while it stays open, and leaves
   await expect.poll(() => conductor().parts.p2?.status, { timeout: 60000 }).toBe('waiting');
   const locked = conductor().parts.p2!.attemptId!;
   expect(attempt(locked).status).toBe('quarantined');
-  await call('conductor_retry', { roomId: room.id, partId: 'p2' });
+  await call('conductor_retry', { roomId: room.id, partId: 'p2', leaveOut: true });
   await expect.poll(() => conductor().stage, { timeout: 110000, interval: 100 }).toBe('done');
   const firstRoom = room.id, accepted = conductor().parts.p1!.attemptId!;
   expect(conductor().parts).toMatchObject({ p1: { status: 'accepted' }, p2: { status: 'unresolved' } });

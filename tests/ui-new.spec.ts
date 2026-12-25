@@ -498,10 +498,13 @@ flow('carries on a part that waits and restarts a stopped room, at desktop and m
   await shot(page, info, 'waiting-part');
   await stopped.getByRole('button', { name: 'Try again' }).click();
   await expect(stopped).toBeHidden();
-  // Its clone is gone in this fixture, so carrying on leaves the part out, as the engine says.
+  // Carry on asks nothing first. Its copy is gone in this fixture, and that no longer costs the owner the part: it is built again.
+  await expect(part.locator('.row-actions button')).toHaveText(['Carry on', 'Leave out']);
+  const sent = sentOf(page, 'conductor_retry');
   await part.getByRole('button', { name: 'Carry on' }).click();
-  await expect(part.locator('summary .state')).toHaveText('Left out');
-  await expect(part.locator('.row-body')).toContainText('Its clone could not be continued, so it is left out of the result.');
+  await expect(part.locator('summary .state')).toHaveText('Building');
+  expect(sent).toEqual([{ roomId, partId: 'p1' }]);
+  expect((await records(page, roomId)).conductors![0]).toMatchObject({ parts: { p1: { status: 'working', again: true } } });
   expect(errors).toEqual([]);
 });
 
@@ -1759,7 +1762,8 @@ flow('allows a connected tool for the rest of the room and forgets it under Allo
 flow('stops an agent that has not confirmed its stop, confirms a stop Converoom cannot prove and releases a copy that stayed reserved, at desktop and mobile', async ({ page, request }, info) => {
   const errors = watch(page), goal = 'Stuck ' + info.project.name;
   const parts = page.getByRole('region', { name: 'Parts' }), part = parts.locator('.rows > li').first(), label = part.locator('summary .state');
-  const stop = part.getByRole('button', { name: 'Stop agent' }), carry = part.getByRole('button', { name: 'Carry on' }), release = part.getByRole('button', { name: 'Release copy' });
+  const stop = part.getByRole('button', { name: 'Stop agent' }), leave = part.getByRole('button', { name: 'Leave out' }), release = part.getByRole('button', { name: 'Release copy' });
+  const dialog = page.getByRole('alertdialog');
   const held = 'Its copy keeps these paths reserved until its agent is confirmed stopped.';
 
   // Asked to stop ten seconds ago and no answer: the part says so and offers to end the agent's process.
@@ -1793,7 +1797,7 @@ flow('stops an agent that has not confirmed its stop, confirms a stop Converoom 
   await expect(label).toHaveText('Needs you');
   await expect(part.locator('.row-body')).toContainText('The agent stopped answering.');
   await expect(part.locator('.row-body')).not.toContainText(held);
-  await expect(part.locator('.row-actions button')).toHaveText(['Carry on', 'Release copy']);
+  await expect(part.locator('.row-actions button')).toHaveText(['Carry on', 'Leave out', 'Release copy']);
   await release.hover();
   await expect(openTips(page)).toHaveText('Frees this part\'s paths for other work. The files in the copy stay on this computer.', seen);
   expect(await fits(page)).toBe(true);
@@ -1804,9 +1808,21 @@ flow('stops an agent that has not confirmed its stop, confirms a stop Converoom 
   await expect(release).toHaveCount(0);
   expect(releases).toEqual([{ roomId: stopped.roomId, attemptId: stopped.attemptId, confirm: true, reason: 'Released by the owner from the room page' }]);
   expect((await records(page, stopped.roomId)).attempts.find((a) => a.id === stopped.attemptId)).toMatchObject({ status: 'released' });
-  // Its copy cannot be continued, so carrying on leaves the part out, as the engine says.
-  await carry.click();
+  // Leaving the part out cannot be taken back, so it asks first, in the modal dialog.
+  const retries = sentOf(page, 'conductor_retry');
+  await leave.click();
+  await expect(dialog).toHaveText(/^Leave part 1 out of the result\? The files in its copy stay on this computer\. A part that comes after it is left out too\./);
+  await expect(dialog.getByRole('button', { name: 'Cancel' })).toBeFocused();
+  expect(await fits(page)).toBe(true);
+  await axe(page);
+  await shot(page, info, 'leave-out');
+  await page.keyboard.press('Escape');
+  await expect(leave).toBeFocused();
+  expect(retries).toEqual([]);
+  await leave.click();
+  await dialog.getByRole('button', { name: 'Leave out' }).click();
   await expect(label).toHaveText('Left out');
+  expect(retries).toEqual([{ roomId: stopped.roomId, partId: 'p1', leaveOut: true }]);
   await expect(part.locator('.row-actions')).toHaveCount(0);
 
   // The turn ended, its stop was never confirmed and Converoom holds no process of it. The engine's own words say why the part
@@ -1816,12 +1832,13 @@ flow('stops an agent that has not confirmed its stop, confirms a stop Converoom 
   await expect(label).toHaveText('Needs you');
   await expect(part.locator('.row-body')).toContainText('Managed process stop not confirmed');
   await expect(part.locator('.row-body')).toContainText(held);
-  await expect(part.locator('.row-actions button')).toHaveText(['Confirm stopped', 'Carry on']);
+  // Its agent may still write to the copy, so the part cannot be carried on yet. It can be left out.
+  await expect(part.locator('.row-actions button')).toHaveText(['Confirm stopped', 'Leave out']);
   expect(await fits(page)).toBe(true);
   await axe(page);
   await shot(page, info, 'stop-unconfirmed');
   // It is recorded as his statement, so it asks first, in the modal dialog.
-  const confirm = part.getByRole('button', { name: 'Confirm stopped' }), dialog = page.getByRole('alertdialog'), confirms = sentOf(page, 'stop_confirm');
+  const confirm = part.getByRole('button', { name: 'Confirm stopped' }), confirms = sentOf(page, 'stop_confirm');
   await confirm.click();
   await expect(dialog).toHaveText(/^Confirm that Codex has stopped\? Check first that nothing of its turn still runs on this computer\. Converoom records it as your statement\./);
   expect(await dialog.evaluate((d) => d.matches(':modal'))).toBe(true);
@@ -1841,14 +1858,15 @@ flow('stops an agent that has not confirmed its stop, confirms a stop Converoom 
   expect(ended).not.toHaveProperty('stopState');
   expect(typeof after.attempts.find((a) => a.id === lost.attemptId)!.processStoppedAt).toBe('number');
   await expect(part.locator('.row-body')).not.toContainText(held);
-  await expect(part.locator('.row-actions button')).toHaveText(['Carry on', 'Release copy']);
-  // No conductor runs in this fixture to keep the work, so the copy is still locked: carrying on leaves the part out. Its row
-  // closes, as nothing waits for the owner there, and still holds the control that releases the copy.
-  await carry.click();
+  await expect(part.locator('.row-actions button')).toHaveText(['Carry on', 'Leave out', 'Release copy']);
+  // No conductor runs in this fixture to open the copy again, so it is still locked when the part is left out. Its row closes, as
+  // nothing waits for the owner there, and still holds the control that releases the copy.
+  await leave.click();
+  await dialog.getByRole('button', { name: 'Leave out' }).click();
   await expect(label).toHaveText('Left out');
   await expect(part.locator('details')).not.toHaveAttribute('open', '');
   await part.locator('summary').click();
-  await expect(part.locator('.row-body')).toContainText('Its clone could not be continued, so it is left out of the result.');
+  await expect(part.locator('.row-body')).toContainText('Managed process stop not confirmed. The owner left it out of the result.');
   await expect(part.locator('.row-actions button')).toHaveText(['Release copy']);
   await release.click();
   await expect(part.locator('.row-actions')).toHaveCount(0);

@@ -1001,6 +1001,7 @@ export async function createRuntime(
     stop: () =>
       (stopping ??= (async () => {
         stopped = true;
+        build.stop();
         clearInterval(timer);
         clearInterval(remoteTimer);
         chooser?.abort();
@@ -1010,7 +1011,7 @@ export async function createRuntime(
         for (const e of active.values()) {
           const t = store.get<Turn>('turn', e.turn.id)!;
           if (['dispatching', 'running', 'cancelling'].includes(t.status)) {
-            store.put('turn', t.id, { ...t, status: 'cancelling' });
+            store.put('turn', t.id, { ...t, status: 'cancelling', ...(t.status === 'cancelling' ? {} : { cutShort: true as const }) });
             await e.session?.cancel().catch(() => {});
           }
           await e.session?.close();

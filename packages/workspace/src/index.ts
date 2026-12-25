@@ -18,7 +18,7 @@ import { scopeDigest, redactPublic } from '../../store/src/index.js';
 import { cancelTurn, RESULT_EXPIRY_BATCH, RESULT_RETENTION_MS } from '../../core/src/index.js';
 import { authority, installationAuthority } from '../../core/src/audit.js';
 import { bytesDigest } from '../../shared/src/hash.js';
-import { run, canonicalRoot, executable } from '../../adapters/src/process.js';
+import { run, canonicalRoot, executable, watchLaunches, type Launched } from '../../adapters/src/process.js';
 import {
   snapshot,
   writeSnapshot,
@@ -413,6 +413,9 @@ export function mountWorkspace(
     )
       throw new E('dependency_changed', 'Current submission/prerequisite evidence required', 409);
   };
+  // The check that runs in each fresh clone. A stop of Converoom ends it, because one check may take half an hour.
+  const checking = new Map<string, Launched>();
+  let closed = false;
   const freshChecks = async (
     a: Actor,
     roomId: string,
@@ -461,10 +464,12 @@ export function mountWorkspace(
       for (const command of p.commands) {
         // A check is named as the project names it, and on Windows a name such as npm is a launcher script, which run() does not start.
         const program = await executable(command.executable);
-        const result = await run(program.command, [...program.args, ...command.args], path, command.timeoutMs, {
-          ...attemptEnvironment(id),
-          NODE_ENV: 'test',
-        });
+        if (closed) break;
+        const result = await watchLaunches((started) => checking.set(id, started), () =>
+          run(program.command, [...program.args, ...command.args], path, command.timeoutMs, {
+            ...attemptEnvironment(id),
+            NODE_ENV: 'test',
+          }));
         checks.push({ ...command, ...result });
         if (result.exitCode !== 0 || result.timedOut) break;
       }
@@ -473,6 +478,13 @@ export function mountWorkspace(
         exitCode: -1,
         output: redactPublic(e instanceof Error ? e.message : 'Execution error'),
       });
+    } finally {
+      checking.delete(id);
+    }
+    // A check that the stop ended has not failed, so nothing is recorded for it.
+    if (closed) {
+      await fixture?.close();
+      throw new E('inactive', 'Converoom stopped while the checks were running', 409);
     }
     const after = await snapshot(path, p.generatedPaths),
       conforming = !fixture || fixture.requests > 0,
@@ -1594,6 +1606,8 @@ export function mountWorkspace(
       executionEnvironments.delete(id);
     },
     close: async () => {
+      closed = true;
+      for (const started of checking.values()) started.kill();
       for (const [id, b] of brokers) {
         await b.close();
         executionEnvironments.delete(id);

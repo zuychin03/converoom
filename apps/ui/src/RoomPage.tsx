@@ -12,7 +12,7 @@ import { DebateResult } from './Debate.js';
 import { Markdown } from './Markdown.js';
 import {
   acceptedCount, allowedTools, buildGoal, canShare, checkCommands, debateView, roomTeam, stagesOf, type TeamSeat, closeQuestion, closedReason, conductorOf, confirmQuestion, contextView, discussion, durationChoices, guestOf, limitsPolicy, mergeDiffs, openerOf, partViews, partsMeta, peopleOf,
-  planMeta, unstopped, holdText, notReviewed, REVIEW_WORDS, SKIPPED_LINE, skipQuestion, approvalGrants, timerOffText,
+  planMeta, unstopped, holdText, notReviewed, REVIEW_WORDS, SKIPPED_LINE, skipQuestion, leaveQuestion, approvalGrants, timerOffText,
   planOf, pendingContexts, requestView, requestsLabel, resultOf, resultView, roomLimits, roomState, seatName, skipLines, stageAbout, stageName, talkMeta, teamOf, toolsMeta, wokenChats, writing,
   type Mate, type PartView, type RequestView, type RoomState, type TalkEntry,
 } from './conduct.js';
@@ -175,8 +175,8 @@ function RowAction({ label, about, run }: { label: string; about?: string; run: 
 const RELEASED = 'Released by the owner from the room page';
 type Ask = ReturnType<typeof useConfirm>['ask'];
 // `act` gives a part's row the commands that resolve it: stop an agent that has not confirmed its stop, release a copy that
-// still reserves the part's paths, and, with `carry`, carry on a part that waits. Where Converoom cannot prove a stop, `ask`
-// puts the owner's own statement that the agent has stopped behind the one confirmation.
+// still reserves the part's paths, and, with `carry`, carry on a part that waits or leave it out. `ask` puts leaving it out,
+// and the owner's own statement that an agent has stopped where Converoom cannot prove it, behind the one confirmation.
 export function PartRows({ parts, seats, mode, act, ask, carry = false, answer = false }: { parts: PartView[]; seats: SeatBook; mode: 'plan' | 'work' | 'done';
   act?: (command: string, args: RecordData) => Promise<unknown>; ask?: Ask; carry?: boolean; answer?: boolean }) {
   const does = answer ? 'Writes' : 'Builds', did = answer ? 'Written by' : 'Built by';
@@ -241,7 +241,13 @@ export function PartRows({ parts, seats, mode, act, ask, carry = false, answer =
                         Confirm stopped
                       </button>
                     )}
-                    {carry && part.waiting && <RowAction label="Carry on" run={() => act('conductor_retry', { partId: part.id })} />}
+                    {carry && part.waiting && !part.held && <RowAction label="Carry on" run={() => act('conductor_retry', { partId: part.id })} />}
+                    {carry && part.waiting && ask && (
+                      <button type="button" className="button small" onClick={(event) => ask({ question: leaveQuestion(part.n, part.followed), label: 'Leave out',
+                        run: () => void act('conductor_retry', { partId: part.id, leaveOut: true }) }, event.currentTarget)}>
+                        Leave out
+                      </button>
+                    )}
                     {part.release && <RowAction label="Release copy" about="Frees this part's paths for other work. The files in the copy stay on this computer."
                       run={() => act('attempt_release', { attemptId: part.release, confirm: true, reason: RELEASED })} />}
                   </div>

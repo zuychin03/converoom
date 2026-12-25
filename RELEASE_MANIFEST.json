@@ -3,11 +3,11 @@
   "assets": [
     {
       "path": "dist/cli.js",
-      "sha256": "250001f0b116f2c4520d43409cbc18de5c1bf0e0d11ef766799eabd91d300e6b"
+      "sha256": "e85c938cd18112089149626f19ea6c1d5ca120db0295e55445f2fd4921560a62"
     },
     {
       "path": "dist/cli.js.map",
-      "sha256": "3fec636ddcc6fec68c6fd24d2d7732103ca5c2299323327cdce9d00ff0e227f1"
+      "sha256": "f187abc068e6b3cda11b6655200494250024b8cdad92e5f778dd271c34e20f23"
     },
     {
       "path": "dist/cursor-hook.js",
@@ -23,7 +23,7 @@
     },
     {
       "path": "dist/server.js.map",
-      "sha256": "d9cd121ba010ff6ec4130ad646c492cfa7c0d318fdb99edfdb142e90b648c060"
+      "sha256": "dcd5dcb50c1aada1e98d2cfc29c013de4cbee602ae7c473d0f1bbf9d43e16461"
     },
     {
       "path": "dist/ui/assets/hubot-sans-latin-ext-wdth-normal-BuZvgPRv.woff2",
@@ -38,12 +38,12 @@
       "sha256": "809306f8444febde9c633c98531c6db7d3505735545b2369881e8cce511a31f9"
     },
     {
-      "path": "dist/ui/assets/index-95IMs1b3.js",
-      "sha256": "a4682781fc598f713189a2d66c0b02ae7564bb3f17936f8db44858c3c474a144"
-    },
-    {
       "path": "dist/ui/assets/index-DCMz1eU9.css",
       "sha256": "e24614a91603b499fd9eb6e92a274fd982e8715aa4e356fff24531e85f75cdcf"
+    },
+    {
+      "path": "dist/ui/assets/index-DO9dru9g.js",
+      "sha256": "3098c054e761b26f77fa7122d959bd451adb7c15f5ddd7ab9dab79430a8c65bc"
     },
     {
       "path": "dist/ui/assets/martian-mono-cyrillic-ext-wght-normal-DAknEryR.woff2",
@@ -75,7 +75,7 @@
     },
     {
       "path": "dist/ui/index.html",
-      "sha256": "878cac370bfb580bd646d7f2b0a0a3d8dcafdfd4d0f58e3ba9d1aed8521a90db"
+      "sha256": "826040f6160d428547c2ad8df45f88a4a06a129110cac8b16a65bdb1028e3b92"
     },
     {
       "path": "plugins/README.md",
@@ -91,7 +91,7 @@
     },
     {
       "path": "README.md",
-      "sha256": "25ded62e2b20dfc49f4e1de2dc197e73f590944849ae3831673bdac3ed65bce2"
+      "sha256": "bb6da712f5f73e3125db0e369c2af865ee6d6a8167684d557b36d757325acd1d"
     },
     {
       "path": "docs/WINDOWS_SHARED_PILOT.md",

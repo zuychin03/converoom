@@ -726,8 +726,8 @@ export function mountConductor(c: Core, deps: { queueTurn: QueueTurn; cancelTurn
     authority(store, a, r, 'review.skipped', { partId: part.id, turnId: t.id });
     return store.get<Conductor>('conductor', r.id);
   }));
-  // The owner starts a stopped step again once what stopped it is put right. With a part, that part gets one more turn in its
-  // clone if the clone is still open, and is otherwise left out of the result.
+  // The owner starts a stopped step again once what stopped it is put right. With a part, that part goes on: with one more turn in its
+  // clone, or as the driver opens that clone again or makes a fresh one. With leaveOut the part is left out of the result instead.
   c.register('conductor_retry', (a, x) => store.transaction(() => {
     const r = c.requireRoom(a, str(x, 'roomId'));
     if (a.kind !== 'human') throw new E('human_required', 'Only the room owner restarts a step', 403);
@@ -737,16 +737,21 @@ export function mountConductor(c: Core, deps: { queueTurn: QueueTurn; cancelTurn
     if (x.partId !== undefined) {
       const plan = store.get<Plan>('plan', String(con.planId)), part = plan?.parts.find((p) => p.id === x.partId), state = part && con.parts[part.id];
       if (!part || state?.status !== 'waiting') throw new E('stage', 'That part is not waiting for you', 409);
+      const { note, ...kept } = state, set = (next: PartState) => {
+        put({ ...con, parts: { ...con.parts, [part.id]: next } });
+        authority(store, a, r, 'conductor.retried', { stage: con.stage, partId: part.id, continued: next.status === 'working' });
+        return store.get<Conductor>('conductor', r.id);
+      };
+      if (x.leaveOut === true)
+        return set({ ...state, status: 'unresolved', note: (note ? note.replace(/[^.!?]$/, '$&.') + ' ' : '') + 'The owner left it out of the result.' });
+      if (state.turnId && store.get<Turn>('turn', state.turnId)?.stopState)
+        throw new E('worker_active', 'Its agent is not confirmed stopped yet, so its copy is still locked. Carry the part on once that is confirmed, or leave it out', 409);
       const attempt = state.attemptId ? store.get<ToolArgs>('attempt', state.attemptId) : undefined;
       const open = attempt?.status === 'completed' && Number(attempt.leaseExpiresAt) > Date.now();
       const turnId = open ? ask(con, r, store.get<Seat>('seat', state.seatId ?? part.ownerSeatId),
         `Carry on with part "${part.title}" of the approved plan: ${part.detail}\nThe work done so far is in this folder. Change only these paths: ${part.paths.join(', ')}.`,
         {}, { attemptId: state.attemptId }) : undefined;
-      const { note: _note, ...kept } = state;
-      put({ ...con, parts: { ...con.parts, [part.id]: turnId ? { ...kept, status: 'working', turnId, unchanged: 0 }
-        : { ...state, status: 'unresolved', note: (state.note ? state.note + ' ' : '') + 'Its clone could not be continued, so it is left out of the result.' } } });
-      authority(store, a, r, 'conductor.retried', { stage: con.stage, partId: part.id, continued: !!turnId });
-      return store.get<Conductor>('conductor', r.id);
+      return set({ ...kept, status: 'working', unchanged: 0, ...(turnId ? { turnId } : { again: true }) });
     }
     if (!con.blocked) throw new E('stage', 'Nothing is stopped in this room', 409);
     const { blocked: _cleared, ...rest } = con;

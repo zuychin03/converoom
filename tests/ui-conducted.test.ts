@@ -6,7 +6,7 @@ import {
   guestOf, guestState, guestView, openerOf, pendingContexts, peopleOf, publicMessages, removeQuestion, sharedAddress, sharedRoomOf, sharedRooms, skipLines, stageName, stagesOf, turnSpent,
   closedReason, lastBackup, requestPrompt, discussion, durationChoices, emptyDraft, limitsOf, listState, mergeDiffs, needsCount, openArgs,
   approvalGrants, holdText, limitsPolicy, partViews, partsMeta, planMeta, timerOffText, requestView, resultView, roomLimits, roomState, roomTeam, savedTeam, seatSummary, stageAbout, suggestedTeam, talkMeta, teamNote, teamOf,
-  toolsMeta, unstopped, wokenChats, writing, skipQuestion, SKIPPED_LINE,
+  toolsMeta, unstopped, wokenChats, writing, leaveQuestion, skipQuestion, SKIPPED_LINE,
 } from '../apps/ui/src/conduct.js';
 
 const NOW = 1_000_000;
@@ -548,6 +548,12 @@ describe('what the owner keeps when the old views go', () => {
       const open = view(waits, { turns: [turn()], attempts: [attempt({ status, processStoppedAt: 200 })] });
       expect([open.release, open.held, open.stop]).toEqual([undefined, false, undefined]);
     }
+    // Leaving it out leaves out the parts that come after it, so the question says so where there are any.
+    const three = state('work', { p1: waits }), rows = partViews(three, room(), three.plans[0]!, three.conductors[0], NOW);
+    expect(rows.map((p) => p.followed)).toEqual([true, true, undefined]);
+    expect(rows.slice(1).map((p) => leaveQuestion(p.n, p.followed))).toEqual([
+      'Leave part 2 out of the result? The files in its copy stay on this computer. A part that comes after it is left out too.',
+      'Leave part 3 out of the result? The files in its copy stay on this computer.']);
     // A part without a copy, and one that is still being built, have nothing to release.
     expect(view({ status: 'waiting', note: 'Its turn was cancelled.' })).toMatchObject({ held: false, waiting: true });
     expect(view({ status: 'working', turnId: 't1', attemptId: 'a1' }, { turns: [turn({ status: 'running' })], attempts: [attempt({ status: 'running' })] }).release).toBeUndefined();

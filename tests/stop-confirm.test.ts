@@ -228,7 +228,8 @@ it('proves the stop of a turn that a daemon restart cut short, and frees its pat
     expect(attempt()).toMatchObject({ processStoppedAt: expect.any(Number) });
     // The copy's folder is not in this data folder, so it cannot be opened again there. It is released, and the part says so.
     await expect.poll(() => attempt().status, { timeout: 30000 }).toBe('released');
-    await expect.poll(() => part(room.id, next).note, soon).toBe('Its agent is confirmed stopped. Its copy could not be opened again, so it was released.');
+    await expect.poll(() => part(room.id, next).note, soon).toBe('Converoom stopped while its agent was working on this part. ' +
+      'Its agent is confirmed stopped. Its copy could not be opened again, so it was released.');
     expect(part(room.id, next).status).toBe('waiting');
     // Its paths are free: a second room on the same folder builds the same file.
     const second = await build(next);
@@ -350,8 +351,11 @@ it('releases the copy of a part that was left out, and of a closed and of a fini
   const { turnId, attemptId } = await building(0);
   drop();
   await expect.poll(() => part().status, soon).toBe('waiting');
-  await call('conductor_retry', { roomId: room.id, partId: 'p1' });
-  expect(part()).toMatchObject({ status: 'unresolved', note: 'Managed process stop not confirmed Its clone could not be continued, so it is left out of the result.' });
+  // Its agent may still write to the copy, so the part cannot go on yet, and it is not lost for asking.
+  await expect(call('conductor_retry', { roomId: room.id, partId: 'p1' })).rejects.toMatchObject({ code: 'worker_active', status: 409 });
+  expect(part()).toMatchObject({ status: 'waiting', note: 'Managed process stop not confirmed' });
+  await call('conductor_retry', { roomId: room.id, partId: 'p1', leaveOut: true });
+  expect(part()).toMatchObject({ status: 'unresolved', note: 'Managed process stop not confirmed. The owner left it out of the result.' });
   await sleep(300);
   expect(copy()).toMatchObject({ status: 'quarantined' });
   await call('stop_confirm', { roomId: room.id, turnId, confirm: true });
@@ -384,7 +388,7 @@ it('releases the copy of a part that was left out, and of a closed and of a fini
   const finished = await building(0);
   drop();
   await expect.poll(() => part().status, soon).toBe('waiting');
-  await call('conductor_retry', { roomId: room.id, partId: 'p1' });
+  await call('conductor_retry', { roomId: room.id, partId: 'p1', leaveOut: true });
   await expect.poll(() => conductor().stage, { timeout: 60000 }).toBe('done');
   expect(copy()).toMatchObject({ status: 'quarantined' });
   await call('stop_confirm', { roomId: room.id, turnId: finished.turnId, confirm: true });

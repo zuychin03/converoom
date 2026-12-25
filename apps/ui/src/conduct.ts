@@ -240,8 +240,10 @@ export interface PartView {
   kind: Kind;
   label: string;
   since?: number;
-  // The part itself stopped and can be carried on, as opposed to a request of its turn that waits.
+  // The part itself stopped and waits to be carried on or left out, as opposed to a request of its turn that waits.
   waiting: boolean;
+  // Another part of the plan comes after this one, and is left out with it.
+  followed?: boolean;
   note: string;
   review?: { seatId: string; line: string; text: string };
   // The turn whose agent was asked to stop and has not confirmed it, which stopping the agent's process ends.
@@ -304,6 +306,8 @@ export const REVIEW_WORDS: Record<ReviewKind, [string, string]> = { diff: ['Chan
 export const SKIPPED_LINE = 'You stopped its review, so it was accepted on its checks alone.';
 export const skipQuestion = (name: string, n: number) => `Stop ${name}'s review of part ${n}? It will not be asked again, so the part counts as Not reviewed, ` +
   'and the room asks you before it makes the branch.';
+export const leaveQuestion = (n: number, followed?: boolean) => `Leave part ${n} out of the result? The files in its copy stay on this computer.` +
+  (followed ? ' A part that comes after it is left out too.' : '');
 const afterParts = (numbers: number[]) => (!numbers.length ? '' : numbers.length === 1 ? `After part ${numbers[0]}`
   : `After parts ${numbers.slice(0, -1).join(', ')} and ${numbers.at(-1)}`);
 export function partViews(state: Snapshot, room: RecordData, plan: RecordData, con: RecordData | undefined, now: number): PartView[] {
@@ -335,7 +339,7 @@ export function partViews(state: Snapshot, room: RecordData, plan: RecordData, c
       after: afterParts(list(part, 'dependsOn').map((d) => parts.findIndex((p) => p.id === d) + 1).filter((n) => n > 0).sort((a, b) => a - b)),
       builderId: string(s, 'seatId', string(part, 'ownerSeatId')), reviewerId: string(part, 'reviewerSeatId'), kind, label,
       ...(status === 'working' && !asks && !still && turn?.status === 'running' && num(turn, 'startedAt') ? { since: num(turn, 'startedAt') } : {}),
-      waiting: status === 'waiting', note: string(s, 'note'),
+      waiting: status === 'waiting', note: string(s, 'note'), ...(parts.some((p) => list(p, 'dependsOn').includes(id)) ? { followed: true } : {}),
       ...(stop ? { stop: string(stop, 'id') } : {}), ...(stopState === 'unknown' ? { confirm: string(lost!, 'id') } : {}), ...(stopState === 'checking' ? { checking: true } : {}),
       ...(slow ?? lost ? { stopSeat: string((slow ?? lost)!, 'seatId') } : {}),
       ...(copy?.reserving && copy.stopped ? { release: copy.id } : {}), held: !!copy && copy.reserving && !copy.stopped,

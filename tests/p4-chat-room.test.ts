@@ -273,7 +273,7 @@ it('registers the folder a chat names as the owner\'s form does, and tells the c
   expect(notices()[1]!.text).toBe('Part "Alpha" is waiting for the owner. Tell the owner why: Native initialisation failed. ' +
     'Ask the owner to open the room in Converoom and decide whether the part carries on or is left out. The room: ' + waitingRoom.appUrl);
   // The owner leaves the part out, and the room ends with no branch.
-  await call('conductor_retry', { roomId: room.id, partId: 'p1' });
+  await call('conductor_retry', { roomId: room.id, partId: 'p1', leaveOut: true });
   await stage('done');
   await expect.poll(() => notices().length, { timeout: 10000 }).toBe(3);
   expect(notices()[2]).toMatchObject({ about: 'result', text: 'The room has finished without a branch, because no part of the plan was accepted. Left out: Alpha. ' +

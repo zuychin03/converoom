@@ -1092,6 +1092,7 @@ export function createCore(store: Store): Core {
       store.put('turn', t.id, {
         ...t,
         status: 'uncertain',
+        cutShort: true,
         error: 'Restart across dispatch boundary. Inspect before replay.',
       });
       store.append(t.roomId, 'turn.uncertain', 'runtime', { turnId: t.id });
