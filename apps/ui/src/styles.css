@@ -778,7 +778,8 @@ textarea {
   }
 }
 .record-id { display: block; overflow-wrap: anywhere; white-space: normal; }
-.pair-form > p + .button { margin-top: var(--space-4); }
+.pair-form > p + .button,
+.pair-form > .notice-error + .button { margin-top: var(--space-4); }
 
 /* Converoom 0.5: rooms rail, one page, tips. The rules above are the base every screen shares. */
 /* Shell: rooms on the left, one page on the right. */

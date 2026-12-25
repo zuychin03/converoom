@@ -130,6 +130,8 @@ export interface PartState {
   reviewSkipped?: true;
   // The owner carried the part on where its copy could not take a turn as it was, so the driver opens that copy or makes a fresh one.
   again?: true;
+  // The files in the part's copy reach outside its paths. Its builder was asked to undo that, and each request says so until it is done.
+  outside?: true;
   note?: string;
 }
 export type ConductorStage = 'start' | 'discuss1' | 'discuss2' | 'plan' | 'approval' | 'work' | 'summary' | 'signoff' | 'revise' | 'more' | 'done';
@@ -146,6 +148,9 @@ export interface Conductor {
   turnIds: string[];
   planId?: string;
   planTries: number;
+  // What the plan now asked for answers: the owner's comment on the last plan or result. Every turn is a new session, so each request says it
+  // again. Gone once a plan is submitted.
+  planFor?: string;
   parts: Record<string, PartState>;
   profileId?: string;
   candidateId?: string;

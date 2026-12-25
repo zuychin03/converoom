@@ -745,7 +745,7 @@ export function mountWorkspace(
         p = profile(a, t.profileId),
         seatId = x.seatId ? str(x, 'seatId') : core.requireSeat(a, roomId).id,
         seat = get<Seat>('seat', seatId);
-      // FR-57: a rework attempt carries the review that asked for it, whose notes go into its first turn.
+      // FR-57: a rework attempt carries the review that asked for it, whose notes go into each of its turns.
       const rework = t.status === 'rework' && t.manifestId ? s.list<Review>('review', { roomId })
         .filter((v) => v.manifestId === t.manifestId).sort((u, v) => v.createdAt - u.createdAt)[0] : undefined;
       if (a.kind === 'agent') {
@@ -1475,6 +1475,7 @@ export function mountWorkspace(
         id, roomId, taskId: t.id, repoId: prior.repoId, seatId: seat.id, path: join(dataDir, 'workspaces', id), status: 'provisioning', generation,
         effectiveBase: prior.effectiveBase, basePath: '', dependencies: prior.dependencies, profileId: p.id, leaseExpiresAt: 0, wallDeadline: 0,
         resourceId: id, treeDigest: seed.digest, handoff, ...(prior.reworkFrom ? { reworkFrom: prior.reworkFrom } : {}),
+        ...(prior.reworkReviewId ? { reworkReviewId: prior.reworkReviewId } : {}),
         coProducerSeatIds: [...new Set([...(prior.coProducerSeatIds ?? []), prior.seatId])].filter((v) => v !== seat.id),
       };
       s.transaction(() => {

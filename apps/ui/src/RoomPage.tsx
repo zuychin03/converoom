@@ -12,7 +12,7 @@ import { DebateResult } from './Debate.js';
 import { Markdown } from './Markdown.js';
 import {
   acceptedCount, allowedTools, buildGoal, canShare, checkCommands, debateView, roomTeam, stagesOf, type TeamSeat, closeQuestion, closedReason, conductorOf, confirmQuestion, contextView, discussion, durationChoices, guestOf, limitsPolicy, mergeDiffs, openerOf, partViews, partsMeta, peopleOf,
-  planMeta, unstopped, holdText, notReviewed, REVIEW_WORDS, SKIPPED_LINE, skipQuestion, leaveQuestion, approvalGrants, timerOffText,
+  planMeta, unstopped, holdText, notReviewed, REVIEW_WORDS, reviewLine, skipQuestion, leaveQuestion, approvalGrants, timerOffText,
   planOf, pendingContexts, requestView, requestsLabel, resultOf, resultView, roomLimits, roomState, seatName, skipLines, stageAbout, stageName, talkMeta, teamOf, toolsMeta, wokenChats, writing,
   type Mate, type PartView, type RequestView, type RoomState, type TalkEntry,
 } from './conduct.js';
@@ -198,31 +198,14 @@ export function PartRows({ parts, seats, mode, act, ask, carry = false, answer =
                 <span className="row-cell">
                   {mode === 'plan' ? (answer || !part.reviewerId ? null : <><span className="cell-label">Reviews</span><Seat id={part.reviewerId} seats={seats} /></>)
                     : <State kind={part.kind} extra={part.since ? <Since since={part.since} /> : part.reviewKind || part.unreviewed
-                      ? <span className={part.reviewKind && part.reviewKind !== 'none' ? 'aside quiet' : 'aside'}>{part.reviewKind ? REVIEW_WORDS[part.reviewKind][0] : 'Not reviewed'}</span>
+                      ? <span className={part.reviewKind && part.reviewKind !== 'none' ? 'aside quiet' : 'aside'}>{part.reviewKind ? REVIEW_WORDS[part.reviewKind] : 'Not reviewed'}</span>
                       : undefined}>{part.label}</State>}
                 </span>
                 <Chev />
               </summary>
               <div className="row-body">
-                <p>{part.detail}</p>
-                {mode !== 'plan' && part.review && (
-                  <>
-                    <p className="review-line">
-                      {part.review.seatId && <Seat id={part.review.seatId} seats={seats} />}
-                      <span className="muted">{part.review.line}</span>
-                    </p>
-                    <p>{part.review.text}</p>
-                  </>
-                )}
-                {/* P5: a guest reviewer that was left out, in the engine's sentence, and the agent that reviews in its place. */}
-                {mode !== 'plan' && part.skips?.map((text) => <p key={text} className="quiet-line">{text}</p>)}
-                {mode !== 'plan' && part.stoodIn && (
-                  <p className="review-line"><Seat id={part.stoodIn} seats={seats} /><span className="muted">Reviews in place of {seats.name(part.reviewerId)}</span></p>
-                )}
-                {mode !== 'plan' && part.reviewKind && REVIEW_WORDS[part.reviewKind][1] && <p className="quiet-line">
-                  {part.reviewKind === 'none' && part.reviewSkipped ? SKIPPED_LINE : REVIEW_WORDS[part.reviewKind][1]}</p>}
+                {/* What needs the owner comes before the brief, which a lead can write longer than the screen. */}
                 {mode !== 'plan' && part.note && <p>{part.note}</p>}
-                {mode !== 'plan' && part.spent && <p className="spent-line">Last turn · {part.spent}</p>}
                 {mode !== 'plan' && part.held && <p>Its copy keeps these paths reserved until its agent is confirmed stopped.</p>}
                 {mode !== 'plan' && part.checking && <p className="quiet-line">Converoom is checking whether its agent has stopped.</p>}
                 {act && (part.stop || part.confirm || (carry && part.waiting) || part.release || (part.skipReview && ask)) && (
@@ -252,6 +235,23 @@ export function PartRows({ parts, seats, mode, act, ask, carry = false, answer =
                       run={() => act('attempt_release', { attemptId: part.release, confirm: true, reason: RELEASED })} />}
                   </div>
                 )}
+                <p>{part.detail}</p>
+                {mode !== 'plan' && part.review && (
+                  <>
+                    <p className="review-line">
+                      {part.review.seatId && <Seat id={part.review.seatId} seats={seats} />}
+                      <span className="muted">{part.review.line}</span>
+                    </p>
+                    <p>{part.review.text}</p>
+                  </>
+                )}
+                {/* P5: a guest reviewer that was left out, in the engine's sentence, and the agent that reviews in its place. */}
+                {mode !== 'plan' && part.skips?.map((text) => <p key={text} className="quiet-line">{text}</p>)}
+                {mode !== 'plan' && part.stoodIn && (
+                  <p className="review-line"><Seat id={part.stoodIn} seats={seats} /><span className="muted">Reviews in place of {seats.name(part.reviewerId)}</span></p>
+                )}
+                {mode !== 'plan' && reviewLine(part) && <p className="quiet-line">{reviewLine(part)}</p>}
+                {mode !== 'plan' && part.spent && <p className="spent-line">Last turn · {part.spent}</p>}
                 {(part.paths.length > 0 || part.after) && (
                   <p className="paths">{part.paths.map((path) => <span key={path}>{path}</span>)}{part.after && <span>{part.after}</span>}</p>
                 )}

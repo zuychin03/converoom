@@ -199,7 +199,8 @@ it('sends a rejected part and a part with failing checks back to its builder in 
   expect(asked('cursor', 'Rework your part')[0]!.task).toContain('This folder already holds the change that was rejected');
   expect(asked('cursor', 'Rework your part')[0]!.task).toContain('The checks did not pass');
   expect(asked('cursor', 'Rework your part')[1]!.task).toContain('Use upper case.');
-  expect(asked('cursor', 'Your last turn changed no files.')).toHaveLength(1);
+  // Every turn is a new session, so the one after a turn that changed nothing is told again what the review asked for.
+  expect(asked('cursor', 'Your last turn changed no files.').map((t) => t.task.endsWith('\nReason: Use upper case.'))).toEqual([true]);
   expect(await git('show', result().branch + ':a.txt')).toBe('UPPER');
   // Only a task whose last submission was rejected can start from it.
   const [accepted] = store().list<{ id: string }>('task', { roomId: room.id });
@@ -305,6 +306,35 @@ it('stops a review at the owner\'s word, asks that reviewer no more and holds th
   expect(asked('claude', 'ended without a verdict')).toHaveLength(0);
   expect(events('review.skipped')).toMatchObject([{ data: { partId: 'p1', turnId } }]);
   expect(events('review.submitted').map((e) => e.data.reason)).toEqual(['Accepted without a review: the room owner stopped the review. The checks passed.']);
+}, 120000);
+
+it('says that nothing was tested when the plan has no checks, to the reviewer, in the record and to the lead', async () => {
+  plan = () => ({ ...onePart(), checks: [] });
+  mute = (product) => product === 'claude';
+  await open();
+  await expect.poll(() => conductor().hold, { timeout: 60000, interval: 100 }).toMatchObject({ parts: ['p1'] });
+  const reviews = asked('claude', 'review_verdict').map((t) => t.task);
+  expect(reviews).toHaveLength(2);
+  for (const task of reviews) {
+    expect(task).toContain('The plan has no checks, so the part is not tested.');
+    expect(task).not.toContain('checks passed');
+  }
+  expect(events('review.submitted').map((e) => e.data.reason))
+    .toEqual(['Accepted without a review: the reviewer gave no verdict in two turns. The plan has no checks, so the part is not tested.']);
+  await call('result_export_anyway', { roomId: room.id });
+  await finished();
+  expect(result()).toMatchObject({ tested: false });
+  const untested = 'The plan has no checks, so Converoom itself tested nothing. Say so plainly, and if an agent ran tests of its own, say which agent ran them.';
+  const [bare] = asked('codex', 'Write the room\'s result');
+  expect(bare!.task).toContain(untested);
+  expect(bare!.task).toContain('No agent reviewed these parts, so say so plainly: Alpha.');
+  // The lead is told the same when the part was reviewed.
+  mute = () => false; tasks = [];
+  await open();
+  await finished();
+  const [reviewed] = asked('codex', 'Write the room\'s result');
+  expect(reviewed!.task).toContain(untested);
+  expect(reviewed!.task).not.toContain('No agent reviewed');
 }, 120000);
 
 it('holds the branch when no agent reviewed a part, makes it only at the owner\'s word, and drops that part\'s work on a request for changes', async () => {
@@ -420,6 +450,7 @@ it('continues a turn stopped at the limit, hands over when the builder runs out 
   await open();
   await finished();
   expect(held).toEqual(['cursor: a\n', 'codex: first\n']);
+  expect(asked('codex', 'You are taking this part over from another agent.').map((t) => t.task.includes('\nReason: Use upper case.'))).toEqual([true]);
   expect(conductor().parts.p1).toMatchObject({ status: 'accepted', handedOver: true, reworks: 1 });
   expect(await git('show', result().branch + ':a.txt')).toBe('second');
   work = async (cwd, task) => writeFile(join(cwd, task.includes('"Alpha"') ? 'a.txt' : 'b.txt'), 'changed\n');
@@ -435,7 +466,7 @@ it('continues a turn stopped at the limit, hands over when the builder runs out 
   await call('conductor_retry', { roomId: room.id, partId: 'p1' });
   await finished();
   expect(conductor().parts.p1).toMatchObject({ status: 'accepted' });
-  expect(asked('cursor', 'Carry on with part "Alpha"')).toHaveLength(1);
+  expect(asked('cursor', 'Carry on with your part. The work done so far is in this folder. Part "Alpha"')).toHaveLength(1);
 }, 300000);
 
 it('stops a builder that changes nothing or reaches outside its part, and builds a requested change on top of the accepted work', async () => {
@@ -463,9 +494,14 @@ it('stops a builder that changes nothing or reaches outside its part, and builds
   expect(await git('show', before.branch + ':b.txt')).toBe('b');
 
   // The owner asks for a change: no new discussion, a new plan, and its builder starts from the accepted work.
+  // The lead's first turn for that plan fails, and the second is told the same.
   tasks = [];
-  plan = () => ({ type: 'build', summary: 'Change the other file.', checks: [passes],
-    parts: [{ id: 'p1', title: 'Beta', detail: 'Change b.txt.', ownerSeatId: third.id, reviewerSeatId: second.id, paths: ['b.txt'] }] });
+  let failed = false;
+  plan = () => {
+    if (!failed) { failed = true; throw new Error('The agent stopped'); }
+    return { type: 'build', summary: 'Change the other file.', checks: [passes],
+      parts: [{ id: 'p1', title: 'Beta', detail: 'Change b.txt.', ownerSeatId: third.id, reviewerSeatId: second.id, paths: ['b.txt'] }] };
+  };
   let seen = '';
   work = async (cwd) => {
     seen = await readFile(join(cwd, 'a.txt'), 'utf8');
@@ -475,7 +511,9 @@ it('stops a builder that changes nothing or reaches outside its part, and builds
   await call('result_request_changes', { roomId: room.id, comment: 'Change b.txt too' });
   await expect.poll(() => conductor().stage, { timeout: 30000 }).toBe('approval');
   expect(tasks.filter((t) => /^Round (one|two)/.test(t.task))).toHaveLength(0);
-  expect(asked('codex', 'asks for changes: "Change b.txt too"')).toHaveLength(1);
+  const replans = asked('codex', 'asks for changes: "Change b.txt too"').map((t) => t.task);
+  expect(replans.map((task) => task.startsWith('Your last turn ended without a plan. '))).toEqual([false, true]);
+  for (const task of replans) expect(task).toContain('The work accepted under the last plan is already in the copy of the project each builder gets, so plan only what must change.');
   const [next] = store().list<Plan>('plan', { roomId: room.id }).filter((p) => p.status === 'proposed');
   expect(next).toMatchObject({ version: 2 });
   await call('plan_approve', { roomId: room.id, planId: next!.id, digest: next!.digest });

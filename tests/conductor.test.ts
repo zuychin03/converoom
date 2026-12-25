@@ -211,6 +211,52 @@ it('sends a plan back to the lead with the owner\'s comment, and approves a plan
   await expect.poll(() => conductor().stage, { timeout: 15000 }).toBe('done');
 }, 40000);
 
+it('gives the lead the owner\'s comment and its last plan again each time a plan that was sent back does not come', async () => {
+  await open({ discussionRounds: 0 });
+  await waiting();
+  const [first] = plans();
+  plan = undefined;
+  await call('plan_return', { roomId: room.id, planId: first!.id, digest: first!.digest, comment: 'Measure memory as well' });
+  await expect.poll(() => conductor().blocked?.reason, { timeout: 15000 }).toBe('The lead ended two turns without submitting a plan.');
+  plan = answerPlan;
+  await call('conductor_retry', { roomId: room.id });
+  await waiting();
+  // Every turn is a new session: its first request, the one after a turn without a plan, and the one after Try again.
+  const again = asked('codex', 'plan_submit').slice(1).map((p) => taskOf(p.text));
+  expect(again).toHaveLength(3);
+  for (const task of again) {
+    expect(task).toContain('The owner sent your plan back with this comment: "Measure memory as well". Revise it. ');
+    expect(task).toContain('"summary":"Compare the two caches and recommend one."');
+    expect(task).toContain('"detail":"Measure both caches."');
+  }
+  expect(again.map((task) => task.startsWith('Your last turn ended without a plan. '))).toEqual([false, true, false]);
+  expect(asked('codex', 'plan_submit')[0]!.text).not.toContain('The last plan');
+  expect(plans().map((p) => p.status)).toEqual(['superseded', 'proposed']);
+  expect(conductor()).not.toHaveProperty('planFor');
+}, 40000);
+
+it('asks for the new plan once the lead is back, when it could not take the turn that the owner\'s comment called for', async () => {
+  const leadIs = (status: Seat['status']) => store().put('seat', lead.id, { ...store().get<Seat>('seat', lead.id)!, status });
+  const away = async (send: () => Promise<unknown>, comment: string) => {
+    leadIs('left');
+    await send();
+    expect(conductor().blocked?.reason).toBe('The lead cannot take a turn. Check the lead, then try again.');
+    leadIs('idle');
+    const before = plans().length;
+    await call('conductor_retry', { roomId: room.id });
+    await expect.poll(() => plans().length, { timeout: 15000 }).toBe(before + 1);
+    expect(asked('codex', comment)).toHaveLength(1);
+    const [next] = plans().slice(-1);
+    await call('plan_approve', { roomId: room.id, planId: next!.id, digest: next!.digest });
+    await expect.poll(() => conductor().stage, { timeout: 15000 }).toBe('done');
+  };
+  await open({ discussionRounds: 0 });
+  await waiting();
+  const [first] = plans();
+  await away(() => call('plan_return', { roomId: room.id, planId: first!.id, digest: first!.digest, comment: 'Measure memory as well' }), 'back with this comment: "Measure memory as well"');
+  await away(() => call('result_request_changes', { roomId: room.id, comment: 'Name the cheaper one' }), 'asks for changes: "Name the cheaper one"');
+}, 60000);
+
 it('refuses a reviewer of the builder\'s own product when the room has another product, and allows it when the room has one product', async () => {
   plan = undefined;
   const team = (products: string[]) => products.map((product, i) => ({ product, mode: 'managed', ...(i ? {} : { role: 'host' }) }));

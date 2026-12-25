@@ -60,7 +60,7 @@ async function submitted() {
 }
 
 // Line comments were retired with the hand-run model: review_verdict takes a verdict and a reason only.
-it('gives the review\'s reason to the first turn of the rework attempt only', async () => {
+it('gives the review\'s reason to every turn of the rework attempt, since each is a new session', async () => {
   const { manifest } = await submitted();
   const review = await call<Review>('review_submit', { roomId: room.id, manifestId: manifest.id, verdict: 'reject', reason: 'Two problems' });
   expect(exportTranscript(await call<RoomExport>('room_export', { roomId: room.id }))).toContain('Review requested rework: Two problems.');
@@ -81,8 +81,8 @@ it('gives the review\'s reason to the first turn of the rework attempt only', as
   expect(prompts.at(-1)).toContain('Reason: Two problems');
   await expect.poll(() => store().get<ToolArgs>('attempt', String(rework.id))?.status).toBe('completed');
   const next = await call('turn_request', { roomId: room.id, seatId: seat.id, attemptId: rework.id, prompt: 'Tidy up' });
-  expect(next.prompt).toBe('Tidy up');
-  expect(next.reworkReviewId).toBeUndefined();
+  expect(String(next.prompt).split('\n').filter(Boolean)).toEqual(['Tidy up', ...notes.slice(1)]);
+  expect(next.reworkReviewId).toBe(review.id);
 });
 
 it('shows each side of a submission so a reviewer can comment on lines', async () => {

@@ -18,9 +18,23 @@ A part of a code change that waits for you keeps its work for as long as it wait
 
 Leave out is a new button beside Carry on. It asks first, then leaves the part out of the result, with any part that comes after it. The files in its copy stay on this computer. A part that waits for you is no longer left out in any other way.
 
+In a part that waits for you, the reason and the buttons now come first, above the part's brief. Before, they came after it, and an agent's brief can be longer than the screen.
+
 Try again now clears two stops it could not clear before. When Converoom stopped while it was making a part's copy, the room answered "Task already claimed" each time. When one part's agent had finished more than 30 minutes before you pressed Try again, it answered "Attempt is active, expired or fenced by lease/dependency changes". Also, a part whose agent was busy with another part for over an hour no longer waits for ever.
 
 When Converoom itself stopped while an agent was building, by Ctrl+C or a crash, the part now says so. Before, it said that its turn was cancelled, or gave a message meant for developers.
+
+A reviewer that is asked again now gets the whole request again: what the part had to do, and when to reject it. Converoom asks again when it stopped during a review, or when the reviewer gave no verdict. Before, the second request left both out, and each turn starts a new session that remembers nothing of the first one.
+
+A builder that goes on with a part gets its whole request again as well. When a review or a failed check has sent the part back, that includes what to change. Before, only the first turn after it was told. If that turn was stopped, changed nothing, or ran out of usage so that another agent took over, the next turn did not know what to change, and the part could end up waiting for you. A builder that has to undo changes outside its part's paths is told so in each turn too, until that is done.
+
+When you send a plan back, or ask for changes to a result, the lead now gets its last plan together with your comment. If its turn ends without a new plan, the next turn gets both again. Before, only the first turn was given your comment, and no turn was shown the last plan.
+
+When a plan has no checks, Converoom no longer says that they passed. The reviewer and the lead that writes the result are told that nothing was tested, and the card that holds a result for you, the part's row, the notice to a chat and the exported transcript say so.
+
+In a room that has stopped, a part whose step was cut off now reads Stopped. Before, it could still read Checking, with the dot that marks work under way. If the part's agent may still be running, the part reads Stop not confirmed, in a paused room too.
+
+On the pairing page, the message about a wrong code no longer touches the button below it.
 
 Ctrl+C now ends the checks that are running as well. Before, the window stayed busy until they had finished, without saying why, and one check may take up to 30 minutes. Try again runs them again from the start.
 

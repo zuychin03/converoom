@@ -58,9 +58,15 @@ export function transcriptMarkdown(t: TranscriptSource): string {
   const position = new Map<string, number>(), turns = new Map<string, number>(), requests = new Map<string, number>();
   const members = new Map((t.members ?? []).map((m) => [String(m.id), String(m.displayName)]));
   const interactions = new Map((t.interactions ?? []).map((i) => [String(i.id), i]));
+  // A plan without checks still runs a stand-in command, whose run is recorded as passing. Such runs, from the plans that led to them.
+  const bare = new Set<string>(), untested = new Set<string>();
+  let planId = '';
   for (const e of t.events) {
     const d = record(e.data);
     position.set(String(e.id), Number(e.seq));
+    if (e.type === 'plan.proposed' && d.kind === 'build' && d.checks === 0) bare.add(String(d.planId));
+    if (e.type === 'plan.approved') planId = String(d.planId);
+    if (e.type === 'verification.completed' && d.status === 'passing' && bare.has(planId)) untested.add(String(d.id));
     if (e.type === 'turn.queued') turns.set(String(d.id), Number(e.seq));
     if (e.type === 'permission.requested') requests.set(String(d.id), Number(e.seq));
     if (e.type === 'membership.pending' && typeof d.displayName === 'string') {
@@ -189,7 +195,8 @@ export function transcriptMarkdown(t: TranscriptSource): string {
     'tasks.planned': (d) => `Tasks planned: ${items(d.taskIds).map(inline).join(', ')}.`,
     'task.claimed': (d) => `Task ${inline(d.taskId)} claimed by attempt ${code(String(d.attemptId).slice(0, 8))}, generation ${Number(d.generation)}.`,
     'task.submitted': (d) => `Submission recorded with result ${code(d.resultDigest)}.`,
-    'verification.completed': (d) => `Checks ${d.status === 'passing' ? 'passed' : d.status === 'blocked' ? 'were blocked' : 'failed'} on content ${code(d.contentDigest)}.`,
+    'verification.completed': (d) => untested.has(String(d.id)) ? `The plan has no checks, so content ${code(d.contentDigest)} was not tested.`
+      : `Checks ${d.status === 'passing' ? 'passed' : d.status === 'blocked' ? 'were blocked' : 'failed'} on content ${code(d.contentDigest)}.`,
     // Line comments were removed in 0.6.0; an export restored from an earlier version can still carry them.
     'review.submitted': (d) => reason(d.verdict === 'accept' ? 'Review accepted the work' : 'Review requested rework', d.reason) +
       (items(d.annotations).length ? ' ' + capital(plural(items(d.annotations).length, 'line comment')) + ' on ' +

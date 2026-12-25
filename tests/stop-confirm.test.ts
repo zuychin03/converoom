@@ -149,10 +149,11 @@ async function build(on = runtime) {
   await approve(made.id, on);
   return made;
 }
-// The builder's turn is under way, with the process started for it written on the turn.
+// The builder's turn is under way, with the process started for it written on the turn. If not, the failure shows how far the part came.
 async function building(processes: number) {
-  await expect.poll(() => part()?.status === 'working' && turnOf()?.status === 'running' && (turnOf().workers?.length ?? 0) === processes && stuck?.waiting === true,
-    { timeout: 60000 }).toBe(true);
+  const now = () => ({ part: part()?.status, turn: turnOf()?.status, processes: turnOf()?.workers?.length ?? 0, waiting: stuck?.waiting === true,
+    note: part()?.note, error: turnOf()?.error, blocked: conductor().blocked?.reason });
+  await expect.poll(now, { timeout: 60000 }).toEqual({ part: 'working', turn: 'running', processes, waiting: true });
   return { turnId: turnOf().id, attemptId: copy().id, worker: turnOf().workers?.[0] };
 }
 const result = (id = room.id, on = runtime) => on.core.store.list<RoomResult>('result', { roomId: id })[0]!;
@@ -282,7 +283,7 @@ it('lets managed_stop end a process of its own that is still running after its t
   await call('conductor_retry', { roomId: room.id, partId: 'p1' });
   await stage('done');
   expect(part()).toMatchObject({ status: 'accepted', attemptId });
-  expect(asked('cursor', 'Carry on with part "Alpha"')).toHaveLength(1);
+  expect(asked('cursor', 'Carry on with your part. The work done so far is in this folder. Part "Alpha"')).toHaveLength(1);
   expect((await run('git', ['show', result().branch + ':a.txt'], donor)).output.trim()).toBe('changed');
 }, 240000);
 

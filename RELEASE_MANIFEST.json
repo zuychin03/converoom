@@ -3,11 +3,11 @@
   "assets": [
     {
       "path": "dist/cli.js",
-      "sha256": "e85c938cd18112089149626f19ea6c1d5ca120db0295e55445f2fd4921560a62"
+      "sha256": "b90fdcce7bbfa12881e5316244d12c373fa62cf5ce0b800f5f83d4e68d0e4290"
     },
     {
       "path": "dist/cli.js.map",
-      "sha256": "f187abc068e6b3cda11b6655200494250024b8cdad92e5f778dd271c34e20f23"
+      "sha256": "b4b15c614c240eb3019bd3cf5e8c8d9bf22eaa0252fd08a8a5781f85b0ad7e52"
     },
     {
       "path": "dist/cursor-hook.js",
@@ -23,7 +23,7 @@
     },
     {
       "path": "dist/server.js.map",
-      "sha256": "dcd5dcb50c1aada1e98d2cfc29c013de4cbee602ae7c473d0f1bbf9d43e16461"
+      "sha256": "dfbb348af6ebf11d791331039d35967d40ec2a4dc7b48679df4c2c8cbb2c65cc"
     },
     {
       "path": "dist/ui/assets/hubot-sans-latin-ext-wdth-normal-BuZvgPRv.woff2",
@@ -38,12 +38,12 @@
       "sha256": "809306f8444febde9c633c98531c6db7d3505735545b2369881e8cce511a31f9"
     },
     {
-      "path": "dist/ui/assets/index-DCMz1eU9.css",
-      "sha256": "e24614a91603b499fd9eb6e92a274fd982e8715aa4e356fff24531e85f75cdcf"
+      "path": "dist/ui/assets/index-BcPh6nQq.css",
+      "sha256": "a8d71b21517847f2bf7b842f044875b186c6f1cacd78cf51b95b664e724da48c"
     },
     {
-      "path": "dist/ui/assets/index-DO9dru9g.js",
-      "sha256": "3098c054e761b26f77fa7122d959bd451adb7c15f5ddd7ab9dab79430a8c65bc"
+      "path": "dist/ui/assets/index-kNjYfXCO.js",
+      "sha256": "eed2d94aa6d77ff19d931ab7a8b9f2d9a626c6c57665f0c691c3da6513f4282f"
     },
     {
       "path": "dist/ui/assets/martian-mono-cyrillic-ext-wght-normal-DAknEryR.woff2",
@@ -75,7 +75,7 @@
     },
     {
       "path": "dist/ui/index.html",
-      "sha256": "826040f6160d428547c2ad8df45f88a4a06a129110cac8b16a65bdb1028e3b92"
+      "sha256": "ad7ed93973df8249f4888c81fd6047014d2e79496d0cf83565cbc4e1bf0bcfc3"
     },
     {
       "path": "plugins/README.md",
@@ -99,7 +99,7 @@
     },
     {
       "path": "docs/PREVIEW_ACCEPTANCE.md",
-      "sha256": "1afe3441c92383904e0d15e8c0818ba74adb1c063c50fd66d31c64100f6ac577"
+      "sha256": "cac0ffc4c8e961c70dedb453d46899661988f27b7585544454d372675e9a10b1"
     },
     {
       "path": "docs/AGENT_SUPPORT.md",

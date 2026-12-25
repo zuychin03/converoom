@@ -1,7 +1,7 @@
 import type { Seat, Store, ToolArgs } from '../../shared/src/contracts.js';
 
 const NOTE_BYTES = 4000;
-const clip = (text: string, bytes: number) => Buffer.byteLength(text) <= bytes ? text : Buffer.from(text).subarray(0, bytes).toString('utf8') + '…';
+export const clip = (text: string, bytes: number) => Buffer.byteLength(text) <= bytes ? text : Buffer.from(text).subarray(0, bytes).toString('utf8') + '…';
 // FR-61: the handoff packet a takeover attempt's first turn receives.
 export function takeoverNotes(store: Store, h: ToolArgs): string {
   const from = String(store.get<Seat>('seat', String(h.fromSeatId))?.name ?? 'another seat');

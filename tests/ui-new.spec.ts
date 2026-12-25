@@ -45,7 +45,7 @@ flow.beforeEach(async ({ request }) => {
 });
 type Seed = { stage: 'discuss' | 'plan' | 'build' | 'held' | 'result' | 'answer' | 'debate' | 'debate-done'; goal?: string; timerMs?: number; waiting?: boolean; blocked?: string; ask?: boolean; later?: number;
   written?: boolean; people?: boolean; chat?: boolean; wake?: boolean; paused?: boolean; context?: boolean; tool?: boolean; woken?: boolean;
-  stuck?: 'stopping' | 'unconfirmed' | 'stopped'; guest?: boolean; lost?: boolean; newChecks?: boolean; reviewing?: boolean };
+  stuck?: 'stopping' | 'unconfirmed' | 'stopped'; guest?: boolean; lost?: boolean; newChecks?: boolean; reviewing?: boolean; checking?: boolean };
 const seed = async (request: APIRequestContext, data: Seed) => {
   const answer = await request.post(CONTROL + '/conducted', { data });
   // A seed the fixture could not make says why (R42).
@@ -481,6 +481,22 @@ flow('stops a part\'s review once asked, so its reviewer is not asked again, at 
   expect(errors).toEqual([]);
 });
 
+flow('shows a part at rest while its room is stopped, at desktop and mobile', async ({ page, request }, info) => {
+  const errors = watch(page), goal = 'Cut off check ' + info.project.name;
+  const { roomId } = await seed(request, { stage: 'build', goal, checking: true, blocked: 'Converoom stopped while a build step was running, so it is not known whether that step finished. Try again runs it again.' });
+  await openRoom(page, roomId, goal);
+  const state = page.getByRole('region', { name: 'Parts' }).locator('.rows > li').nth(1).locator('summary .state');
+  await expect(state).toHaveText('Stopped');
+  await expect(state).toHaveClass(/state-idle/);
+  expect(await fits(page)).toBe(true);
+  await axe(page);
+  await shot(page, info, 'stopped-check');
+  await page.getByRole('region', { name: 'Room stopped' }).getByRole('button', { name: 'Try again' }).click();
+  await expect(state).toHaveText('Checking');
+  await expect(state).toHaveClass(/state-live/);
+  expect(errors).toEqual([]);
+});
+
 flow('carries on a part that waits and restarts a stopped room, at desktop and mobile', async ({ page, request }, info) => {
   const errors = watch(page), goal = 'Waiting part ' + info.project.name;
   const { roomId } = await seed(request, { stage: 'build', goal, waiting: true, blocked: 'The parts passed their checks alone but not together, so no branch was made.' });
@@ -498,6 +514,11 @@ flow('carries on a part that waits and restarts a stopped room, at desktop and m
   await shot(page, info, 'waiting-part');
   await stopped.getByRole('button', { name: 'Try again' }).click();
   await expect(stopped).toBeHidden();
+  // A real lead's brief can be longer than the screen, so why the part waits and what the owner can press come before it.
+  const inRow = part.locator('.row-body > *');
+  await expect(inRow.nth(0)).toHaveText('Its turn was cancelled.');
+  await expect(inRow.nth(1).getByRole('button')).toHaveText(['Carry on', 'Leave out']);
+  await expect(inRow.nth(2)).toHaveText('A small store that reads and saves the choice.');
   // Carry on asks nothing first. Its copy is gone in this fixture, and that no longer costs the owner the part: it is built again.
   await expect(part.locator('.row-actions button')).toHaveText(['Carry on', 'Leave out']);
   const sent = sentOf(page, 'conductor_retry');
@@ -2604,8 +2625,15 @@ flow('opens the room page with its request from a room panel link, and from the 
   try {
     const code = ((await (await request.post(CONTROL + '/pair')).json()) as { code: string }).code;
     await fresh.goto('/?room=' + roomId + '&view=approvals');
+    // A refused code says why, clear of the button under it.
+    const connect = fresh.getByRole('button', { name: 'Connect to Converoom' }), refused = fresh.getByRole('alert');
+    await fresh.getByLabel('Pairing code').fill('not-the-code');
+    await connect.click();
+    await expect(refused).toBeVisible();
+    const notice = (await refused.boundingBox())!, button = (await connect.boundingBox())!;
+    expect(button.y - notice.y - notice.height).toBeGreaterThanOrEqual(8);
     await fresh.getByLabel('Pairing code').fill(code);
-    await fresh.getByRole('button', { name: 'Connect to Converoom' }).click();
+    await connect.click();
     await expect(fresh.getByRole('heading', { level: 1, name: goal })).toBeVisible();
     const card = fresh.getByRole('region', { name: 'Request waiting for you' });
     await expect(card.getByRole('heading', { name: 'Codex asks to read outside the project' })).toBeVisible();

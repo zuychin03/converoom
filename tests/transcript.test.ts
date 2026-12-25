@@ -191,6 +191,19 @@ it('renders the model and effort a turn ran with, and the templates and profile 
   } finally { await runtime.stop(); await rm(dir, { recursive: true, force: true }); }
 }, 30000);
 
+it('says that nothing was tested when the plan had no checks, instead of that its checks passed', () => {
+  const planned = (planId: string, checks: number): [string, ToolArgs][] => [['plan.proposed', { planId, version: 1, kind: 'build', summary: 'One file.', parts: [], checks }],
+    ['plan.approved', { planId, version: 1 }]];
+  const ran = (id: string, status = 'passing'): [string, ToolArgs] => ['verification.completed', { id, status, contentDigest: 'content-' + id }];
+  const said = (...events: [string, ToolArgs][]) => exportTranscript({ schemaVersion: 3, digest: 'd', records: [{ kind: 'room', id: 'r1', value: { id: 'r1', title: 'Cache', flow: 2 } }],
+    events: events.map(([type, data], i) => ({ id: 'e' + i, roomId: 'r1', seq: i + 1, type, actorId: 'runtime', at: i, data })) }, 0)
+    .split('\n').filter((l) => l.includes('`content-')).map((l) => l.split(' · ').at(-1));
+  // A second plan of the room can have checks when the first had none, and an earlier version's record names no plan.
+  expect(said(...planned('p1', 0), ran('a'), ...planned('p2', 1), ran('b'), ran('c', 'failed')))
+    .toEqual(['The plan has no checks, so content `content-a` was not tested.', 'Checks passed on content `content-b`.', 'Checks failed on content `content-c`.']);
+  expect(said(ran('a'))).toEqual(['Checks passed on content `content-a`.']);
+});
+
 it('says how much discussion a conducted room had, and reads a room exported before the choice as two rounds', () => {
   const exported = (room: ToolArgs): RoomExport => ({ schemaVersion: 3, digest: 'd', records: [{ kind: 'room', id: 'r1', value: { id: 'r1', title: 'Cache', lifecycle: 'active', ...room } }], events: [] });
   const line = (room: ToolArgs) => exportTranscript(exported(room), 0).split('\n').find((l) => l.startsWith('Discussion: '));

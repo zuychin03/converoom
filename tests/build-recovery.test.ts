@@ -19,6 +19,10 @@ type Seats = { cursor: Seat; claude: Seat };
 let dir: string, donor: string, head: string, runtime: Runtime, room: Room, ahead: number;
 // The plan the lead submits, which turns wait until they are let go or stopped, and whose agent is slow to start or cannot start.
 let plan: (s: Seats) => ToolArgs, hold: (task: string) => boolean, slowStart: boolean, failStart: (product: string) => boolean;
+// How many reviews still reject. A builder changes its rejected work only when it is told what the review asked for.
+let rejects: number;
+// Whether a builder changes the other file as well, which it undoes only when it is told to.
+let strays: boolean;
 // What each builder found in its file, what each agent was asked, and how many now wait in a turn or in their start.
 let found: string[], tasks: { product: string; task: string }[], waiting: number, starting: number, gates: Set<() => void>;
 const call = <T = ToolArgs>(name: string, args: ToolArgs = {}, actor = owner) =>
@@ -68,10 +72,15 @@ async function boot() {
           return 'The plan is submitted.';
         }
         if (task.includes('review_verdict')) {
-          await call('review_verdict', { roomId: seat.roomId, manifestId: /manifestId ([0-9a-f-]+)/.exec(task)![1]!, verdict: 'accept', reason: 'Sound.' }, agentOf(seat));
-          return 'Accepted.';
+          const [verdict, reason] = rejects-- > 0 ? ['reject', 'Use upper case.'] : ['accept', 'Sound.'];
+          await call('review_verdict', { roomId: seat.roomId, manifestId: /manifestId ([0-9a-f-]+)/.exec(task)![1]!, verdict, reason }, agentOf(seat));
+          return 'Decided.';
         }
-        if (building(task)) { await writeFile(file, 'changed\n'); return 'Built.'; }
+        if (building(task)) {
+          if (strays) await writeFile(join(cwd, 'b.txt'), task.includes('Undo every change outside them') ? 'b\n' : 'not mine\n');
+          await writeFile(file, task.includes('Use upper case.') ? 'CHANGED\n' : 'changed\n');
+          return 'Built.';
+        }
         return 'Both files are changed.';
       },
       cancel: async () => { stopped = true; release(); }, close: async () => true };
@@ -81,7 +90,7 @@ beforeEach(async () => {
   const real = Date.now.bind(Date);
   ahead = 0;
   vi.spyOn(Date, 'now').mockImplementation(() => real() + ahead);
-  plan = onePart; hold = () => false; slowStart = false; failStart = () => false; found = []; tasks = []; waiting = 0; starting = 0; gates = new Set();
+  plan = onePart; hold = () => false; slowStart = false; failStart = () => false; rejects = 0; strays = false; found = []; tasks = []; waiting = 0; starting = 0; gates = new Set();
   dir = await mkdtemp(join(tmpdir(), 'converoom-recovery-'));
   donor = join(dir, 'donor');
   await mkdir(donor);
@@ -155,6 +164,23 @@ it('keeps a stopped builder\'s work open to carry on, however long Converoom is 
   expect(asked('Carry on with your part.')).toHaveLength(1);
   expect(found).toEqual(['a\n', 'half done\n']);
   expect(part()).toMatchObject({ status: 'accepted', attemptId });
+  await made({ 'a.txt': 'changed', 'b.txt': 'b' });
+}, 120000);
+
+it('tells a builder again to undo what it changed outside its part, when a stop cut short the turn that was to undo it', async () => {
+  strays = true;
+  hold = (task) => task.includes('Undo every change outside them');
+  await build();
+  await expect.poll(() => waiting, built).toBe(1);
+  await restart(LATE);
+  await expect.poll(() => part().status, soon).toBe('waiting');
+  await carryOn();
+  await finished();
+  const [again] = asked('Carry on with your part.');
+  expect(again!.task).toContain('The changes so far reach outside this part\'s paths, so they cannot be submitted. Undo every change outside them.');
+  // It cost one rework round and not a second, and the word is gone with the work that was handed in.
+  expect(part()).toMatchObject({ status: 'accepted', reworks: 1 });
+  expect(part()).not.toHaveProperty('outside');
   await made({ 'a.txt': 'changed', 'b.txt': 'b' });
 }, 120000);
 
@@ -328,8 +354,31 @@ it('keeps the work of a builder that a crash cut off, and carries it on once its
   await carryOn();
   await finished();
   expect(found).toEqual(['a\n', 'half done\n', 'half done\n']);
+  // Every turn is a new session, so each request says all that the first one did.
+  const [first, ...later] = asked('Part "Alpha"').filter((t) => building(t.task)).map((t) => t.task);
+  expect(first).toContain('answer with a short account of what you changed');
+  const again = first!.replace('Build your part.', 'Carry on with your part. The work done so far is in this folder.');
+  expect(later).toEqual([again, again]);
   expect(part()).toMatchObject({ status: 'accepted', attemptId });
   await made({ 'a.txt': 'changed', 'b.txt': 'b' });
+}, 120000);
+
+it('tells a builder again what the review asked for when a stop cut its rework off', async () => {
+  rejects = 1;
+  hold = (task) => task.startsWith('Rework your part.');
+  await build();
+  await expect.poll(() => waiting, built).toBe(1);
+  await restart(LATE);
+  await expect.poll(() => part().status, soon).toBe('waiting');
+  await carryOn();
+  await finished();
+  const [first, rework, next, ...more] = tasks.filter((t) => building(t.task)).map((t) => t.task);
+  const notes = rework!.slice(rework!.indexOf('\n\nRework requested by review'));
+  expect(notes).toMatch(/\nReason: Use upper case\.$/);
+  expect(next).toBe(first!.replace('Build your part.', 'Carry on with your part. The work done so far is in this folder.') + notes);
+  expect(more).toEqual([]);
+  expect(part()).toMatchObject({ status: 'accepted', reworks: 1 });
+  await made({ 'a.txt': 'CHANGED', 'b.txt': 'b' });
 }, 120000);
 
 it('hands in the work of a builder that had finished when a crash cut off the saving of its copy', async () => {
@@ -359,7 +408,11 @@ it('runs the checks again and asks a review again after a stop in either, howeve
   await expect.poll(() => waiting, built).toBe(1);
   await restart(LATE);
   await finished();
-  expect(tasks.filter((t) => t.task.includes('review_verdict')).map((t) => t.product)).toEqual(['claude', 'claude']);
+  const reviews = tasks.filter((t) => t.task.includes('review_verdict'));
+  expect(reviews.map((t) => t.product)).toEqual(['claude', 'claude']);
+  // Every turn is a new session, so the second request says again what the part had to do and when to reject it.
+  expect(reviews[1]!.task).toBe('Your last turn ended without a verdict on part "Alpha". ' + reviews[0]!.task);
+  expect(reviews[0]!.task).toContain('What it had to do: Change a.txt.');
   expect(part()).toMatchObject({ status: 'accepted', review: 'diff' });
   await made({ 'a.txt': 'changed', 'b.txt': 'b' });
 }, 120000);

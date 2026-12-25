@@ -6,7 +6,7 @@ import {
   guestOf, guestState, guestView, openerOf, pendingContexts, peopleOf, publicMessages, removeQuestion, sharedAddress, sharedRoomOf, sharedRooms, skipLines, stageName, stagesOf, turnSpent,
   closedReason, lastBackup, requestPrompt, discussion, durationChoices, emptyDraft, limitsOf, listState, mergeDiffs, needsCount, openArgs,
   approvalGrants, holdText, limitsPolicy, partViews, partsMeta, planMeta, timerOffText, requestView, resultView, roomLimits, roomState, roomTeam, savedTeam, seatSummary, stageAbout, suggestedTeam, talkMeta, teamNote, teamOf,
-  toolsMeta, unstopped, wokenChats, writing, leaveQuestion, skipQuestion, SKIPPED_LINE,
+  toolsMeta, unstopped, wokenChats, writing, leaveQuestion, reviewLine, skipQuestion,
 } from '../apps/ui/src/conduct.js';
 
 const NOW = 1_000_000;
@@ -183,16 +183,35 @@ describe('the room page', () => {
         .toEqual([['Accepted', 'ok', undefined], ['Paused', 'paused', undefined], ['Waiting its turn', 'idle', undefined]]);
     const steps = state('work', { p1: { status: 'submitted' }, p2: { status: 'reviewing' }, p3: { status: 'working' } });
     expect(partViews(steps, room({ lifecycle: 'paused' }), steps.plans[0]!, steps.conductors[0], NOW).map((v) => v.label)).toEqual(['Paused', 'Paused', 'Paused']);
+    // A stopped room takes no further step, so a part whose turn has ended reads Stopped. An agent still at work is shown at work.
+    const cutOff = { p1: { status: 'submitted', turnId: 't1' }, p2: { status: 'reviewing', turnId: 't2', reviewTurnId: 't3' }, p3: { status: 'working', turnId: 't4' } };
+    const rows = (review: string, build: string, lifecycle = 'active', stopState?: string) => {
+      const s = state('work', cutOff, { conductors: [con('work', { parts: cutOff, blocked: { reason: 'A step failed.', at: 1 } })],
+        turns: ['completed', 'completed', review, build].map((status, i) => ({ id: 't' + (i + 1), roomId: 'r1', seatId: 's1', status, startedAt: NOW - 1000,
+          ...(status === 'uncertain' && stopState ? { stopState } : {}) })) });
+      return partViews(s, room({ lifecycle }), s.plans[0]!, s.conductors[0], NOW).map((v) => [v.label, v.kind]);
+    };
+    expect(rows('completed', 'completed')).toEqual([['Stopped', 'idle'], ['Stopped', 'idle'], ['Stopped', 'idle']]);
+    expect(rows('running', 'running')).toEqual([['Stopped', 'idle'], ['In review', 'live'], ['Building', 'live']]);
+    expect(rows('completed', 'completed', 'paused')).toEqual([['Paused', 'paused'], ['Paused', 'paused'], ['Paused', 'paused']]);
+    // An agent whose stop is not confirmed may still be at work, so its part says that. While Converoom finds out, nothing is asked of the owner.
+    for (const lifecycle of ['active', 'paused']) for (const [stopState, kind] of [['alive', 'needs'], ['unknown', 'needs'], ['checking', 'idle']])
+      expect(rows('uncertain', 'uncertain', lifecycle, stopState).slice(1), lifecycle + ' ' + stopState).toEqual([['Stop not confirmed', kind], ['Stop not confirmed', kind]]);
+    expect(rows('uncertain', 'uncertain').slice(1)).toEqual([['Stopped', 'idle'], ['Stopped', 'idle']]);
     // R41: the owner may stop a review under way, once, and not while the room is paused; a part whose review was stopped says so.
     const reviewing = state('work', { p1: { status: 'reviewing', reworks: 0, reviewTurnId: 't9' }, p2: { status: 'accepted', reworks: 0, review: 'none', unreviewed: true, reviewSkipped: true } },
       { turns: [{ id: 't9', roomId: 'r1', seatId: 's2', status: 'running', startedAt: NOW - 1000 }] });
     const [under, skipped] = partViews(reviewing, room(), reviewing.plans[0]!, reviewing.conductors[0], NOW);
     expect([under!.label, under!.skipReview, under!.reviewSkipped, skipped!.skipReview, skipped!.reviewSkipped, skipped!.reviewKind]).toEqual(['In review', 's2', undefined, undefined, true, 'none']);
     expect(partViews(reviewing, room({ lifecycle: 'paused' }), reviewing.plans[0]!, reviewing.conductors[0], NOW)[0]!.skipReview).toBeUndefined();
-    expect([skipQuestion('Claude Code', 2), SKIPPED_LINE]).toEqual(['Stop Claude Code\'s review of part 2? It will not be asked again, so the part counts as Not reviewed, ' +
+    expect([skipQuestion('Claude Code', 2), reviewLine(skipped!)]).toEqual(['Stop Claude Code\'s review of part 2? It will not be asked again, so the part counts as Not reviewed, ' +
       'and the room asks you before it makes the branch.', 'You stopped its review, so it was accepted on its checks alone.']);
     // A written answer part is done, so only the one still being written stands still.
     expect(partViews(steps, room({ lifecycle: 'paused' }), { ...steps.plans[0]!, kind: 'answer' }, steps.conductors[0], NOW).map((v) => v.label)).toEqual(['Written', 'Written', 'Paused']);
+    // A part whose rewrite failed keeps its first version, so it stays written while that agent's stop is not confirmed.
+    const rewrite = state('work', { p1: { status: 'submitted', reopened: true, turnId: 't1' }, p2: { status: 'working', turnId: 't1' }, p3: { status: 'pending' } },
+      { turns: [{ id: 't1', roomId: 'r1', seatId: 's1', status: 'uncertain', stopState: 'alive' }] });
+    expect(partViews(rewrite, room({ lifecycle: 'paused' }), { ...rewrite.plans[0]!, kind: 'answer' }, rewrite.conductors[0], NOW).map((v) => v.label)).toEqual(['Written', 'Stop not confirmed', 'Waiting its turn']);
     const ended = state('done', { p1: { status: 'accepted' }, p2: { status: 'unresolved', note: 'Left.' }, p3: { status: 'accepted' } });
     expect(partsMeta(partViews(ended, room(), ended.plans[0]!, ended.conductors[0], NOW), true)).toBe('2 accepted · 1 left out');
   });
@@ -216,6 +235,16 @@ describe('the room page', () => {
     expect(holdText(views)).toBe('The combined checks passed, but no agent reviewed part 1 (Store). Export anyway makes the branch as it is, and the room\'s record says you chose it. ' +
       'Request changes sends the room back to the lead for a new plan, which must do the unreviewed parts again.');
     expect(holdText(views.map((v) => ({ ...v, reviewKind: 'none' as const })))).toContain('no agent reviewed part 1 (Store), part 2 (Toggle) and part 3 (Tests).');
+    expect(views.map(reviewLine)).toEqual(['No agent reviewed this part. It was accepted on its checks alone.',
+      'Its reviewer belongs to another person, so it judged the builder\'s account of the change, not the change itself.', '']);
+    // A plan with no checks: nothing says that any passed.
+    const bare = snap({ conductors: [con('work', { parts: { ...parts, p2: { ...parts.p1, reviewSkipped: true } }, hold: { parts: ['p1', 'p2'], at: 1 } })], plans: [plan({ status: 'approved', checks: [] })] });
+    const untested = partViews(bare, room(), bare.plans[0]!, bare.conductors[0], NOW);
+    expect(holdText(untested)).toBe('The plan has no checks, so the result is not tested, and no agent reviewed part 1 (Store) and part 2 (Toggle). ' +
+      'Export anyway makes the branch as it is, and the room\'s record says you chose it. ' +
+      'Request changes sends the room back to the lead for a new plan, which must do the unreviewed parts again.');
+    expect(untested.map(reviewLine)).toEqual(['No agent reviewed this part, and the plan has no checks, so it is not tested.',
+      'You stopped its review, and the plan has no checks, so the part is not tested.', '']);
     // A part accepted before 0.6.0 reads from what was recorded then. An answer room's parts carry no review kind.
     const old = state('done', { p1: { status: 'accepted', unreviewed: true }, p2: { status: 'accepted' }, p3: { status: 'unresolved' } });
     expect(partViews(old, room(), old.plans[0]!, old.conductors[0], NOW).map((v) => v.reviewKind)).toEqual(['none', 'diff', undefined]);
@@ -649,6 +678,10 @@ describe('guests and shared rooms', () => {
     const pausedParts = guestView(theirs(conducted({ plan: { status: 'approved', kind: 'build', parts: [part({ status: 'working', reworks: 1 }), part({ id: 'p2', status: 'accepted' })] } }),
       { lifecycle: 'paused' }), () => false).parts;
     expect(pausedParts.map((p) => [p.label, p.kind])).toEqual([['Paused', 'paused'], ['Accepted', 'ok']]);
+    // No check runs in a stopped room. Whether an agent is still at work there is not sent, so its part keeps its word.
+    const stoppedParts = guestView(theirs(conducted({ stopped: true, plan: { status: 'approved', kind: 'build', parts: [part({ status: 'submitted' }), part({ id: 'p2', status: 'working' })] } })),
+      () => false).parts;
+    expect(stoppedParts.map((p) => [p.label, p.kind])).toEqual([['Stopped', 'idle'], ['Building', 'live']]);
     expect(guestState(theirs(conducted({ stage: 'done' }), { lifecycle: 'completed' }))).toMatchObject({ label: 'Closed', kind: 'closed', ended: true });
     // A room no conductor runs is named from its phase.
     expect(word(theirs(undefined, { phase: 'deliberation' }))).toEqual(['Discussing', 'live', 0, 'live']);

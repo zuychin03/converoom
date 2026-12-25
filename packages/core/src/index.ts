@@ -317,10 +317,8 @@ function queueTurn(store: Store, a: Actor, r: Room, s: Seat | undefined, x: Tool
       Number(at.leaseExpiresAt) < Date.now()
     )
       throw new E('worker_binding', 'Current coding attempt required', 409);
-    // Until a turn carrying the notes has started, the next turn on the rework attempt carries them.
-    if (at.reworkReviewId && !store.list<Turn>('turn', { roomId: r.id })
-      .some((v) => v.attemptId === at.id && v.reworkReviewId && v.startedAt))
-      rework = store.get<Review>('review', String(at.reworkReviewId));
+    // Every turn is a new session, so each turn on a rework attempt carries the review's notes.
+    if (at.reworkReviewId) rework = store.get<Review>('review', String(at.reworkReviewId));
     if (at.handoff && !store.list<Turn>('turn', { roomId: r.id }).some((v) => v.attemptId === at.id && v.handoffFrom && v.startedAt))
       handoff = at.handoff as ToolArgs;
   }

@@ -256,7 +256,7 @@ async function control(request: IncomingMessage, response: ServerResponse) {
   if (request.method === 'POST' && requestUrl.pathname === '/conducted') {
     const o = await body(request) as { stage: string; goal?: string; timerMs?: number; waiting?: boolean; blocked?: string; ask?: boolean; later?: number;
       written?: boolean; people?: boolean; chat?: boolean; wake?: boolean; paused?: boolean; context?: boolean; tool?: boolean; woken?: boolean;
-      stuck?: 'stopping' | 'unconfirmed' | 'stopped'; guest?: boolean; lost?: boolean; newChecks?: boolean; reviewing?: boolean };
+      stuck?: 'stopping' | 'unconfirmed' | 'stopped'; guest?: boolean; lost?: boolean; newChecks?: boolean; reviewing?: boolean; checking?: boolean };
     const owner = humanIdentity(runtime), store = runtime.core.store, written = o.stage === 'answer' || o.written === true, debating = o.stage.startsWith('debate');
     const call = (name: string, args: ToolArgs, actor: Actor = owner) => runtime.core.dispatch(actor, name, { ...args, clientKey: crypto.randomUUID() }) as Promise<ToolArgs>;
     const folder = written || debating ? undefined : await project({ 'README.md': 'Gallery\n', 'notes.txt': 'Notes\n' });
@@ -421,6 +421,12 @@ async function control(request: IncomingMessage, response: ServerResponse) {
     if (o.stage === 'build' && o.reviewing) {
       store.put('conductor', roomId, { ...con(), parts: { p1: { status: 'accepted', reworks: 0, review: 'diff' },
         p2: { status: 'reviewing', reworks: 0, reviewTurnId: turn(codex, 'running') } } });
+      return done({ planId: plan.id });
+    }
+    // Part 2 is in its checks, which run in no turn.
+    if (o.stage === 'build' && o.checking) {
+      store.put('conductor', roomId, { ...con(), parts: { p1: { status: 'accepted', reworks: 0, review: 'diff' },
+        p2: { status: 'submitted', reworks: 0, turnId: turn(opencode, 'completed', { completedAt: Date.now() }) } } });
       return done({ planId: plan.id });
     }
     if (o.stage === 'build') {

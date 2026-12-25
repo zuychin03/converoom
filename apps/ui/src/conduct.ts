@@ -264,8 +264,9 @@ export interface PartView {
   stoodIn?: string;
   // Accepted with no agent's verdict on it.
   unreviewed?: boolean;
-  // How an accepted part of a build plan was reviewed.
+  // How an accepted part of a build plan was reviewed, and that the plan has no checks that could have tested it.
   reviewKind?: ReviewKind;
+  untested?: boolean;
   // The engine's sentences about a guest reviewer of this part that was left out.
   skips?: string[];
   // R41: the seat whose review is under way, which the owner may stop (review_skip).
@@ -293,17 +294,26 @@ const PART: Record<string, [Kind, string]> = { pending: ['idle', 'Waiting its tu
 const answerWord = (status: string, reopened: boolean): [Kind, string] | undefined => (status === 'working' ? ['live', reopened ? 'Writing again' : 'Writing']
   : ['submitted', 'reviewing', 'accepted'].includes(status) ? ['ok', 'Written'] : undefined);
 // R40: a pausing or paused room stands still, so a part under way reads Paused instead of the step it stopped in. A written answer part is done.
-const PAUSED: [Kind, string] = ['paused', 'Paused'];
-const standsStill = (room: RecordData, plan: RecordData | undefined, status: string) => ['paused', 'pausing'].includes(string(room, 'lifecycle'))
-  && (plan?.kind === 'answer' ? status === 'working' : ['working', 'submitted', 'reviewing'].includes(status));
+// A stopped room takes no further step, so there it reads Stopped, unless an agent is still at work on it to the end of its turn.
+const standsStill = (room: RecordData, plan: RecordData | undefined, status: string, stopped: boolean): [Kind, string] | undefined =>
+  !(plan?.kind === 'answer' ? status === 'working' : ['working', 'submitted', 'reviewing'].includes(status)) ? undefined
+    : ['paused', 'pausing'].includes(string(room, 'lifecycle')) ? ['paused', 'Paused'] : stopped ? ['idle', 'Stopped'] : undefined;
 const KINDS: ReviewKind[] = ['diff', 'account', 'stand-in', 'none'];
 const reviewOf = (s: RecordData) => reviewKindOf({ status: string(s, 'status') as PartStatus, ...(KINDS.includes(s.review as ReviewKind) ? { review: s.review as ReviewKind } : {}),
   ...(s.unreviewed === true ? { unreviewed: true } : {}), ...(typeof s.reviewSeatId === 'string' ? { reviewSeatId: s.reviewSeatId } : {}) });
+const reviewed = (plan: RecordData | undefined, s: RecordData) => {
+  const reviewKind = plan?.kind === 'build' ? reviewOf(s) : undefined;
+  return reviewKind ? { reviewKind, ...(objects(plan!, 'checks').length ? {} : { untested: true }) } : {};
+};
 // The words beside an accepted part, and the sentence its row adds. A stand-in already has its own line there.
-export const REVIEW_WORDS: Record<ReviewKind, [string, string]> = { diff: ['Change reviewed', ''],
-  account: ['Account reviewed', 'Its reviewer belongs to another person, so it judged the builder\'s account of the change, not the change itself.'],
-  'stand-in': ['Stand-in reviewed', ''], none: ['Not reviewed', 'No agent reviewed this part. It was accepted on its checks alone.'] };
-export const SKIPPED_LINE = 'You stopped its review, so it was accepted on its checks alone.';
+export const REVIEW_WORDS: Record<ReviewKind, string> = { diff: 'Change reviewed', account: 'Account reviewed', 'stand-in': 'Stand-in reviewed', none: 'Not reviewed' };
+export function reviewLine(part: PartView) {
+  if (part.reviewKind === 'account') return 'Its reviewer belongs to another person, so it judged the builder\'s account of the change, not the change itself.';
+  if (part.reviewKind !== 'none') return '';
+  if (part.untested) return part.reviewSkipped ? 'You stopped its review, and the plan has no checks, so the part is not tested.'
+    : 'No agent reviewed this part, and the plan has no checks, so it is not tested.';
+  return part.reviewSkipped ? 'You stopped its review, so it was accepted on its checks alone.' : 'No agent reviewed this part. It was accepted on its checks alone.';
+}
 export const skipQuestion = (name: string, n: number) => `Stop ${name}'s review of part ${n}? It will not be asked again, so the part counts as Not reviewed, ` +
   'and the room asks you before it makes the branch.';
 export const leaveQuestion = (n: number, followed?: boolean) => `Leave part ${n} out of the result? The files in its copy stay on this computer.` +
@@ -327,9 +337,12 @@ export function partViews(state: Snapshot, room: RecordData, plan: RecordData, c
     const lost = own.find((t) => t?.status === 'uncertain' && string(t, 'stopState')) ?? (turn?.status === 'uncertain' && copy && !copy.stopped && !turn.stopConfirmed ? turn : undefined);
     const stopState = lost ? string(lost, 'stopState', 'unknown') : '';
     const stop = slow ?? (stopState === 'alive' ? lost : undefined);
-    const still = !asks && !slow && standsStill(room, plan, status);
+    const atWork = own.some((t) => t && OPEN_TURN.includes(string(t, 'status')));
+    const rest = asks || slow ? undefined : standsStill(room, plan, status, isRecord(con?.blocked) && !atWork);
+    // An agent whose stop is not confirmed may still be at work, so its part is not shown at rest.
+    const still = rest && lost && !atWork ? [stopState === 'checking' ? 'idle' : 'needs', 'Stop not confirmed'] as [Kind, string] : rest;
     const written = plan.kind === 'answer' && !asks && !slow && !still ? answerWord(status, s.reopened === true) : undefined;
-    const [kind, word] = still ? PAUSED : written ?? (asks ? PART.waiting! : slow ? ['needs', 'Stop not confirmed'] as [Kind, string] : PART[status] ?? PART.pending!);
+    const [kind, word] = still ?? written ?? (asks ? PART.waiting! : slow ? ['needs', 'Stop not confirmed'] as [Kind, string] : PART[status] ?? PART.pending!);
     const label = !still && !written && status === 'working' && !asks && !slow ? (reworks ? 'Reworking' : 'Building') : word;
     const manifests = state.manifests.filter((m) => m.roomId === roomId && m.taskId === `v${String(plan.version)}-${id}`).map((m) => m.id);
     const rejected = state.reviews.filter((v) => manifests.includes(v.manifestId) && v.verdict === 'reject')
@@ -344,7 +357,7 @@ export function partViews(state: Snapshot, room: RecordData, plan: RecordData, c
       ...(slow ?? lost ? { stopSeat: string((slow ?? lost)!, 'seatId') } : {}),
       ...(copy?.reserving && copy.stopped ? { release: copy.id } : {}), held: !!copy && copy.reserving && !copy.stopped,
       ...(turn && !OPEN_TURN.includes(string(turn, 'status')) && turnSpent(turn) ? { spent: turnSpent(turn) } : {}),
-      ...(typeof s.reviewSeatId === 'string' ? { stoodIn: s.reviewSeatId } : {}), ...(s.unreviewed === true ? { unreviewed: true } : {}), ...(plan.kind === 'build' && reviewOf(s) ? { reviewKind: reviewOf(s) } : {}),
+      ...(typeof s.reviewSeatId === 'string' ? { stoodIn: s.reviewSeatId } : {}), ...(s.unreviewed === true ? { unreviewed: true } : {}), ...reviewed(plan, s),
       ...(left[id] ? { skips: left[id] } : {}),
       ...(status === 'reviewing' && !asks && !slow && !still && s.reviewSkipped !== true && own[1] && ['queued', 'dispatching', 'running'].includes(string(own[1], 'status'))
         ? { skipReview: string(own[1], 'seatId') } : {}),
@@ -363,9 +376,10 @@ export function partsMeta(parts: PartView[], done: boolean, answer = false) {
 }
 // The card that holds a result's branch for the owner, because no agent reviewed some of its parts.
 export function holdText(parts: PartView[]) {
-  const named = parts.filter((p) => p.reviewKind === 'none').map((p) => `part ${p.n} (${p.title})`);
+  const bare = parts.filter((p) => p.reviewKind === 'none'), named = bare.map((p) => `part ${p.n} (${p.title})`);
   const which = named.length > 1 ? named.slice(0, -1).join(', ') + ' and ' + named.at(-1) : named[0] ?? 'some parts';
-  return `The combined checks passed, but no agent reviewed ${which}. Export anyway makes the branch as it is, and the room's record says you chose it. ` +
+  return (bare.some((p) => p.untested) ? 'The plan has no checks, so the result is not tested, and' : 'The combined checks passed, but') +
+    ` no agent reviewed ${which}. Export anyway makes the branch as it is, and the room's record says you chose it. ` +
     'Request changes sends the room back to the lead for a new plan, which must do the unreviewed parts again.';
 }
 export const planMeta = (plan: RecordData) => `Version ${String(plan.version ?? 1)} · ${plural(objects(plan, 'parts').length, 'part')}`;
@@ -810,14 +824,15 @@ export function guestView(room: RecordData, mine: (seat: RecordData) => boolean,
   });
   const parts = raw.map((part, i): PartView => {
     const id = string(part, 'id'), status = string(part, 'status', 'pending'), reworks = num(part, 'reworks') ?? 0;
-    const still = standsStill(room, plan, status);
-    const [kind, word] = still ? PAUSED : (plan?.kind === 'answer' ? answerWord(status, part.reopened === true) : undefined) ?? GUEST_PART[status] ?? GUEST_PART.pending!;
+    // No check runs in a stopped room. Whether an agent is still at work there is not sent.
+    const still = standsStill(room, plan, status, view.stopped === true && status === 'submitted');
+    const [kind, word] = still ?? (plan?.kind === 'answer' ? answerWord(status, part.reopened === true) : undefined) ?? GUEST_PART[status] ?? GUEST_PART.pending!;
     return { id, n: i + 1, title: string(part, 'title'), detail: string(part, 'detail'), paths: list(part, 'paths'),
       after: afterParts(list(part, 'dependsOn').map((d) => raw.findIndex((p) => p.id === d) + 1).filter((n) => n > 0).sort((a, b) => a - b)),
       builderId: string(part, 'builderSeatId', string(part, 'ownerSeatId')), reviewerId: string(part, 'reviewerSeatId'), kind,
       label: !still && status === 'working' && plan?.kind !== 'answer' ? (reworks ? 'Reworking' : 'Building') : word, waiting: false, note: '', held: false,
       ...(typeof part.reviewSeatId === 'string' ? { stoodIn: part.reviewSeatId } : {}), ...(part.unreviewed === true ? { unreviewed: true } : {}),
-      ...(plan?.kind === 'build' && reviewOf(part) ? { reviewKind: reviewOf(part) } : {}), ...(left.parts[id] ? { skips: left.parts[id] } : {}) };
+      ...reviewed(plan, part), ...(left.parts[id] ? { skips: left.parts[id] } : {}) };
   });
   const now = guestState(room);
   return { state: away ? { ...now, kind: away[0], label: away[1], stageKind: 'idle' } : now, answer: plan ? plan.kind === 'answer' : false, team, names, mine: seats.filter(mine).map((s) => string(s, 'id')), ...(plan ? { plan } : {}), parts,

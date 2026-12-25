@@ -14,8 +14,9 @@ type Team3 = { lead: Seat; rest: Seat[] };
 type Answer = { roomId: string; title: string; seatId: string; appUrl: string; note: string; team: Array<{ seatId: string; name: string; product: string; model?: string; effort?: string; lead?: true }> };
 type Notice = { id: string; intent: string; status: string; about: string; text: string; appUrl: string; recipientId: string };
 let dir: string, donor: string, runtime: Runtime, server: Awaited<ReturnType<typeof createServer>>, owner: Actor, room: Room;
-// The stand-in agents: the plan the lead submits (none makes its turn end without one), and whether a builder's agent fails to start.
-let plan: ((s: Team3) => ToolArgs) | undefined, failStart: boolean, tasks: { product: string; task: string }[], prompts: string[];
+// The stand-in agents: the plan the lead submits (none makes its turn end without one), whether a builder's agent fails to start, and
+// whether a reviewer ends its turn without a verdict.
+let plan: ((s: Team3) => ToolArgs) | undefined, failStart: boolean, mute: boolean, tasks: { product: string; task: string }[], prompts: string[];
 const store = () => runtime.core.store;
 const call = <T = ToolArgs>(name: string, args: ToolArgs = {}, actor: Actor = owner) =>
   runtime.core.dispatch(actor, name, { ...args, clientKey: crypto.randomUUID() }) as Promise<T>;
@@ -38,7 +39,7 @@ const ready = (...products: Product[]) => writeFile(join(runtime.dataDir, 'disco
     { product: 'grok', status: 'needs_login', installed: true, registered: true, signIn: 'signed_out', detail: 'Not signed in' }] }));
 
 beforeEach(async () => {
-  plan = answerPlan; failStart = false; tasks = []; prompts = [];
+  plan = answerPlan; failStart = false; mute = false; tasks = []; prompts = [];
   dir = await mkdtemp(join(tmpdir(), 'converoom-p4-'));
   donor = join(dir, 'donor');
   runtime = await createRuntime(join(dir, 'data'), { tickMs: 10,
@@ -57,6 +58,7 @@ beforeEach(async () => {
             return 'The plan is submitted.';
           }
           if (task.includes('review_verdict')) {
+            if (mute) return 'I looked at it.';
             await call('review_verdict', { roomId: seat.roomId, manifestId: /manifestId ([0-9a-f-]+)/.exec(task)![1]!, verdict: 'accept', reason: 'Sound.' }, agentOf(seat));
             return 'Accepted.';
           }
@@ -292,6 +294,27 @@ it('registers the folder a chat names as the owner\'s form does, and tells the c
     'Tell the owner, and ask the owner to read the result in Converoom. The room: ' + built.appUrl);
   expect((await inbox(codex)).map((n) => [n.about, n.status])).toEqual([['plan', 'delivered'], ['result', 'delivered']]);
 }, 240000);
+
+it('tells the chat that a result waits because no agent reviewed it, and says the checks passed only when the plan has some', async () => {
+  await project();
+  mute = true;
+  const codex = chat('codex'), team = [{ product: 'cursor' }, { product: 'claude' }], passes = { executable: process.execPath, args: ['-e', '0'], timeoutMs: 20000 };
+  const held = async (checks: ToolArgs[]) => {
+    plan = (s) => ({ ...buildPlan(s), checks });
+    const answer = await open(codex, { goal: 'Change the file', projectDir: donor, team });
+    await stage('approval');
+    await expect.poll(() => notices().length, { timeout: 10000 }).toBe(1);
+    await call('plan_approve', decide());
+    await expect.poll(() => notices().map((n) => n.about), { timeout: 60000 }).toEqual(['plan', 'needs_owner']);
+    const text = notices()[1]!.text;
+    await close();
+    expect(text).toContain(' No branch is made until the owner decides. ');
+    expect(text.endsWith(' The room: ' + answer.appUrl)).toBe(true);
+    return text.split(' No branch is made')[0];
+  };
+  expect(await held([])).toBe('The work is built, but the plan has no checks, so it is not tested, and no agent reviewed this part: Alpha.');
+  expect(await held([passes])).toBe('The work is built and its combined checks passed, but no agent reviewed this part: Alpha.');
+}, 180000);
 
 it('seats a second chat that joins a conducted room as an observer, which is never asked for a turn', async () => {
   const claude = chat('claude'), cursor = chat('cursor');
