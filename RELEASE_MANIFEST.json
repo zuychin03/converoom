@@ -3,11 +3,11 @@
   "assets": [
     {
       "path": "dist/cli.js",
-      "sha256": "b90fdcce7bbfa12881e5316244d12c373fa62cf5ce0b800f5f83d4e68d0e4290"
+      "sha256": "0590f671954266455de5c608a2a892c46370b9959bb165fdf531a5c76fa17258"
     },
     {
       "path": "dist/cli.js.map",
-      "sha256": "b4b15c614c240eb3019bd3cf5e8c8d9bf22eaa0252fd08a8a5781f85b0ad7e52"
+      "sha256": "ef071856eb7dd0ad45f3ca7e0112c5df2c058891198011a688b8b254a4925377"
     },
     {
       "path": "dist/cursor-hook.js",
@@ -19,11 +19,11 @@
     },
     {
       "path": "dist/server.js",
-      "sha256": "78b923465178e4c68e2ea55f25fbea0b7e73337951f25456de7e5f0d97d56605"
+      "sha256": "eb33b399ee3317a88345c8f62461125a1dbe63ca3638c1816868c1a7df31396d"
     },
     {
       "path": "dist/server.js.map",
-      "sha256": "dfbb348af6ebf11d791331039d35967d40ec2a4dc7b48679df4c2c8cbb2c65cc"
+      "sha256": "e6404495497693dac51daa1de6bd081436892c3e44563bb30136889aa4c66146"
     },
     {
       "path": "dist/ui/assets/hubot-sans-latin-ext-wdth-normal-BuZvgPRv.woff2",
@@ -38,12 +38,12 @@
       "sha256": "809306f8444febde9c633c98531c6db7d3505735545b2369881e8cce511a31f9"
     },
     {
-      "path": "dist/ui/assets/index-BcPh6nQq.css",
-      "sha256": "a8d71b21517847f2bf7b842f044875b186c6f1cacd78cf51b95b664e724da48c"
+      "path": "dist/ui/assets/index-BKuT57Sk.css",
+      "sha256": "e9eb3aae5f2294887c2831961530518afdb04221c784bc929df71c05a5651ca3"
     },
     {
-      "path": "dist/ui/assets/index-kNjYfXCO.js",
-      "sha256": "eed2d94aa6d77ff19d931ab7a8b9f2d9a626c6c57665f0c691c3da6513f4282f"
+      "path": "dist/ui/assets/index-D6atI00e.js",
+      "sha256": "f2159bfda7bd1badeddbb1df010cb7285f502106f27fd1de247d55f33c459abe"
     },
     {
       "path": "dist/ui/assets/martian-mono-cyrillic-ext-wght-normal-DAknEryR.woff2",
@@ -75,7 +75,7 @@
     },
     {
       "path": "dist/ui/index.html",
-      "sha256": "ad7ed93973df8249f4888c81fd6047014d2e79496d0cf83565cbc4e1bf0bcfc3"
+      "sha256": "ef9621611299165228e7b7cc6b3116af2df88ab1ebbf5478847c81004b09eb75"
     },
     {
       "path": "plugins/README.md",
@@ -91,7 +91,7 @@
     },
     {
       "path": "README.md",
-      "sha256": "bb6da712f5f73e3125db0e369c2af865ee6d6a8167684d557b36d757325acd1d"
+      "sha256": "c38a9d517308adf27df74529d372d2497c56265fdec02edf9fd4ba54d6351045"
     },
     {
       "path": "docs/WINDOWS_SHARED_PILOT.md",
@@ -99,7 +99,7 @@
     },
     {
       "path": "docs/PREVIEW_ACCEPTANCE.md",
-      "sha256": "cac0ffc4c8e961c70dedb453d46899661988f27b7585544454d372675e9a10b1"
+      "sha256": "0fabf86df1596905b0d6e087f0c7d2ba8ec7e96e2b5c45eabc343e1da0cdd201"
     },
     {
       "path": "docs/AGENT_SUPPORT.md",
@@ -107,7 +107,7 @@
     },
     {
       "path": "docs/REQUIREMENT_MATRIX.md",
-      "sha256": "1a451aabb382f791d16c38ee4afbb2a4745f02afca6dd6a77f95bfa28f927542"
+      "sha256": "6669f96deb2f5cf47e57bb5f26c4a60e6c4f03709da0fa11ad89d0fd7794cebd"
     },
     {
       "path": "docs/WINDOWS_INSTALL.md",

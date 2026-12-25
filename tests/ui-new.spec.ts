@@ -1,4 +1,4 @@
-import { test, expect, type APIRequestContext, type BrowserContext, type Page, type Route, type TestInfo } from '@playwright/test';
+import { test, expect, type APIRequestContext, type BrowserContext, type Locator, type Page, type Route, type TestInfo } from '@playwright/test';
 import { AxeBuilder } from '@axe-core/playwright';
 import { mkdtemp, readdir, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -10,7 +10,7 @@ import { PANEL_HTML } from '../packages/mcp/src/panel.js';
 // so a room's stage is seeded through its control port and the page's own commands are real.
 const CONTROL = 'http://127.0.0.1:43318';
 const axe = async (page: Page) =>
-  expect((await new AxeBuilder({ page }).withTags(['wcag2a', 'wcag2aa', 'wcag21aa']).analyze()).violations).toEqual([]);
+  expect((await new AxeBuilder({ page }).withTags(['wcag2a', 'wcag2aa', 'wcag21a', 'wcag21aa', 'wcag22aa']).analyze()).violations).toEqual([]);
 const watch = (page: Page) => {
   const errors: string[] = [];
   page.on('pageerror', (e) => errors.push(e.message));
@@ -64,7 +64,25 @@ const chips = (page: Page) => page.locator('.rp-actions .status');
 const openTips = (page: Page) => page.locator('.tip-box:not([hidden])');
 // A tip's arrow-key hint is in the page but hidden until Tab enters its group, so a tip is read as it is seen.
 const seen = { useInnerText: true };
-const fits = (page: Page) => page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth);
+// The document itself clips what is too wide, and a page scrolls inside its column, so each of them is asked.
+const fits = (page: Page) => page.evaluate(() => [document.documentElement, ...document.querySelectorAll('.page, .page-scroll, .rail, .rail-list, dialog[open]')]
+  .every((el) => el.scrollWidth <= el.clientWidth));
+// A control pressed as a person without a mouse presses it, and what the page then says to a screen reader.
+const press = async (page: Page, control: Locator, key = 'Enter') => {
+  await control.focus();
+  await page.keyboard.press(key);
+};
+const told = (page: Page) => page.locator('.rp-actions > [role=status]');
+// One command's answer waits until it is let go, so the page can be seen while the command is under way.
+const hold = async (page: Page, command: string) => {
+  let release = () => {};
+  const gate = new Promise<void>((resolve) => { release = resolve; });
+  await page.route('**/api/commands', async (route) => {
+    if (route.request().postDataJSON()?.name === command) await gate;
+    await route.fallback();
+  });
+  return release;
+};
 // A context made in a flow would take the paired session with it, so another person's browser starts with none.
 const UNPAIRED = { cookies: [], origins: [] };
 // What the page sent for one command, without the key each call carries.
@@ -139,18 +157,31 @@ flow('starts the first room from the form that is the page, at desktop and mobil
   await expect(rows.nth(1).locator('.row-sum')).toHaveText('gpt-mini · Max');
   await page.getByRole('radio', { name: 'Codex leads' }).check();
   const add = page.getByRole('button', { name: 'Add agent' });
-  await add.click();
+  // The row that was added takes the focus, so it is read out. Removing one gives it to Add agent, not to the next row's Remove.
+  await press(page, add);
   await expect(rows).toHaveCount(5);
   await expect(add).toBeDisabled();
-  await page.getByRole('button', { name: /^Remove / }).last().click();
-  await page.getByRole('button', { name: 'Remove Antigravity' }).click();
+  await expect(page.getByLabel('Agent 5')).toBeFocused();
+  await press(page, page.getByRole('button', { name: /^Remove / }).last());
+  await expect(add).toBeFocused();
+  await press(page, page.getByRole('button', { name: 'Remove Antigravity' }));
   await expect(rows).toHaveCount(3);
-  // The team changed, so it can be saved, and the name is asked for in place.
-  await page.getByRole('button', { name: 'Save team' }).click();
+  await expect(add).toBeFocused();
+  // The team changed, so it can be saved, and the name is asked for in place. Escape and Cancel give the focus back to Save team.
+  const saveTeam = page.getByRole('button', { name: 'Save team' });
+  await press(page, saveTeam);
   await expect(page.getByRole('textbox', { name: 'Team name' })).toBeFocused();
+  await page.keyboard.press('Escape');
+  await expect(saveTeam).toBeFocused();
+  await page.keyboard.press('Enter');
+  await press(page, page.locator('.save-team').getByRole('button', { name: 'Cancel' }));
+  await expect(saveTeam).toBeFocused();
+  await page.keyboard.press('Enter');
   await page.getByRole('textbox', { name: 'Team name' }).fill('Fixture three');
-  await page.getByRole('button', { name: 'Save', exact: true }).click();
-  await expect(page.getByRole('button', { name: 'Save team' })).toHaveCount(0);
+  await page.keyboard.press('Enter');
+  await expect(saveTeam).toHaveCount(0);
+  await expect(models).toBeFocused();
+  await expect(page.locator('.form > [role=status]')).toHaveText('Team saved');
   expect((await records(page)).teams).toMatchObject([{ name: 'Fixture three', seats: [{ product: 'claude' }, { product: 'codex', model: 'gpt-mini', effort: 'max', lead: true }, { product: 'opencode' }] }]);
   await page.getByRole('combobox', { name: 'Plan approval' }).selectOption({ label: 'Approve itself after 15 minutes' });
   // 0.7.0: the depth of discussion sits beside Plan approval and starts at two rounds.
@@ -232,6 +263,7 @@ flow('starts the first room from the form that is the page, at desktop and mobil
   await drop.click();
   await asked.getByRole('button', { name: 'Delete team' }).click();
   await expect(drop).toHaveCount(0);
+  await expect(saved).toBeFocused();
   expect(deleted).toEqual([{ teamId }]);
   expect((await records(page)).teams).toEqual([]);
   // The team in the form stays as it was and can be saved again. The room that was started with it keeps its own.
@@ -240,6 +272,15 @@ flow('starts the first room from the form that is the page, at desktop and mobil
   await expect(page.getByRole('button', { name: 'Save team' })).toBeVisible();
   expect((await records(page, roomId)).seats.filter((seat) => seat.roomId === roomId)).toHaveLength(3);
   await axe(page);
+  // Someone who goes on to another field while the team is saved stays there.
+  const saving = await hold(page, 'team_save');
+  await press(page, page.getByRole('button', { name: 'Save team' }));
+  await page.getByRole('textbox', { name: 'Team name' }).fill('Fixture again');
+  await page.keyboard.press('Enter');
+  await goal.focus();
+  saving();
+  await expect(page.locator('.form > [role=status]')).toHaveText('Team saved');
+  await expect(goal).toBeFocused();
   // Cancel returns to where the form was opened from: the room, or the rooms list of a narrow window.
   await page.getByRole('button', { name: 'Cancel' }).click();
   if (narrow(info)) await expect(rail.locator('.rail-row')).toHaveCount(1);
@@ -514,6 +555,8 @@ flow('carries on a part that waits and restarts a stopped room, at desktop and m
   await shot(page, info, 'waiting-part');
   await stopped.getByRole('button', { name: 'Try again' }).click();
   await expect(stopped).toBeHidden();
+  // The room still waits for its part, so its state reads the same, and a screen reader is told that it goes on.
+  await expect(told(page)).toHaveText('Trying again');
   // A real lead's brief can be longer than the screen, so why the part waits and what the owner can press come before it.
   const inRow = part.locator('.row-body > *');
   await expect(inRow.nth(0)).toHaveText('Its turn was cancelled.');
@@ -669,6 +712,7 @@ flow('reads a debate result with each agent\'s position and mark and asks one mo
   await expect(card.locator('.summary .md strong').first()).toHaveText('Recommendation:');
   await expect(card.locator('.summary .md li')).toHaveText(['Checked: the settings page reads the theme store.', 'Assumed: every browser reports the system theme.']);
   await expect(card.locator('.summary')).not.toContainText('**');
+  expect(await card.locator('.summary .md ul').evaluate((el) => getComputedStyle(el).listStyleType)).toBe('disc');
   const rows = card.locator('.positions .rows > li');
   await expect(rows.locator('.row-title')).toHaveText(['Claude Code', 'Codex', 'OpenCode']);
   await expect(rows.locator('.pos-rec')).toHaveText(['Gave its view as a message', 'Ship one theme setting with System as the default.', 'Ship it after the early script is measured.']);
@@ -685,6 +729,11 @@ flow('reads a debate result with each agent\'s position and mark and asks one mo
   expect(await fits(page)).toBe(true);
   await axe(page);
   await shot(page, info, 'debate-result');
+  // 320 px is a 1280 px window at 400% zoom.
+  const size = page.viewportSize()!;
+  await page.setViewportSize({ width: 320, height: 256 });
+  expect(await fits(page)).toBe(true);
+  await page.setViewportSize(size);
 
   // One more round asks the agents a question; an empty one is not sent.
   const more = card.getByRole('button', { name: 'One more round' }), question = card.getByRole('textbox', { name: 'Your follow-up question' });
@@ -822,7 +871,7 @@ flow('shows a browser participant a shared debate room\'s advisory result with e
     await expect(rows.nth(2).locator('.pos-note')).toHaveText('Its correction: I said measure the script first, not that it is fine.');
     // The owner's decisions stay the owner's: a participant has no follow-up, build room or close.
     for (const label of ['One more round', 'Start a build room', 'Close room']) await expect(shared.getByRole('button', { name: label, exact: true })).toHaveCount(0);
-    expect(await shared.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
+    expect(await fits(shared)).toBe(true);
     await axe(shared);
     await shared.screenshot({ path: `.artifacts/screenshots/new-${info.project.name}-debate-participant.png`, fullPage: true });
   } finally {
@@ -872,13 +921,19 @@ flow('lists the agents and connects their chats, saves the limits and the commit
     { name: 'adapter_autoconnect', args: {} }, { name: 'adapter_discover', args: { refresh: true } }]);
   // The stand-in stays until the last answer has been taken, so no real command can follow it to the server.
   await expect(agents.getByRole('button', { name: 'Check again' })).toBeEnabled();
+  await expect(agents.getByRole('button', { name: 'Check again' })).toBeFocused();
+  await expect(agents.locator('.set-head [role=status]')).toHaveText('Agents checked');
+  // Each agent's own controls sit in a group with its name, because their words are the same in every row.
+  await expect(agents.getByRole('group', { name: 'Codex' }).getByRole('button')).toHaveText(['Update']);
   await page.unroute('**/api/commands');
   await expect(agents.locator('.set-row').filter({ hasText: 'Cursor' }).getByRole('button')).toHaveCount(0);
 
   const limits = page.getByRole('region', { name: 'Limits' });
   const turn = limits.getByRole('spinbutton', { name: 'Turn limit minutes' }), rework = limits.getByRole('spinbutton', { name: 'Rework rounds' });
+  const wait = limits.getByRole('spinbutton', { name: 'Request limit minutes' });
   const roomLimit = limits.getByRole('combobox', { name: 'Room time limit' });
   await expect(turn).toHaveValue('60');
+  await expect(wait).toHaveValue('2');
   await expect(rework).toHaveValue('2');
   await expect(roomLimit).toHaveValue('0');
   await turn.fill('45');
@@ -886,14 +941,32 @@ flow('lists the agents and connects their chats, saves the limits and the commit
   await expect(limits.getByRole('status')).toHaveText('Saved', { timeout: 15000 });
   await rework.fill('1');
   await rework.blur();
+  await wait.fill('10');
+  await wait.blur();
   await roomLimit.selectOption({ label: '2 hours' });
-  await expect.poll(async () => (await records(page)).preferences).toMatchObject([{ maxTurnMs: 2700000, maxReworks: 1, maxDurationMs: 7200000 }]);
-  // A value outside its range is not saved and the field shows the saved one again.
+  await expect.poll(async () => (await records(page)).preferences).toMatchObject([{ maxTurnMs: 2700000, maxRequestMs: 600000, maxReworks: 1, maxDurationMs: 7200000 }]);
+  // A value outside its range is not saved, and the field says what it takes.
   await rework.fill('9');
-  await rework.blur();
-  await expect(rework).toHaveValue('1');
+  await rework.press('Enter');
+  await expect(limits.getByRole('alert')).toHaveText('Enter 0 to 5');
+  await expect(rework).toBeFocused();
+  await expect(rework).toHaveAttribute('aria-invalid', 'true');
+  await expect(rework).toHaveAccessibleDescription('Enter 0 to 5');
+  expect(await fits(page)).toBe(true);
+  await axe(page);
+  await shot(page, info, 'settings-limit-error');
+  await rework.fill('1');
+  await expect(limits.getByRole('alert')).toHaveCount(0);
+  await turn.fill('');
+  await turn.blur();
+  await expect(limits.getByRole('alert')).toHaveText('Enter 1 to 1440 minutes');
+  await wait.fill('61');
+  await wait.blur();
+  await expect(limits.getByRole('alert')).toHaveText(['Enter 1 to 1440 minutes', 'Enter 1 to 60 minutes']);
+  expect((await records(page)).preferences).toMatchObject([{ maxTurnMs: 2700000, maxRequestMs: 600000, maxReworks: 1 }]);
   await page.reload();
   await expect(turn).toHaveValue('45');
+  await expect(wait).toHaveValue('10');
   await expect(roomLimit).toHaveValue('7200000');
   await roomLimit.selectOption({ label: 'Off' });
   await expect.poll(async () => (await records(page)).preferences[0]!.maxDurationMs).toBeNull();
@@ -905,6 +978,9 @@ flow('lists the agents and connects their chats, saves the limits and the commit
   await expect(authorName).toHaveValue('');
   await expect(authorName).toHaveAttribute('placeholder', 'Converoom');
   await expect(authorEmail).toHaveAttribute('placeholder', 'converoom@localhost');
+  // The browser can fill in the owner's own name and address.
+  await expect(authorName).toHaveAttribute('autocomplete', 'name');
+  await expect(authorEmail).toHaveAttribute('autocomplete', 'email');
   await authorName.fill('Duy Nguyen');
   // Moving to the other field of the row saves nothing yet, and a name without an address is not sent.
   await authorEmail.fill('not an address');
@@ -1037,6 +1113,15 @@ flow('opens tips by keyboard, by tap and by hover, one at a time and inside the 
   await expect(openTips(page)).toContainText('At 00:00 the plan is approved and building starts. This room was started with a 15 minute timer.');
   await openTips(page).hover();
   await page.waitForTimeout(400);
+  await expect(openTips(page)).toHaveCount(1);
+  await card.getByRole('heading', { name: 'Plan from Claude Code' }).hover();
+  await expect(openTips(page)).toHaveCount(0);
+  // A click leaves the focus on its trigger. That keeps no tip open once the pointer has gone.
+  await checks.click();
+  await checks.click();
+  await expect(checks).toBeFocused();
+  await card.getByRole('heading', { name: 'Plan from Claude Code' }).hover();
+  await checks.hover();
   await expect(openTips(page)).toHaveCount(1);
   await card.getByRole('heading', { name: 'Plan from Claude Code' }).hover();
   await expect(openTips(page)).toHaveCount(0);
@@ -1242,10 +1327,17 @@ flow('shares a room from its menu, creates a one-use invitation and withdraws it
   await expect(name).toBeFocused();
   await name.fill('Lena Fischer');
   await fold.getByRole('combobox', { name: 'Role' }).selectOption('observer');
-  await create.click();
+  // Enter sends the form, and a second Enter while it is under way sends nothing.
+  const inviting = await hold(page, 'membership_invite'), invited = sentOf(page, 'membership_invite');
+  await press(page, name);
+  await page.keyboard.press('Enter');
+  inviting();
   const fresh = fold.getByRole('group', { name: 'New invitation' }), code = fresh.getByTestId('invitation-code');
   await expect(code).toHaveText(/^[\w-]{40,}$/);
   await expect(fresh).toContainText(/Expires in 0\d:\d\d/);
+  await expect(fold.getByRole('button', { name: 'Invite someone' })).toBeFocused();
+  await expect(told(page)).toHaveText('Invitation created');
+  expect(invited).toHaveLength(1);
   await fresh.getByRole('button', { name: 'Copy code' }).click();
   expect(await page.evaluate(() => navigator.clipboard.readText())).toBe(await code.innerText());
   await expect(name).toHaveCount(0);
@@ -1263,14 +1355,17 @@ flow('shares a room from its menu, creates a one-use invitation and withdraws it
   await fresh.getByRole('button', { name: 'Hide' }).click();
   await expect(code).toHaveCount(0);
   // Withdrawing acts in place. The fold stays, since the room has been shared.
-  await row.getByRole('button', { name: 'Withdraw' }).click();
+  await row.getByRole('group', { name: 'Lena Fischer' }).getByRole('button', { name: 'Withdraw' }).click();
   await expect(row).toHaveCount(0);
+  await expect(fold.locator('summary')).toBeFocused();
+  await expect(told(page)).toHaveText('Invitation withdrawn');
   expect((await records(page, roomId)).invitations).toMatchObject([{ status: 'revoked' }]);
   await expect(fold.locator('summary .fold-meta')).toHaveText('');
   await fold.getByRole('button', { name: 'Invite someone' }).click();
   await expect(name).toBeFocused();
   await fold.getByRole('button', { name: 'Cancel' }).click();
   await expect(name).toHaveCount(0);
+  await expect(fold.getByRole('button', { name: 'Invite someone' })).toBeFocused();
   await page.reload();
   await expect(fold).toHaveCount(1);
   await axe(page);
@@ -1307,11 +1402,13 @@ flow('shows the people of a shared room with their agents and consent, confirms 
   await expect(files.first().locator('pre')).toHaveCount(0);
 
   // Confirming is taken back by removing, so it acts in place, with what to check first in its tip.
-  const confirm = tomas.getByRole('button', { name: 'Confirm' });
+  const confirm = tomas.getByRole('group', { name: 'Tomas Reyes' }).getByRole('button', { name: 'Confirm' });
   await confirm.hover();
   await expect(openTips(page)).toHaveText('Check their owner ID and generation with them first. Confirming lets them into the room. It does not let their agents run.', seen);
   await confirm.click();
   await expect(tomas.locator('.state')).toHaveText('Active');
+  await expect(fold.locator('summary')).toBeFocused();
+  await expect(told(page)).toHaveText('Tomas Reyes confirmed');
   // Removing a person cannot be taken back, so it asks in the modal dialog.
   const remove = mira.getByRole('button', { name: 'Remove' }), dialog = page.getByRole('alertdialog');
   await remove.click();
@@ -1341,6 +1438,9 @@ flow('shows the people of a shared room with their agents and consent, confirms 
   await expect(add.getByRole('textbox', { name: 'File name' })).toBeFocused();
   await add.getByRole('textbox', { name: 'File name' }).fill('notes.md');
   await add.getByRole('textbox', { name: 'Text' }).fill('Measure memory too.');
+  await press(page, add.getByRole('button', { name: 'Cancel' }));
+  await expect(fold.getByRole('button', { name: 'Add a file' })).toBeFocused();
+  await page.keyboard.press('Enter');
   await add.getByRole('button', { name: 'Publish' }).click();
   await expect(dialog).toHaveText(/^Publish notes\.md \(19 bytes\) to everyone in this room\? It cannot be changed afterwards\./);
   await dialog.getByRole('button', { name: 'Publish' }).click();
@@ -1479,7 +1579,19 @@ flow('lists the connections in Settings with their state and budget and works ea
   // Allowing the accepted turn is the same grant the old Approvals view sent.
   await waiting.getByRole('button', { name: 'Allow once' }).click();
   await expect(waiting).toHaveCount(0);
+  await expect(proposal.getByRole('heading', { name: 'Turn request' })).toBeFocused();
   expect((await records(page, copyId)).permissions.filter((p) => p.roomId === copyId)).toMatchObject([{ status: 'granted' }]);
+  // What the agent asks for while that turn runs is named as in a room: the tool and exactly what it is for.
+  const turnId = (await records(page, copyId)).turns.find((t) => t.roomId === copyId)!.id;
+  expect((await request.post(CONTROL + '/tool-ask', { data: { roomId: copyId, turnId, start: true } })).ok()).toBe(true);
+  await expect(waiting.getByRole('heading', { name: 'Claude Code asks to use mcp__docs__search' })).toBeVisible();
+  await expect(waiting.locator('.ask-scope')).toHaveText('Search the design docs again');
+  await expect(waiting.locator('.card-actions p')).toHaveText(/^If you do not answer in 0[12]:\d\d, Claude Code continues without it\.$/);
+  expect(await fits(page)).toBe(true);
+  await axe(page);
+  await waiting.getByRole('button', { name: 'Deny' }).click();
+  await expect(waiting).toHaveCount(0);
+  await expect(section.locator('.set-head [role=status]')).toHaveText('Request denied');
   // Accept, Decline, Enable and Refresh reach the other person's Converoom, so the server's answer is stood in for here.
   const sent: Array<{ name: string; args: Record<string, unknown> }> = [];
   await page.route('**/api/commands', (route) => {
@@ -1496,6 +1608,10 @@ flow('lists the connections in Settings with their state and budget and works ea
   await chat.getByRole('button', { name: 'Enable managed turns' }).click();
   const enable = chat.getByRole('group', { name: 'Enable managed turns' }), turns = enable.getByRole('spinbutton', { name: 'Turns' });
   await expect(turns).toBeFocused();
+  await press(page, enable.getByRole('button', { name: 'Cancel' }));
+  await expect(chat.getByRole('button', { name: 'Enable managed turns' })).toBeFocused();
+  await page.keyboard.press('Enter');
+  await expect(turns).toBeFocused();
   await expect(turns).toHaveValue('3');
   await expect(enable.getByRole('spinbutton', { name: 'Seconds a turn' })).toHaveValue('60');
   await turns.fill('99');
@@ -1505,6 +1621,7 @@ flow('lists the connections in Settings with their state and budget and works ea
   await axe(page);
   await enable.getByRole('button', { name: 'Enable' }).click();
   await expect(enable).toHaveCount(0);
+  await expect(chat.getByRole('button', { name: 'Enable managed turns' })).toBeFocused();
   await chat.getByRole('button', { name: 'Refresh' }).click();
   const digest = 'd'.repeat(64);
   await expect.poll(() => sent).toEqual([{ name: 'remote_turn_accept', args: { proposalId: 'proposal-1', digest } }, { name: 'remote_turn_decline', args: { proposalId: 'proposal-1', digest } },
@@ -1525,6 +1642,7 @@ flow('lists the connections in Settings with their state and budget and works ea
   await page.unroute('**/api/commands');
   await context.getByRole('button', { name: 'Decline' }).click();
   await expect(context).toHaveCount(0);
+  await expect(proposal.getByRole('heading', { name: 'Turn request' })).toBeFocused();
   expect((await records(page)).contextRequests).toMatchObject([{ status: 'declined' }]);
   // Disconnecting removes the room's credentials from this computer, so it asks first. This one runs for real.
   const disconnect = chat.getByRole('button', { name: 'Disconnect' }), dialog = page.getByRole('alertdialog');
@@ -1538,6 +1656,8 @@ flow('lists the connections in Settings with their state and budget and works ea
   await disconnect.click();
   await dialog.getByRole('button', { name: 'Disconnect' }).click();
   await expect(rows.locator('.who')).toHaveText(['Claude Code', 'OpenCode', 'Cursor']);
+  await expect(section.getByRole('heading', { name: 'Connections' })).toBeFocused();
+  await expect(section.locator('.set-head [role=status]')).toHaveText('Codex disconnected');
   expect((await records(page)).remoteConnections.find((c) => c.id === chatId)).toMatchObject({ status: 'revoked' });
   expect(errors).toEqual([]);
 });
@@ -1568,11 +1688,12 @@ flow('prepares a connection to another person\'s room in Settings, up to the app
   // The real command listens on port 50181, or a port the system picks, for the approval to come back, and what follows happens
   // in the other person's Converoom. Both are out of reach of this flow, so the server's answers are stood in for.
   const sent: unknown[] = [];
-  let refuse = true;
-  await page.route('**/api/commands', (route) => {
+  let refuse = true, answered = Promise.resolve();
+  await page.route('**/api/commands', async (route) => {
     const { name, args } = route.request().postDataJSON() as { name: string; args: Record<string, unknown> };
     if (name !== 'remote_connection_prepare') return route.fallback();
     sent.push({ ...args, clientKey: undefined });
+    await answered;
     if (refuse) return route.fulfill({ status: 400, json: { error: { code: 'remote_setup', message: 'A private HTTPS origin is required' } } });
     return route.fulfill({ json: { result: { connectionId: 'prepared-1', authorizationUrl: 'https://room.example.ts.net:43319/shared/authorize?request=fixture', storage: 'private files' } } });
   });
@@ -1586,6 +1707,7 @@ flow('prepares a connection to another person\'s room in Settings, up to the app
   await expect(approve).toHaveAttribute('target', '_blank');
   await expect(approve).toHaveAttribute('rel', 'noreferrer');
   await expect(form).toHaveCount(0);
+  await expect(approve).toBeFocused();
   expect(sent.at(-1)).toEqual({ origin: 'https://room.example.ts.net:43319', remoteRoomId: 'room-of-someone-else', product: 'claude' });
   // The pointer may already rest on the link, where the form's button was, so it leaves first and comes back.
   await page.mouse.move(1, 1);
@@ -1594,12 +1716,24 @@ flow('prepares a connection to another person\'s room in Settings, up to the app
   await approve.hover();
   await expect(openTips(page)).toHaveText('Opens the room owner\'s Converoom, where you allow this connection. Its credentials are kept in private files on this computer.', seen);
   await axe(page);
-  await page.unroute('**/api/commands');
   await section.getByRole('button', { name: 'Hide' }).click();
   await expect(approve).toHaveCount(0);
+  // The link takes the focus from the form it replaces, not from someone who went on to another setting.
+  let answer = () => {};
+  answered = new Promise<void>((resolve) => { answer = resolve; });
+  await connect.click();
+  await prepare.click();
+  const dark = page.getByRole('group', { name: 'Theme' }).getByRole('button', { name: 'Dark' });
+  await dark.focus();
+  answer();
+  await expect(approve).toHaveCount(1);
+  await expect(dark).toBeFocused();
+  await page.unroute('**/api/commands');
+  await section.getByRole('button', { name: 'Hide' }).click();
   await connect.click();
   await form.getByRole('button', { name: 'Cancel' }).click();
   await expect(form).toHaveCount(0);
+  await expect(connect).toBeFocused();
   expect(errors).toEqual([]);
 });
 
@@ -1827,6 +1961,9 @@ flow('stops an agent that has not confirmed its stop, confirms a stop Converoom 
   const releases = sentOf(page, 'attempt_release');
   await release.click();
   await expect(release).toHaveCount(0);
+  // The row stays and reads its new state, so the focus goes to it, and what was done is said.
+  await expect(part.locator('summary')).toBeFocused();
+  await expect(told(page)).toHaveText('Copy released');
   expect(releases).toEqual([{ roomId: stopped.roomId, attemptId: stopped.attemptId, confirm: true, reason: 'Released by the owner from the room page' }]);
   expect((await records(page, stopped.roomId)).attempts.find((a) => a.id === stopped.attemptId)).toMatchObject({ status: 'released' });
   // Leaving the part out cannot be taken back, so it asks first, in the modal dialog.
@@ -1873,6 +2010,7 @@ flow('stops an agent that has not confirmed its stop, confirms a stop Converoom 
   await dialog.getByRole('button', { name: 'Confirm stopped' }).click();
   // The real command: the turn carries his statement, the copy's stop is on record, and the copy can be released.
   await expect(confirm).toHaveCount(0);
+  await expect(told(page)).toHaveText('Stop confirmed');
   expect(confirms).toEqual([{ roomId: lost.roomId, turnId: lost.turnId, confirm: true }]);
   const after = await records(page, lost.roomId), ended = after.turns.find((t) => t.id === lost.turnId)!;
   expect(ended).toMatchObject({ status: 'uncertain', stopConfirmed: { how: 'owner' } });
@@ -1899,7 +2037,7 @@ flow('confirms the stop of a discussion turn that Converoom cannot prove, and of
   const errors = watch(page), goal = 'Lost turn ' + info.project.name;
   const { roomId, turnId } = await seed(request, { stage: 'discuss', goal, lost: true });
   await openRoom(page, roomId, goal);
-  const stops = page.getByRole('region', { name: 'Agents that have not confirmed a stop' }), line = stops.locator('.stop-line');
+  const stops = page.getByRole('region', { name: 'Agents that have not confirmed a stop' }), line = stops.getByRole('group', { name: /^Codex/ });
   await expect(line.locator('.state')).toHaveText(['Codex has not confirmed its stop']);
   // Converoom holds no process of that turn, so it has nothing to stop: only the owner's statement is offered.
   await expect(line.getByRole('button')).toHaveText(['Confirm stopped']);
@@ -1989,11 +2127,12 @@ flow('stops waking the chat that opened a room from Room actions, at desktop and
 
 flow('changes a running room\'s limits in a modal dialog from Room actions, at desktop and mobile', async ({ page, request }, info) => {
   const errors = watch(page), goal = 'Limits ' + info.project.name;
-  const { roomId } = await seed(request, { stage: 'build', goal });
+  const { roomId, turnId } = await seed(request, { stage: 'build', goal, ask: true });
   await openRoom(page, roomId, goal);
   const button = page.getByRole('button', { name: 'Room actions' }), menu = page.getByRole('menu', { name: 'Room actions' });
   const dialog = page.getByRole('dialog', { name: 'Limits' }), save = dialog.getByRole('button', { name: 'Save' });
   const turn = dialog.getByRole('spinbutton', { name: 'Turn limit minutes' }), time = dialog.getByRole('combobox', { name: 'Room time limit' });
+  const wait = dialog.getByRole('spinbutton', { name: 'Request limit minutes' }), left = page.getByRole('region', { name: 'Request waiting for you' }).locator('.countdown');
   const open = async () => {
     await button.click();
     await menu.getByRole('menuitem', { name: 'Limits' }).click();
@@ -2005,6 +2144,8 @@ flow('changes a running room\'s limits in a modal dialog from Room actions, at d
   expect(await dialog.evaluate((d) => d.matches(':modal'))).toBe(true);
   await expect(turn).toBeFocused();
   await expect(turn).toHaveValue('60');
+  await expect(wait).toHaveValue('2');
+  await expect(left).toHaveText(/^01:/);
   await expect(time).toHaveValue('0');
   await expect(time.locator('option')).toHaveText(['Off', '1 hour', '2 hours', '4 hours']);
   // The explanations are in tips, as in Settings. A tip opens over the dialog, and Escape closes the tip first.
@@ -2017,6 +2158,10 @@ flow('changes a running room\'s limits in a modal dialog from Room actions, at d
   await page.keyboard.press('Escape');
   await expect(openTips(page)).toHaveCount(0);
   await expect(dialog).toBeVisible();
+  await dialog.getByRole('button', { name: 'Request limit' }).click();
+  await expect(openTips(page)).toHaveText('How long an agent waits for your answer when it asks to use a tool. After that it goes on without the tool. ' +
+    'The wait counts towards the turn limit. Raising it also gives a request that waits now more time.', seen);
+  await page.keyboard.press('Escape');
   await dialog.getByRole('button', { name: 'Room time limit' }).click();
   await expect(openTips(page)).toHaveText('A room that runs this long stops and waits for you. The time counts from when the room started.', seen);
   await page.keyboard.press('Escape');
@@ -2024,23 +2169,31 @@ flow('changes a running room\'s limits in a modal dialog from Room actions, at d
   await axe(page);
   await shot(page, info, 'limits');
 
-  // A turn limit outside 1 to 1440 minutes is not sent.
+  // A limit outside its range is not sent, and the focus goes to the first field that has to change.
   const sent = sentOf(page, 'policy_update');
   await turn.fill('0');
+  await wait.fill('61');
   await save.click();
-  await expect(dialog.getByRole('alert')).toHaveText('Enter 1 to 1440 minutes');
+  await expect(dialog.getByRole('alert')).toHaveText(['Enter 1 to 1440 minutes', 'Enter 1 to 60 minutes']);
   await expect(turn).toBeFocused();
   await expect(turn).toHaveAttribute('aria-invalid', 'true');
+  await expect(wait).toHaveAccessibleDescription('Enter 1 to 60 minutes');
   await axe(page);
   await turn.fill('90');
+  await expect(dialog.getByRole('alert')).toHaveText('Enter 1 to 60 minutes');
+  await save.click();
+  await expect(wait).toBeFocused();
+  await wait.fill('10');
   await expect(dialog.getByRole('alert')).toHaveCount(0);
   await time.selectOption({ label: '2 hours' });
   await save.click();
   await expect(dialog).toHaveCount(0);
   await expect(button).toBeFocused();
-  expect(sent).toEqual([{ roomId, policy: { maxTurnMs: 5400000, maxDurationMs: 7200000 } }]);
-  // Only the two limits changed: the rest of the room's policy is as it was.
-  expect(await policy()).toEqual({ ...started, maxTurnMs: 5400000, maxDurationMs: 7200000 });
+  expect(sent).toEqual([{ roomId, policy: { maxTurnMs: 5400000, maxRequestMs: 600000, maxDurationMs: 7200000 } }]);
+  // Only these limits changed: the rest of the room's policy is as it was.
+  expect(await policy()).toEqual({ ...started, maxTurnMs: 5400000, maxRequestMs: 600000, maxDurationMs: 7200000 });
+  // The request that waits has the longer time at once.
+  await expect(left).toHaveText(/^0[89]:/);
 
   // The dialog opens on what was saved. Off removes the room time limit, and Enter in the field saves.
   await open();
@@ -2051,7 +2204,7 @@ flow('changes a running room\'s limits in a modal dialog from Room actions, at d
   await turn.press('Enter');
   await expect(dialog).toHaveCount(0);
   const { maxDurationMs: _off, ...rest } = started;
-  expect(await policy()).toEqual({ ...rest, maxTurnMs: 2700000 });
+  expect(await policy()).toEqual({ ...rest, maxTurnMs: 2700000, maxRequestMs: 600000 });
 
   // Cancel and Escape change nothing and return to the button.
   await open();
@@ -2066,6 +2219,15 @@ flow('changes a running room\'s limits in a modal dialog from Room actions, at d
   await expect(button).toBeFocused();
   expect((await policy()).maxTurnMs).toBe(2700000);
   expect(sent).toHaveLength(2);
+
+  // The dialog silences the page behind it, so what the room comes to wait for meanwhile is said once it closes.
+  await expect(told(page)).toHaveText('');
+  await open();
+  expect((await request.post(CONTROL + '/tool-ask', { data: { roomId, turnId } })).ok()).toBe(true);
+  await expect(page.getByRole('region', { name: 'Request waiting for you' })).toHaveCount(2);
+  await expect(told(page)).toHaveText('');
+  await page.keyboard.press('Escape');
+  await expect(told(page)).toHaveText('Building, 2 requests. Codex asks to use mcp__docs__search');
   expect(errors).toEqual([]);
 });
 
@@ -2252,6 +2414,12 @@ flow('lists the rooms shared with this owner and shows each read only, with his 
   expect(state.remoteConnections.find((c) => c.id === ids.waiting)).toMatchObject({ standing: true, maxTurns: 6, maxTurnMs: 120000 });
   await expect(consent.locator('.review-line').first()).toHaveText('1 of 6 turns used');
   await expect(standing).toBeChecked();
+  // What changes there is said, as in a room of his own. The page asks again when its window comes to the front.
+  await expect(told(page)).toHaveText('');
+  expect((await request.post(CONTROL + '/shared-approved', { data: { id: ids.waiting } })).ok()).toBe(true);
+  await page.evaluate(() => { window.dispatchEvent(new Event('focus')); });
+  await expect(told(page)).toHaveText('Building. 0 of 2 accepted');
+  await expect(chips(page)).toHaveText(['Building']);
 
   // A room that is building: where each part stands, who reviewed in his agent's place, and the sentences about his agent being left out.
   const open = async (name: string) => {
@@ -2343,7 +2511,7 @@ flow('lets a browser participant read a conducted room at /shared, give consent 
     await shared.setViewportSize(size);
   };
   const tips = shared.locator('.tip-box:not([hidden])'), state = shared.locator('.rp-actions .status');
-  const wide = () => shared.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth);
+  const wide = () => fits(shared);
   const said = 'One setting with three values: System, Light and Dark.';
   try {
     await shared.goto(ADDRESS + '/shared');
@@ -2386,6 +2554,7 @@ flow('lets a browser participant read a conducted room at /shared, give consent 
     // What the owner decides reaches the page by itself. The plan is a written answer, so its parts are written, not built.
     await member('approve');
     await expect(state).toHaveText(['Writing'], { timeout: 15000 });
+    await expect(told(shared)).toHaveText('Writing. 0 of 2 written');
     await expect(shared.getByRole('region', { name: 'Parts' }).locator('.rows .state')).toHaveText(['Waiting its turn', 'Waiting its turn']);
     await expect(plan).toHaveCount(0);
 
@@ -2410,7 +2579,11 @@ flow('lets a browser participant read a conducted room at /shared, give consent 
     const held = async () => (await records(page, roomId)).ownerConsents.find((c) => c.seatId === seat.seatId)!;
     await expect(own.locator('.person-head').first()).toContainText('No consent');
     await expect(allow).not.toBeChecked();
+    // Reached with Tab: a tip opens for the keyboard and the pointer, not for a focus that a script moves after a click.
     await allow.focus();
+    await shared.keyboard.press('Shift+Tab');
+    await shared.keyboard.press('Tab');
+    await expect(allow).toBeFocused();
     await expect(tips).toHaveText('The room asks your agent only while this is on, inside the turns and the time set here. ' +
       'A turn that Converoom starts for it still waits for you on your own computer, unless you gave standing consent there.', seen);
     await shared.keyboard.press('Escape');
@@ -2628,13 +2801,14 @@ flow('opens the room page with its request from a room panel link, and from the 
     // A refused code says why, clear of the button under it.
     const connect = fresh.getByRole('button', { name: 'Connect to Converoom' }), refused = fresh.getByRole('alert');
     await fresh.getByLabel('Pairing code').fill('not-the-code');
-    await connect.click();
+    await press(fresh, connect);
     await expect(refused).toBeVisible();
+    await expect(connect).toBeFocused();
     const notice = (await refused.boundingBox())!, button = (await connect.boundingBox())!;
     expect(button.y - notice.y - notice.height).toBeGreaterThanOrEqual(8);
     await fresh.getByLabel('Pairing code').fill(code);
-    await connect.click();
-    await expect(fresh.getByRole('heading', { level: 1, name: goal })).toBeVisible();
+    await fresh.keyboard.press('Enter');
+    await expect(fresh.getByRole('heading', { level: 1, name: goal })).toBeFocused();
     const card = fresh.getByRole('region', { name: 'Request waiting for you' });
     await expect(card.getByRole('heading', { name: 'Codex asks to read outside the project' })).toBeVisible();
     await axe(fresh);
@@ -2801,7 +2975,7 @@ flow('shares a conducted room with another owner, who joins, reads, connects an 
     await expect(shared.getByRole('heading', { level: 1, name: goal })).toBeVisible({ timeout: 15000 });
     await axe(shared);
     for (const [label, each] of [['host', page], ['participant', shared], ['connections', local]] as const) {
-      expect(await each.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
+      expect(await fits(each)).toBe(true);
       await each.screenshot({ path: `.artifacts/screenshots/new-${info.project.name}-shared-${label}.png`, fullPage: true });
     }
     // The host closes the room, once asked.
@@ -2837,6 +3011,228 @@ flow('fits the room head, the stage strip and the part rows in the room column b
     await openRoom(page, debate.roomId, 'Rail width debate');
     expect(await overflowing()).toEqual([]);
     expect(await fits(page)).toBe(true);
+  }
+  expect(errors).toEqual([]);
+});
+
+// The main flow by keyboard only. The browser drops the focus to the page when the control that has it is switched off
+// or leaves, so a control that is working keeps it, and one that leaves hands it to a heading, never to another button.
+flow('keeps the keyboard\'s place when an action ends its card, and says what the room then waits for, at desktop and mobile', async ({ page, request }, info) => {
+  const errors = watch(page), goal = 'Keyboard ' + info.project.name, title = page.locator('.rp-title');
+  // Two messages in a row: the box keeps the focus, and what is typed while the first one is sent stays.
+  const talk = await seed(request, { stage: 'discuss', goal: goal + ' talk' });
+  await openRoom(page, talk.roomId, goal + ' talk');
+  const box = page.getByRole('textbox', { name: 'Message the team' }), send = page.getByRole('button', { name: 'Send' });
+  const posting = await hold(page, 'room_barge_in');
+  await box.focus();
+  await page.keyboard.type('Keep it small');
+  await page.keyboard.press('Control+Enter');
+  await page.keyboard.type('Measure it too');
+  posting();
+  await expect(told(page)).toHaveText('Message sent');
+  await expect(box).toHaveValue('Measure it too');
+  await expect(send).toBeEnabled();
+  await page.keyboard.press('Control+Enter');
+  await expect(box).toHaveValue('');
+  await expect(box).toBeFocused();
+  await expect.poll(async () => (await records(page, talk.roomId)).directives.map((d) => d.text).sort()).toEqual(['Keep it small', 'Measure it too']);
+  await page.unroute('**/api/commands');
+  // Pause and Resume are one control, so a second press waits for the first one's answer, and Enter held down presses once.
+  const pause = page.getByRole('button', { name: 'Pause' }), resume = page.getByRole('button', { name: 'Resume' });
+  const switched = [sentOf(page, 'room_pause'), sentOf(page, 'room_resume')], pausing = await hold(page, 'room_pause');
+  await press(page, pause);
+  await expect(pause).toBeDisabled();
+  await page.keyboard.press('Enter');
+  pausing();
+  await expect(resume).toBeFocused();
+  await expect(resume).toBeEnabled();
+  await expect(told(page)).toHaveText('Paused');
+  await page.keyboard.down('Enter');
+  await expect(pause).toBeFocused();
+  await expect(pause).toBeEnabled();
+  await page.keyboard.down('Enter');
+  await page.keyboard.up('Enter');
+  await expect(told(page)).toHaveText('Discussing');
+  await page.waitForTimeout(200);
+  expect(switched.map((sent) => sent.length)).toEqual([1, 1]);
+  await page.unroute('**/api/commands');
+  // An error says itself, and dismissing it goes back to the control it came from.
+  await page.route('**/api/commands', (route) => route.fulfill({ status: 500, json: { error: { code: 'fixture', message: 'The server failed' } } }));
+  await page.keyboard.press('Enter');
+  const notice = page.getByRole('alert');
+  await expect(notice).toContainText('The server failed');
+  await press(page, notice.getByRole('button', { name: 'Dismiss error' }));
+  await expect(notice).toHaveCount(0);
+  await expect(pause).toBeFocused();
+  // A message that was not sent comes back to the box, before what was typed since.
+  await box.focus();
+  await page.keyboard.type('Not sent');
+  await page.keyboard.press('Control+Enter');
+  await expect(notice).toContainText('The server failed');
+  await expect(box).toHaveValue('Not sent');
+  await expect(box).toBeFocused();
+  await page.unroute('**/api/commands');
+
+  // Another room that starts to wait is said here, once. One that waits no more is not news.
+  const elsewhere = page.locator('.shell > [role=status]'), plan = await seed(request, { stage: 'plan', goal });
+  await expect(elsewhere).toHaveText('1 other room needs you');
+  await expect(elsewhere).toHaveText('');
+  // Approving a plan takes its card away: the focus goes to the room's title and the new state is said.
+  await openRoom(page, plan.roomId, goal);
+  await press(page, page.getByRole('button', { name: 'Approve plan' }));
+  await expect(title).toBeFocused();
+  await expect(told(page)).toHaveText('Building. 0 of 2 accepted');
+  await expect(elsewhere).toHaveText('');
+
+  // Two cards wait, and a third comes between them while the focus is on the first. The button keeps the focus while its command
+  // runs, and a second press sends nothing. Then the card after it has the focus.
+  const two = await seed(request, { stage: 'build', goal: goal + ' two', ask: true, context: true });
+  await openRoom(page, two.roomId, goal + ' two');
+  const asks = page.getByRole('region', { name: 'Request waiting for you' }), deny = asks.first().getByRole('button', { name: 'Deny' }), denied = sentOf(page, 'permission_deny');
+  const context = page.getByRole('region', { name: 'Context import waiting for you' }), denying = await hold(page, 'permission_deny');
+  await deny.focus();
+  expect((await request.post(CONTROL + '/tool-ask', { data: { roomId: two.roomId, turnId: two.turnId } })).ok()).toBe(true);
+  await expect(told(page)).toHaveText('Building, 3 requests. Codex asks to use mcp__docs__search');
+  await expect(deny).toBeFocused();
+  await page.keyboard.press('Enter');
+  await expect(deny).toBeDisabled();
+  await expect(deny).toBeFocused();
+  await page.keyboard.press('Enter');
+  denying();
+  await expect(asks).toHaveCount(1);
+  await expect(asks.getByRole('heading', { name: 'Codex asks to use mcp__docs__search' })).toBeFocused();
+  await expect(told(page)).toHaveText('Building, 2 requests');
+  expect(denied).toHaveLength(1);
+  await page.unroute('**/api/commands');
+  await press(page, deny);
+  await expect(context.getByRole('heading', { name: 'Codex asks to import context' })).toBeFocused();
+  await press(page, context.getByRole('button', { name: 'Decline' }));
+  await expect(title).toBeFocused();
+  await expect(told(page)).toHaveText('Building');
+
+  // A part that waits keeps its row, so the focus goes to the row.
+  const held = await seed(request, { stage: 'build', goal: goal + ' part', waiting: true });
+  await openRoom(page, held.roomId, goal + ' part');
+  const part = page.getByRole('region', { name: 'Parts' }).locator('.rows > li').first();
+  await press(page, part.getByRole('group', { name: 'Part 1: Theme store and early script' }).getByRole('button', { name: 'Carry on' }));
+  await expect(part.locator('summary')).toBeFocused();
+  await expect(told(page)).toHaveText('Building');
+  await axe(page);
+  // Someone who left the control by mouse is not brought back to its place.
+  const last = await seed(request, { stage: 'plan', goal: goal + ' mouse' });
+  await openRoom(page, last.roomId, goal + ' mouse');
+  await page.getByRole('button', { name: 'Send back' }).focus();
+  await page.mouse.click(2, 2);
+  expect((await request.post(CONTROL + '/member', { data: { roomId: last.roomId, action: 'approve' } })).ok()).toBe(true);
+  await expect(chips(page)).toHaveText(['Building']);
+  expect(await page.evaluate(() => document.activeElement === document.body || document.activeElement?.id === 'main-content')).toBe(true);
+  // Someone who works with the mouse, also in a text field, or who scrolled on with the wheel gets the title without the page moving to it.
+  await page.setViewportSize({ width: page.viewportSize()!.width, height: 400 });
+  for (const by of ['field', 'wheel']) {
+    const room = await seed(request, { stage: 'plan', goal: goal + ' ' + by }), back = page.getByRole('button', { name: 'Send back' });
+    await openRoom(page, room.roomId, goal + ' ' + by);
+    if (by === 'field') {
+      await back.click();
+      await expect(page.getByRole('textbox', { name: 'What should change' })).toBeFocused();
+    } else {
+      await back.focus();
+      await back.hover();
+      await page.mouse.wheel(0, 40);
+    }
+    await expect(title).not.toBeInViewport();
+    expect((await request.post(CONTROL + '/member', { data: { roomId: room.roomId, action: 'approve' } })).ok()).toBe(true);
+    await expect(title, by).toBeFocused();
+    await expect(title, by).not.toBeInViewport();
+  }
+  expect(errors).toEqual([]);
+});
+
+// A contrast theme drops the author's colours and shadows, so what is chosen needs an edge of its own there.
+flow('shows what is chosen in a contrast theme, at desktop and mobile', async ({ page, request }, info) => {
+  const errors = watch(page), goal = 'Contrast theme ' + info.project.name;
+  const edge = (el: Locator, side: 'left' | 'bottom' | 'top') => el.evaluate((node, name) => {
+    const style = getComputedStyle(node);
+    return style.getPropertyValue(`border-${name}-style`) === 'none' ? 0 : parseFloat(style.getPropertyValue(`border-${name}-width`));
+  }, side);
+  await page.emulateMedia({ forcedColors: 'active' });
+  const { roomId } = await seed(request, { stage: 'plan', goal });
+  await seed(request, { stage: 'plan', goal: goal + ' other' });
+  await openRoom(page, roomId, goal);
+  await page.getByRole('button', { name: 'Room actions' }).click();
+  expect(await edge(page.locator('.menu-rule'), 'top')).toBeGreaterThanOrEqual(1);
+  await shot(page, info, 'contrast-theme-menu');
+  await page.keyboard.press('Escape');
+  if (!narrow(info)) {
+    const rows = page.getByRole('complementary', { name: 'Rooms' }).locator('.rail-row');
+    expect(await edge(rows.filter({ hasNotText: 'other' }), 'left')).toBeGreaterThanOrEqual(3);
+    expect(await edge(rows.filter({ hasText: 'other' }), 'left')).toBe(0);
+    expect(await page.locator('.rail-head .mark').evaluate((el) => getComputedStyle(el).outlineStyle)).toBe('solid');
+    await page.getByRole('button', { name: /^Settings/ }).click();
+    expect(await edge(page.locator('.rail-foot .button'), 'bottom')).toBeGreaterThanOrEqual(3);
+  } else await page.goto('/?view=settings');
+  const theme = page.getByRole('group', { name: 'Theme' });
+  expect(await edge(theme.getByRole('button', { name: 'Dark' }), 'bottom')).toBeGreaterThanOrEqual(3);
+  expect(await edge(theme.getByRole('button', { name: 'Light' }), 'bottom')).toBe(0);
+  expect(await fits(page)).toBe(true);
+  await shot(page, info, 'contrast-theme-settings');
+  expect(errors).toEqual([]);
+});
+
+// WCAG 1.4.11: a person has to see where a field, a list or a button is.
+flow('gives every field, list and outlined button an edge of 3:1 in both themes, at desktop and mobile', async ({ page, request }, info) => {
+  const errors = watch(page), goal = 'Edges ' + info.project.name;
+  expect((await request.post(CONTROL + '/agents')).ok()).toBe(true);
+  const { roomId } = await seed(request, { stage: 'build', goal, ask: true, tool: true, people: true });
+  const edges = () => page.evaluate(() => {
+    const context = document.createElement('canvas').getContext('2d', { willReadFrequently: true })!;
+    const light = (colour: string) => {
+      context.clearRect(0, 0, 1, 1);
+      context.fillStyle = colour;
+      context.fillRect(0, 0, 1, 1);
+      const [r, g, b, a] = [...context.getImageData(0, 0, 1, 1).data].map((v) => v / 255) as [number, number, number, number];
+      const linear = (v: number) => (v <= 0.04045 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4);
+      return a === 1 ? 0.2126 * linear(r) + 0.7152 * linear(g) + 0.0722 * linear(b) : undefined;
+    };
+    const ground = (el: Element | null): number => (el ? light(getComputedStyle(el).backgroundColor) ?? ground(el.parentElement) : 1);
+    return [...document.querySelectorAll('input:not([type=radio], [type=checkbox]), textarea, select, .button:not(.ghost), .seg, .result-opt')]
+      .filter((el) => el.checkVisibility() && !el.closest(':disabled, [aria-disabled=true]')).map((el) => {
+        const style = getComputedStyle(el), filled = el.matches('.primary, .danger'), drawn = style.borderTopStyle !== 'none' && parseFloat(style.borderTopWidth) > 0;
+        // A filled button is its own edge, so only what is around it counts.
+        const line = (filled || !drawn ? undefined : light(style.borderTopColor)) ?? ground(el), beside = [ground(el.parentElement), ...(filled ? [] : [ground(el)])];
+        return { what: el.tagName + ' ' + el.className, least: Math.min(...beside.map((other) => (Math.max(line, other) + 0.05) / (Math.min(line, other) + 0.05))) };
+      });
+  });
+  for (const theme of ['dark', 'light'])
+    for (const address of ['/?view=new', '/?view=settings', '/?room=' + roomId]) {
+      await page.goto(address);
+      await page.evaluate((name) => localStorage.setItem('converoom.theme', name), theme);
+      await page.reload();
+      await expect(page.locator('html')).toHaveAttribute('data-theme', theme);
+      await page.locator('.page-title, .rp-title').first().waitFor();
+      const found = await edges();
+      expect(found.length, address).toBeGreaterThan(3);
+      expect(found.filter(({ least }) => least < 3), `${address} in ${theme}`).toEqual([]);
+    }
+  expect(errors).toEqual([]);
+});
+
+// 1280 by 1024 at 400% zoom is 320 by 256, and a window with a keyboard or a toolbar on it is lower still.
+flow('keeps every tip of the longest pages inside a low window, at desktop', async ({ page, request }, info) => {
+  flow.skip(narrow(info), 'The flow sets its own window sizes');
+  const errors = watch(page);
+  expect((await request.post(CONTROL + '/agents')).ok()).toBe(true);
+  for (const [address, height] of [['/', 256], ['/?view=settings', 256], ['/?view=settings', 180]] as const) {
+    await page.setViewportSize({ width: 320, height });
+    await page.goto(address);
+    const hints = page.locator('.tip.hint:visible');
+    await hints.first().waitFor();
+    for (let i = 0; i < await hints.count(); i++) {
+      await hints.nth(i).focus();
+      const box = (await openTips(page).boundingBox())!, what = `${address} at ${height}: ${await hints.nth(i).innerText()}`;
+      expect(box.y, what).toBeGreaterThanOrEqual(0);
+      expect(box.y + box.height, what).toBeLessThanOrEqual(height);
+      expect(box.x + box.width, what).toBeLessThanOrEqual(320);
+    }
   }
   expect(errors).toEqual([]);
 });

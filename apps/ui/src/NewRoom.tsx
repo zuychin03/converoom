@@ -1,11 +1,12 @@
-import { useEffect, useRef, useState, type ReactNode } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
 import { Folder, Plus, Settings as SettingsIcon, X } from 'lucide-react';
 import { isRecord, string, type Snapshot } from './api.js';
-import { Chev, ErrorNotice, State, useConfirm, type Run } from './components.js';
+import { Chev, ErrorNotice, State, useConfirm, useTold, type Run } from './components.js';
 import {
   DEPTHS, EFFORT_LABELS, FOLDER_LINES, READ_LINES, RESULTS, TIMERS, agentChoices, badFolder as refused, modelChoices, openArgs, productLabel, readyProducts, savedTeam, seatSummary,
   teamArgs, teamNote, type Draft, type TeamSeat,
 } from './conduct.js';
+import { press, useInPlace } from './focus.js';
 import { Hint } from './Tip.js';
 
 const FOLDER_ABOUT = { build: 'The Git project the team builds in. The work arrives as a new local branch, and your working folder is not changed.',
@@ -36,8 +37,9 @@ export function NewRoom({ state, draft, change, first, back, cancel, last, run, 
   const [outcome, setOutcome] = useState(path ? '' : 'empty');
   const [missing, setMissing] = useState<'' | 'goal' | 'folder' | 'team'>(''), [busy, setBusy] = useState(false), [error, setError] = useState('');
   const [naming, setNaming] = useState(false), [name, setName] = useState('');
-  const confirm = useConfirm();
-  const goal = useRef<HTMLTextAreaElement>(null), folder = useRef<HTMLInputElement>(null), grid = useRef<HTMLDivElement>(null), teamName = useRef<HTMLInputElement>(null);
+  const confirm = useConfirm(), { tell, element: toldLine } = useTold(), { field: teamName, opener: saver } = useInPlace(naming);
+  const goal = useRef<HTMLTextAreaElement>(null), folder = useRef<HTMLInputElement>(null), grid = useRef<HTMLDivElement>(null);
+  const pick = useRef<HTMLSelectElement>(null), models = useRef<HTMLButtonElement>(null), adder = useRef<HTMLButtonElement>(null), moved = useRef<'' | 'added' | 'removed'>('');
   useEffect(() => {
     if (!path) return;
     let live = true;
@@ -46,7 +48,18 @@ export function NewRoom({ state, draft, change, first, back, cancel, last, run, 
       () => { if (live) setCheck({ path, state: '' }); }), 250);
     return () => { live = false; clearTimeout(timer); };
   }, [read, path]);
-  useEffect(() => { if (naming) teamName.current?.focus(); }, [naming]);
+  // An agent that was added takes the focus. One that was removed gives it to Add agent: the next row's Remove would stand in its place.
+  useLayoutEffect(() => {
+    if (moved.current === 'added') [...(grid.current?.querySelectorAll<HTMLElement>('select.agent') ?? [])].at(-1)?.focus();
+    if (moved.current === 'removed') adder.current?.focus();
+    moved.current = '';
+  }, [draft.team.length]);
+  // Save team and Delete team leave once they are done, so the focus goes to the list of teams, or beside it while there is none.
+  // Someone who went on to another field meanwhile stays there.
+  const toTeams = () => {
+    const at = document.activeElement;
+    if (at === document.body || at?.closest('.team-set .label-row')) (pick.current ?? models.current)?.focus();
+  };
   const set = (part: Partial<Draft>) => change({ ...draft, ...part });
   const team = (next: TeamSeat[], lead = draft.lead) => set({ team: next, lead: Math.min(lead, next.length - 1), changed: true });
   const seat = (i: number, part: Partial<TeamSeat>) => team(draft.team.map((s, k) => (k === i ? { ...s, ...part } : s)));
@@ -75,6 +88,8 @@ export function NewRoom({ state, draft, change, first, back, cancel, last, run, 
     if (!name.trim()) return teamName.current?.focus();
     setError('');
     run('team_save', { name: name.trim(), seats: teamArgs(draft) }).then((saved) => {
+      toTeams();
+      tell('Team saved');
       setNaming(false);
       setName('');
       set({ changed: false, preset: isRecord(saved) ? string(saved, 'id') : draft.preset });
@@ -85,7 +100,11 @@ export function NewRoom({ state, draft, change, first, back, cancel, last, run, 
   const deleteTeam = (by: HTMLElement) => picked && confirm.ask({ question: `Delete the saved team ${string(picked, 'name')}? Rooms started with it keep their team.`, label: 'Delete team',
     run: () => {
       setError('');
-      run('team_delete', { teamId: picked.id }).then(() => set({ preset: '', changed: true }),
+      run('team_delete', { teamId: picked.id }).then(() => {
+        toTeams();
+        tell('Team deleted');
+        set({ preset: '', changed: true });
+      },
         (cause: unknown) => setError(cause instanceof Error ? cause.message : 'The team was not deleted. Try again.'));
     } }, by);
   async function start() {
@@ -179,18 +198,18 @@ export function NewRoom({ state, draft, change, first, back, cancel, last, run, 
           <fieldset className={`team-set${draft.models ? ' open' : ''}`} aria-labelledby="l-team">
             <div className="label-row">
               <Hint className="field-label" id="l-team" about="Two to five agents. The lead writes the plan and the result summary.">Team</Hint>
-              <button type="button" className="fold-btn" aria-expanded={draft.models} aria-controls="team-grid" onClick={() => set({ models: !draft.models })}>
+              <button type="button" ref={models} className="fold-btn" aria-expanded={draft.models} aria-controls="team-grid" onClick={() => set({ models: !draft.models })}>
                 <Chev />Model and effort
               </button>
               {first ? <span className="fold-meta">Suggested team</span> : presets.length > 0 && (
-                <select className="mini-select end" aria-label="Saved teams" value={draft.preset}
+                <select ref={pick} className="mini-select end" aria-label="Saved teams" value={draft.preset}
                   onChange={(event) => { const picked = presets.find((p) => p.id === event.target.value); if (picked) set({ team: picked.team, lead: picked.lead, preset: picked.id, changed: false }); }}>
                   {!presets.some((p) => p.id === draft.preset) && <option value={draft.preset} disabled>Saved teams</option>}
                   {presets.map((p) => <option key={p.id} value={p.id}>{p.name}</option>)}
                 </select>
               )}
               {/* Save team is offered only once the team differs from the saved one, and asks for its name in place. */}
-              {draft.changed && !naming && <button type="button" className="button small" onClick={() => setNaming(true)}>Save team</button>}
+              {draft.changed && !naming && <button type="button" ref={saver} className="button small" onClick={() => setNaming(true)}>Save team</button>}
               {picked && !draft.changed && !naming && <button type="button" className="text-button" onClick={(event) => deleteTeam(event.currentTarget)}>Delete team</button>}
               {naming && (
                 <span className="save-team">
@@ -231,15 +250,22 @@ export function NewRoom({ state, draft, change, first, back, cancel, last, run, 
                     </select>
                   </label>
                   <button type="button" className="icon-button" aria-label={`Remove ${label(i)}`} disabled={draft.team.length <= 2}
-                    onClick={() => team(draft.team.filter((_, k) => k !== i), draft.lead > i ? draft.lead - 1 : draft.lead === i ? 0 : draft.lead)}>
+                    onClick={() => {
+                      moved.current = 'removed';
+                      tell(`${label(i)} removed`);
+                      team(draft.team.filter((_, k) => k !== i), draft.lead > i ? draft.lead - 1 : draft.lead === i ? 0 : draft.lead);
+                    }}>
                     <X size={14} aria-hidden="true" />
                   </button>
                 </div>
               ))}
             </div>
             <div className="team-foot">
-              <button type="button" className="button small" disabled={draft.team.length >= 5}
-                onClick={() => team([...draft.team, { product: ready.find((p) => !draft.team.some((s) => s.product === p)) ?? ready[0] ?? '', model: '', effort: '' }])}>
+              <button type="button" ref={adder} className="button small" disabled={draft.team.length >= 5}
+                onClick={() => {
+                  moved.current = 'added';
+                  team([...draft.team, { product: ready.find((p) => !draft.team.some((s) => s.product === p)) ?? ready[0] ?? '', model: '', effort: '' }]);
+                }}>
                 <Plus size={12} aria-hidden="true" />Add agent
               </button>
               {missing === 'team' && <p className="field-error" role="alert"><State kind="fail">Choose two to five ready agents</State></p>}
@@ -274,9 +300,10 @@ export function NewRoom({ state, draft, change, first, back, cancel, last, run, 
           )}
           {error && <ErrorNotice dismiss={() => setError('')}>{error}</ErrorNotice>}
           <div className="form-actions">
-            {cancel && <button type="button" className="button" disabled={busy} onClick={cancel}>Cancel</button>}
-            <button type="button" className="button primary" disabled={busy} aria-busy={busy || undefined} onClick={() => void start()}>Start room</button>
+            {cancel && <button type="button" className="button" {...press(busy, cancel)}>Cancel</button>}
+            <button type="button" className="button primary" aria-busy={busy || undefined} {...press(busy, () => void start())}>Start room</button>
           </div>
+          {toldLine}
         </form>
       </div>
       {confirm.element}

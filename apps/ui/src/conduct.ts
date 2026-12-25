@@ -123,12 +123,11 @@ export const requestsLabel = (n: number) => plural(n, 'request');
 // One phrase for the rooms list: a working room with requests reads "Building · 1 request" in the needs colour.
 export const listState = (s: RoomState): { kind: Kind; label: string } =>
   s.requests ? { kind: 'needs', label: `${s.label} · ${requestsLabel(s.requests)}` } : { kind: s.kind, label: s.label };
-export const needsCount = (state: Snapshot, now: number, except = '') =>
-  conductedRooms(state).filter((r) => r.id !== except && roomState(state, r, now).needs).length;
-export function backLabel(count: number, inRoom: boolean) {
-  if (!count) return 'All rooms';
-  return `All rooms. ${count} ${inRoom ? (count === 1 ? 'other room needs' : 'other rooms need') : count === 1 ? 'room needs' : 'rooms need'} you`;
-}
+export const needingRooms = (state: Snapshot, now: number) => conductedRooms(state).filter((r) => roomState(state, r, now).needs).map((r) => string(r, 'id'));
+export const needsCount = (state: Snapshot, now: number, except = '') => needingRooms(state, now).filter((id) => id !== except).length;
+export const needsLine = (count: number, inRoom: boolean) =>
+  `${count} ${inRoom ? (count === 1 ? 'other room needs' : 'other rooms need') : count === 1 ? 'room needs' : 'rooms need'} you`;
+export const backLabel = (count: number, inRoom: boolean) => (count ? `All rooms. ${needsLine(count, inRoom)}` : 'All rooms');
 export function closeQuestion(s: RoomState, plan: RecordData | undefined, result: RecordData | undefined) {
   const lead = s.running ? 'Stop the agents and close this room?' : 'Close this room?';
   if (s.type === 'debate') return s.stage < s.count ? lead + ' No summary is written.' : lead;
@@ -410,14 +409,16 @@ export interface RequestView {
   why: string;
   from: string;
   until: number;
-  // Words around the countdown: "If you do not answer in 04:32, part 2 continues without this file."
+  // Words around the countdown: "If you do not answer in 04:32, part 2 continues without this file." Where the turn's own time
+  // is up first: "part 2 reaches its turn limit."
   after: string;
   // The connected tool this request names, which the owner can allow for the rest of the room.
   remember?: string;
 }
-export function requestView(state: Snapshot, room: RecordData, p: RecordData, parts: PartView[], con: RecordData | undefined): RequestView {
+// `agent` names whose request it is where the room's seats are not at hand.
+export function requestView(state: Snapshot, room: RecordData, p: RecordData, parts: PartView[], con: RecordData | undefined, agent = ''): RequestView {
   const scope = record(p.scope), request = record(scope.request), call = record(request.toolCall), states = record(con?.parts);
-  const turn = state.turns.find((t) => t.id === scope.turnId), seat = seatName(state, turn?.seatId ?? scope.seatId);
+  const turn = state.turns.find((t) => t.id === scope.turnId), seat = agent || seatName(state, turn?.seatId ?? scope.seatId);
   const part = parts.find((v) => turn && [record(states[v.id]).turnId, record(states[v.id]).reviewTurnId].includes(turn.id));
   const paths = objects(call, 'locations').map((l) => string(l, 'path')).filter(Boolean);
   const raw = request.command ?? record(call.rawInput).command;
@@ -436,7 +437,8 @@ export function requestView(state: Snapshot, room: RecordData, p: RecordData, pa
   const allowed = vendor && typeof room.remoteConnectionId !== 'string' ? connectedTool(scope) : undefined;
   return { id: string(p, 'id'), title, scope: exact, why: wake ? string(p, 'summary') : vendor && named !== exact ? named : '', from: part ? `${seat}, for part ${part.n}: ${part.title}` : '',
     until: agentWaitEnds(p) ?? num(p, 'expiresAt') ?? 0,
-    after: vendor ? `${who} continues without ${paths.length === 1 ? 'this file' : paths.length > 1 ? 'these files' : 'it'}.` : 'the request ends.',
+    after: !vendor ? 'the request ends.' : p.endsWithTurn === true ? `${who} reaches its turn limit.`
+      : `${who} continues without ${paths.length === 1 ? 'this file' : paths.length > 1 ? 'these files' : 'it'}.`,
     ...(allowed ? { remember: allowed.tool } : {}) };
 }
 // The connected tools the owner allowed for the rest of a room, oldest first.
@@ -447,10 +449,13 @@ export const toolsMeta = (count: number) => plural(count, 'tool');
 // The chats that Converoom wakes when this room has news for them: each one the owner allowed, until he stops it.
 export const wokenChats = (state: Snapshot, roomId: string) => state.attachments.filter((a) => a.roomId === roomId)
   .map((a) => ({ seatId: string(a, 'seatId'), name: seatName(state, a.seatId, 'the chat') }));
-// The two limits the engine lets the owner change in a running conducted room: the turn limit in minutes and the room time limit.
-export const roomLimits = (room: RecordData) => ({ minutes: Math.round((num(record(room.policy), 'maxTurnMs') ?? LIMIT_DEFAULTS.maxTurnMs) / 60000),
-  maxDurationMs: num(record(room.policy), 'maxDurationMs') ?? null });
-export const limitsPolicy = (minutes: number, maxDurationMs: number | null): RecordData => ({ maxTurnMs: minutes * 60000, maxDurationMs });
+// The limits the engine lets the owner change in a running conducted room: the turn and request limits in minutes and the room time limit.
+export function roomLimits(room: RecordData) {
+  const policy = record(room.policy), minutes = (key: 'maxTurnMs' | 'maxRequestMs') => Math.round((num(policy, key) ?? LIMIT_DEFAULTS[key]) / 60000);
+  return { turn: minutes('maxTurnMs'), request: minutes('maxRequestMs'), maxDurationMs: num(policy, 'maxDurationMs') ?? null };
+}
+export const limitsPolicy = (minutes: { turn: number; request: number }, maxDurationMs: number | null): RecordData =>
+  ({ maxTurnMs: minutes.turn * 60000, maxRequestMs: minutes.request * 60000, maxDurationMs });
 
 export interface ResultView { at: number; branch: string; kind: string; summary: string[]; text: string; leadId: string; tested: boolean;
   checks: { command: string; passed: boolean; time: string }[]; manifestIds: string[] }
@@ -608,11 +613,11 @@ export function closedReason(state: Snapshot, room: RecordData) {
   const closing = roomEvents(state, string(room, 'id')).filter((e) => e.type === 'room.lifecycle' && ['completed', 'cancelled'].includes(string(data(e), 'lifecycle'))).at(-1);
   return closing ? string(data(closing), 'reason') : '';
 }
-export const LIMIT_DEFAULTS = { maxTurnMs: 3600000, maxReworks: 2, maxDurationMs: null as number | null };
+export const LIMIT_DEFAULTS = { maxTurnMs: 3600000, maxRequestMs: 120000, maxReworks: 2, maxDurationMs: null as number | null };
 export function limitsOf(state: Snapshot) {
   const saved = state.preferences[0] ?? {};
-  return { maxTurnMs: num(saved, 'maxTurnMs') ?? LIMIT_DEFAULTS.maxTurnMs, maxReworks: num(saved, 'maxReworks') ?? LIMIT_DEFAULTS.maxReworks,
-    maxDurationMs: num(saved, 'maxDurationMs') ?? LIMIT_DEFAULTS.maxDurationMs };
+  return { maxTurnMs: num(saved, 'maxTurnMs') ?? LIMIT_DEFAULTS.maxTurnMs, maxRequestMs: num(saved, 'maxRequestMs') ?? LIMIT_DEFAULTS.maxRequestMs,
+    maxReworks: num(saved, 'maxReworks') ?? LIMIT_DEFAULTS.maxReworks, maxDurationMs: num(saved, 'maxDurationMs') ?? LIMIT_DEFAULTS.maxDurationMs };
 }
 export function durationChoices(current: number | null): [number, string][] {
   const hours: [number, string][] = [[3600000, '1 hour'], [7200000, '2 hours'], [14400000, '4 hours']];
@@ -701,6 +706,7 @@ export function peopleOf(state: Snapshot, room: RecordData, now: number): People
 export const removeQuestion = (name: string) => `Remove ${name} from this room? Work their agents have running stays uncertain until their machine confirms it stopped.`;
 
 export interface ProposalView { id: string; digest: string; prompt: string; from: string; budget: string; deadline: number; context: string; kind: Kind; label: string; pending: boolean }
+export interface LocalRequest extends RequestView { permission: RecordData; subject: 'Turn' | 'Request' }
 export interface ConnectionView {
   id: string;
   code: string;
@@ -720,13 +726,18 @@ export interface ConnectionView {
   canRefresh: boolean;
   proposals: ProposalView[];
   // Execution requests of the turns accepted on this connection, which run only once allowed here.
-  requests: RecordData[];
+  requests: LocalRequest[];
   // Context that the owner's own agent asks to share with that room, which nothing sends until he approves.
   contexts: RecordData[];
 }
 const CONNECTION: Record<string, [Kind, string]> = { connected: ['ok', 'Connected'], authorizing: ['warn', 'Not approved yet'], disconnected: ['warn', 'Disconnected'],
   uncertain: ['warn', 'Uncertain'] };
 const PROPOSAL: Record<string, [Kind, string]> = { pending: ['needs', 'Needs you'], accepted: ['live', 'Accepted'], claimed: ['live', 'Running'], uncertain: ['warn', 'Uncertain'] };
+// A request in the local copy of a shared room: the start of a turn its owner accepted, or what the agent asks for while that turn runs.
+function localRequest(state: Snapshot, p: RecordData, connectionId: string, agent: string): LocalRequest {
+  const view = requestView(state, { remoteConnectionId: connectionId }, p, [], undefined, agent);
+  return p.action === 'turn_execute' ? { ...view, permission: p, subject: 'Turn', title: 'Run the accepted turn', scope: requestPrompt(p) } : { ...view, permission: p, subject: 'Request' };
+}
 // A removed connection can do nothing more, so it is not listed.
 export function connectionViews(state: Snapshot, now: number): ConnectionView[] {
   return state.remoteConnections.filter((c) => c.status !== 'revoked').map((c) => {
@@ -739,7 +750,7 @@ export function connectionViews(state: Snapshot, now: number): ConnectionView[] 
       proposals: state.remoteProposals.filter((p) => p.connectionId === id && PROPOSAL[string(p, 'status')] && (p.status !== 'pending' || (num(p, 'deadline') ?? 0) > now))
         .map((p) => ({ id: string(p, 'id'), digest: string(p, 'digest'), prompt: string(p, 'prompt'), from: string(p, 'senderOwnerId'), budget: 'up to ' + seconds(num(p, 'maxTurnMs') ?? 0),
           deadline: num(p, 'deadline') ?? 0, context: string(p, 'publicContext'), kind: PROPOSAL[string(p, 'status')]![0], label: PROPOSAL[string(p, 'status')]![1], pending: p.status === 'pending' })),
-      requests: typeof c.localRoomId === 'string' ? pendingPermissions(state, now, c.localRoomId) : [],
+      requests: typeof c.localRoomId === 'string' ? pendingPermissions(state, now, c.localRoomId).map((p) => localRequest(state, p, id, productLabel(product))) : [],
       contexts: state.contextRequests.filter((r) => openContext(r, now) && r.connectionId === id) };
   });
 }
@@ -807,6 +818,11 @@ export interface GuestView {
   result?: GuestResult;
   // The engine's sentences about seats left out of a round.
   skips: string[];
+}
+// What a participant's page tells when it changes: the room's state and, while its parts are built, how many are done.
+export function guestNews(room: RecordData, away?: [Kind, string]): string[] {
+  const { state: s, parts, answer } = guestView(room, () => false, away);
+  return [s.label, ...(parts.length && s.stage >= 3 && s.stage < s.count ? [partsMeta(parts, false, answer)] : [])];
 }
 const GUEST_PART: Record<string, [Kind, string]> = { ...PART, waiting: ['idle', 'Waiting for its owner'] };
 // What a participant is shown of a conducted room, read only: the team, the plan, where each part stands and the result.

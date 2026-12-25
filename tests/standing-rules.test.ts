@@ -2,7 +2,7 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createStore } from '../packages/store/src/index.js';
-import { advanceTurnPolicies, createCore, exhaustBudgets, type Grant, type Permission } from '../packages/core/src/index.js';
+import { advanceTurnPolicies, createCore, endToolRequests, exhaustBudgets, type Grant, type Permission } from '../packages/core/src/index.js';
 import { connectedTool, projectRead, routineTool, standingGrant } from '../packages/core/src/auto.js';
 import type { Actor, Core, Room, Seat, Store, ToolArgs, Turn } from '../packages/shared/src/contracts.js';
 
@@ -67,7 +67,7 @@ it('cancels a turn the runtime granted that could not start within a day, and le
 it('refuses the settings that 0.5.0 took away, and starts turns unasked whatever CONVEROOM_APPROVALS says', async () => {
   vi.stubEnv('CONVEROOM_APPROVALS', 'ask');
   const { r, critic } = await setup();
-  expect(Object.keys(r.policy).sort()).toEqual(['cooldownMs', 'maxActiveTurns', 'maxMentionHops', 'maxPending', 'maxRounds', 'maxTurnMs']);
+  expect(Object.keys(r.policy).sort()).toEqual(['cooldownMs', 'maxActiveTurns', 'maxMentionHops', 'maxPending', 'maxRequestMs', 'maxRounds', 'maxTurnMs']);
   expect(critic.consent).toBe(true);
   expect(permissionOf(await call<Turn>('turn_request', { roomId: r.id, seatId: critic.id, prompt: 'Review the plan' }))).toMatchObject({ status: 'granted', rule: 'own_turn' });
   for (const policy of [{ askEvery: true }, { askEvery: false }, { autoMode: true }, { peerWake: true }])
@@ -154,6 +154,58 @@ it('asks once for a connected tool, remembers the owner’s allowance for the ro
   expect(events(r.id, 'tool.forgotten').at(-1)?.data).toMatchObject({ product: 'antigravity', tool: 'mcp_mail_send' });
   expect(await ask(send)).toMatchObject({ status: 'pending' });
   await expect(call('tool_forget', { roomId: r.id, product: 'antigravity', tool: 'mcp_mail_send' })).rejects.toMatchObject({ code: 'tool_rule' });
+});
+
+it('lets a tool request wait two minutes, or up to an hour where the owner says so, also in the local copy of a shared room', async () => {
+  const now = Date.now();
+  vi.spyOn(Date, 'now').mockImplementation(() => now);
+  const { r, builder } = await setup(), { turn, ask } = await running(r, builder);
+  const wait = async () => {
+    const request = await ask({ toolCall: { kind: 'other', name: 'mcp_mail_send', title: 'Send a message' } });
+    expect(request).toMatchObject({ action: 'vendor_tool', status: 'pending' });
+    return request.expiresAt - now;
+  };
+  const allow = (maxRequestMs: unknown) => call<Room>('policy_update', { roomId: r.id, policy: { maxRequestMs } });
+  expect(r.policy).toMatchObject({ maxRequestMs: 120000 });
+  expect(await wait()).toBe(120000);
+  await allow(1800000);
+  expect(await wait()).toBe(1800000);
+  expect((await allow(86400000)).policy).toMatchObject({ maxRequestMs: 3600000 });
+  for (const value of [null, 0, '60000']) await expect(allow(value), String(value)).rejects.toMatchObject({ code: 'policy', message: 'Invalid policy' });
+  // A room from before this limit has none in its policy, and keeps the two minutes.
+  const { maxRequestMs: _none, ...earlier } = r.policy;
+  store.put('room', r.id, { ...store.get<Room>('room', r.id)!, policy: earlier });
+  expect(await wait()).toBe(120000);
+  // Nobody sets limits on the local copy of someone else's room, so the limit saved in Settings counts there.
+  store.put('room', r.id, { ...store.get<Room>('room', r.id)!, policy: r.policy, remoteConnectionId: 'connection' });
+  expect(await wait()).toBe(120000);
+  await call('preferences_set', { maxRequestMs: 900000 });
+  expect(await wait()).toBe(900000);
+  // A turn for that room ends early enough to be published there, ten seconds before the time its owner gave it, and its requests end with it.
+  store.put('remote_proposal', 'proposal', { id: 'proposal', claimedAt: now - 5000, maxTurnMs: 60000 });
+  store.put('turn', turn.id, { ...store.get<Turn>('turn', turn.id)!, remoteProposalId: 'proposal', startedAt: now, maxTurnMs: 60000 });
+  expect(await wait()).toBe(45000);
+});
+
+it('ends a tool request with its turn, also when Converoom went away meanwhile, and leaves the approval a queued turn waits for', async () => {
+  const { r, critic, builder } = await setup(), first = await running(r, builder);
+  const mail = { toolCall: { kind: 'other', name: 'mcp_mail_send', title: 'Send a message' } };
+  const status = (p: Permission) => store.get<Permission>('permission', p.id)!.status;
+  const asked = await first.ask(mail);
+  endToolRequests(store);
+  expect(status(asked)).toBe('pending');
+  store.put('turn', first.turn.id, { ...store.get<Turn>('turn', first.turn.id)!, status: 'completed' });
+  endToolRequests(store);
+  expect(status(asked)).toBe('cancelled');
+  expect(events(r.id, 'permission.cancelled')).toMatchObject([{ actorId: 'runtime', data: { requestId: asked.id, action: 'vendor_tool' } }]);
+  // A crash leaves the turn unsettled. The next start settles it, and nobody waits for the answer any more.
+  const second = await running(r, critic), left = await second.ask(mail), copy = await setup();
+  store.put('room', copy.r.id, { ...store.get<Room>('room', copy.r.id)!, remoteConnectionId: 'connection' });
+  const queued = permissionOf(await call<Turn>('turn_request', { roomId: copy.r.id, seatId: copy.critic.id, prompt: 'Review' }));
+  expect([status(left), status(queued)]).toEqual(['pending', 'pending']);
+  core = createCore(store);
+  expect(store.get<Turn>('turn', second.turn.id)!.status).toBe('uncertain');
+  expect([status(left), status(queued)]).toEqual(['cancelled', 'pending']);
 });
 
 it('gives a new room no message, turn or time budget, and lets the owner set, raise and clear its limits', async () => {

@@ -9,7 +9,8 @@ export type Inline =
 export type Block =
   | { t: 'p'; c: Inline[] }
   | { t: 'h'; level: 1 | 2 | 3; c: Inline[] }
-  | { t: 'ul' | 'ol'; items: Inline[][] }
+  | { t: 'ul'; items: Inline[][] }
+  | { t: 'ol'; start: number; items: Inline[][] }
   | { t: 'code'; v: string }
   | { t: 'quote'; c: Inline[] }
   | { t: 'hr' };
@@ -66,7 +67,9 @@ export function blocks(text: string): Block[] {
         else if (/^\s+\S/.test(lines[i]!) && !BULLET.test(lines[i]!) && !NUMBER.test(lines[i]!)) items[items.length - 1] += ' ' + lines[i]!.trim();
         else break;
       }
-      out.push({ t: kind, items: items.map((item) => inline(item.trim())) });
+      const parsed = items.map((item) => inline(item.trim()));
+      // A list that text or bullets interrupt goes on with its own number.
+      out.push(kind === 'ul' ? { t: 'ul', items: parsed } : { t: 'ol', start: parseInt(line.trim(), 10), items: parsed });
       continue;
     }
     if (QUOTE.test(line)) {

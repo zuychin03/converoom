@@ -8,6 +8,8 @@
   --surface: light-dark(#ffffff, #111111);
   --raised: light-dark(#ebebeb, #1a1a1a);
   --hairline: light-dark(#d2d2d2, #2f2f2f);
+  /* The edge of what a person types in, picks from or presses: 3:1 or more on ground, surface and raised (WCAG 1.4.11). */
+  --control-line: light-dark(#858585, #6a6a6a);
   --ink: light-dark(#111111, #ececec);
   --ink-2: light-dark(#3c3c3c, #bebebe);
   --muted: light-dark(#5e5e5e, #8c8c8c);
@@ -176,7 +178,7 @@ kbd {
   color: var(--muted);
 }
 
-/* Controls: square, hairline, immediate press feedback. */
+/* Controls: square, 1 px edge, immediate press feedback. */
 .button {
   display: inline-flex;
   align-items: center;
@@ -184,7 +186,7 @@ kbd {
   gap: var(--space-2);
   min-height: 34px;
   padding: 0 var(--space-3);
-  border: 1px solid var(--hairline);
+  border: 1px solid var(--control-line);
   border-radius: 0;
   background: transparent;
   color: var(--ink);
@@ -200,17 +202,18 @@ kbd {
 }
 .button:hover {
   background: var(--raised);
-  border-color: color-mix(in oklab, var(--ink) 38%, var(--hairline));
+  border-color: color-mix(in oklab, var(--ink) 38%, var(--control-line));
 }
 .button:active {
   transform: translateY(1px);
 }
-.button:disabled {
+.button:disabled,
+.button[aria-disabled='true'] {
   opacity: 0.42;
   cursor: not-allowed;
   transform: none;
   background: transparent;
-  border-color: var(--hairline);
+  border-color: var(--control-line);
 }
 .button[aria-busy='true'] {
   cursor: progress;
@@ -224,9 +227,14 @@ kbd {
   background: var(--red-press);
   border-color: var(--red-press);
 }
-.button.primary:disabled {
+.button.primary:disabled,
+.button.primary[aria-disabled='true'] {
   background: var(--red);
   border-color: var(--red);
+}
+/* A control that is working keeps the focus, and its ring fades with it: at 65% the ring is still 3:1 on every ground. */
+.button[aria-disabled='true']:focus-visible {
+  opacity: 0.65;
 }
 .button.danger {
   background: var(--ink);
@@ -309,7 +317,7 @@ select {
   width: 100%;
   min-height: 36px;
   padding: var(--space-2) var(--space-3);
-  border: 1px solid var(--hairline);
+  border: 1px solid var(--control-line);
   border-radius: 0;
   background: var(--surface);
   color: var(--ink);
@@ -322,7 +330,7 @@ textarea::placeholder {
 input:hover,
 textarea:hover,
 select:hover {
-  border-color: color-mix(in oklab, var(--ink) 32%, var(--hairline));
+  border-color: color-mix(in oklab, var(--ink) 32%, var(--control-line));
 }
 input:focus-visible,
 textarea:focus-visible,
@@ -1744,7 +1752,7 @@ details[open] > summary .row-chev,
 }
 .seg {
   display: inline-flex;
-  border: 1px solid var(--hairline);
+  border: 1px solid var(--control-line);
 }
 .seg button {
   min-height: 32px;
@@ -2031,7 +2039,7 @@ details[open] > summary .row-chev,
     width: 7.5rem;
   }
   .unit input {
-    width: 4.5rem;
+    width: 5rem;
   }
 }
 
@@ -2305,6 +2313,8 @@ details[open] > summary .row-chev,
 /* A label that explains itself keeps to the left edge of its field, as a plain label does. */
 .field > .hint {
   justify-self: start;
+  /* With the field's gap this keeps the word's target 24 px clear of the control under it. */
+  margin-bottom: 2px;
 }
 /* In someone else's room what waits, waits for its owner: the stage reads in the quiet colour. */
 .step.now.idle {
@@ -2430,7 +2440,8 @@ details[open] > summary .row-chev,
 .set-row.author input {
   width: min(11rem, 100%);
 }
-.set-row.author .field-error {
+.set-row.author .field-error,
+.set-row.limit .field-error {
   grid-column: 1 / -1;
   justify-self: end;
   margin: 0;
@@ -2508,7 +2519,7 @@ details[open] > summary .row-chev,
   align-content: start;
   gap: 2px var(--space-2);
   padding: var(--space-2) var(--space-3);
-  border: 1px solid var(--hairline);
+  border: 1px solid var(--control-line);
   cursor: pointer;
 }
 .result-opt.on {
@@ -2545,9 +2556,6 @@ details[open] > summary .row-chev,
 }
 
 /* A debate's result: advice, and each agent's position with its check of the summary. */
-.card-head .advisory {
-  white-space: nowrap;
-}
 .positions {
   display: grid;
   gap: var(--space-2);
@@ -2606,6 +2614,15 @@ details[open] > summary .row-chev,
   display: grid;
   gap: 2px;
   padding-left: 1.25rem;
+  list-style: disc;
+}
+.md ol {
+  padding-left: 1.75rem;
+  list-style: decimal;
+}
+.md li::marker {
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
 }
 .md code {
   font: 400 0.92em / 1.4 var(--font-mono);
@@ -2631,6 +2648,8 @@ details[open] > summary .row-chev,
 }
 .md a {
   color: var(--red-ink);
+  text-decoration: underline;
+  text-underline-offset: 3px;
   overflow-wrap: anywhere;
 }
 
@@ -2683,5 +2702,35 @@ details[open] > summary .row-chev,
     height: auto;
     overflow: visible;
     clip-path: none;
+  }
+}
+
+/* A contrast theme drops the author's colours and shadows, so what is chosen or current takes an edge in one of the theme's own colours. */
+@media (forced-colors: active) {
+  .rail-row[aria-current='page'] {
+    border-left: 3px solid Highlight;
+  }
+  .seg button[aria-pressed='true'],
+  .shared-nav button[aria-current='page'],
+  .rail-foot .button[aria-current] {
+    border-bottom: 3px solid Highlight;
+  }
+  .mark {
+    outline: 1px solid CanvasText;
+    outline-offset: -1px;
+  }
+  .mark i {
+    background: Highlight;
+  }
+  .menu-rule {
+    height: 0;
+    border-top: 1px solid CanvasText;
+  }
+  .button[aria-disabled='true'],
+  .icon-button[aria-disabled='true'],
+  .menu [aria-disabled='true'] {
+    border-color: GrayText;
+    color: GrayText;
+    opacity: 1;
   }
 }

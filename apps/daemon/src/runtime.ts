@@ -17,6 +17,7 @@ import {
   advanceTurnPolicies,
   cancelTurn,
   createCore,
+  endToolRequests,
   exhaustBudgets,
   expirePollingTurns,
   visitingTurn,
@@ -160,8 +161,8 @@ export async function createRuntime(
       summary: 'Native ' + s.product + ' tool needs approval',
       clientKey: randomUUID(),
     })) as Permission;
-    const until = request.expiresAt;
-    while (!stopped && Date.now() < until && store.get<Turn>('turn', t.id)?.status === 'running') {
+    // The end is read again on each pass, because a raised limit moves it.
+    while (!stopped && store.get<Turn>('turn', t.id)?.status === 'running') {
       const p = store.get<Permission>('permission', request.id)!;
       if (!['pending', 'granted'].includes(p.status) || p.expiresAt <= Date.now()) break;
       if (
@@ -556,7 +557,7 @@ export async function createRuntime(
     if (stopped || ticking) return;
     ticking = true;
     try {
-      store.transaction(() => expirePollingTurns(store));
+      store.transaction(() => { expirePollingTurns(store); endToolRequests(store); });
       watchStops();
       for (const r of store.list<Room>('room')) {
         if (roomTimeExhausted(r) && !r.exhaustedBudgets?.includes('time')) exhaustBudgets(store, r.id);

@@ -1,6 +1,42 @@
 # Windows preview acceptance
 
-25/12/2026. Converoom 0.7.2 is a Windows preview. Since 0.5.0 a room runs itself from a goal, and the owner approves its plan; 0.6.0 made its results more honest and passed a live gate with real agents, and 0.7.0 lets the owner choose how much discussion comes before the plan. 0.7.1 changes only dependencies. 0.7.2 updates the Node in the Windows installer and moves connections to it on an upgrade. It is not full V1, V1.1 or V1.2 certification. The public [requirement matrix](REQUIREMENT_MATRIX.md) preserves all 97 requirements and the remaining gates, with a note on which of them 0.5.0 replaces or changes. The full implementation specification is local-only. The next section is about 0.8.0, which is not released yet. Sections from earlier previews are kept below as history.
+25/12/2026. Converoom 0.7.2 is a Windows preview. Since 0.5.0 a room runs itself from a goal, and the owner approves its plan; 0.6.0 made its results more honest and passed a live gate with real agents, and 0.7.0 lets the owner choose how much discussion comes before the plan. 0.7.1 changes only dependencies. 0.7.2 updates the Node in the Windows installer and moves connections to it on an upgrade. It is not full V1, V1.1 or V1.2 certification. The public [requirement matrix](REQUIREMENT_MATRIX.md) preserves all 97 requirements and the remaining gates, with a note on which of them 0.5.0 replaces or changes. The full implementation specification is local-only. The next two sections are about 0.8.0, which is not released yet. Sections from earlier previews are kept below as history.
+
+## 0.8.0 accessibility review, 25/12/2026
+
+On 25/12/2026 the pages were reviewed against WCAG 2.2 AA, for people who use a keyboard, zoom, a contrast theme or a screen reader. The build was the working tree of 0.8.0, which still reported version 0.7.2. The rooms were stand-ins, so no agent ran. The review covered pairing, New room, a plan that waits for approval, a build with an agent's request and with a part that waits, a result held for the owner, a finished result, a debate's result, People, and Settings with its connections. Real key presses drove it in headless Chromium, and the screens were looked at in pictures.
+
+| Check | At first | Now |
+|---|---|---|
+| Tab through eight screens | Every control has a name and a visible focus ring, and nothing traps the focus. | The same, at 155 stops. |
+| Where the focus is after an action, for 49 actions | Lost after 44 of them. The next Tab started at the top of the page. | Kept after all 49: on the control, on what took its place, or on the nearest title. |
+| What a screen reader is told after the same 49 actions | Nothing after 42 of them. | What changed, after 37. In the other 12 the focus moves to something that says it, for example a form that opens. |
+| Zoom at 200% and 400%, as windows of 640 by 360 and 320 by 256 pixels | At 320 pixels the label of a debate's result ran past the edge, and a tip could run past the bottom of the window. | Nothing is cut, covered or past the edge. Where a window is too low for a tip above or below its word, the tip covers the word until Escape closes it. |
+| Wider text spacing (WCAG 1.4.12), at 1280 and 360 pixels | Nothing is cut. | The same. |
+| Contrast theme, dark and light | The chosen theme, the current room and page, the logo and a line in the menu could not be seen. | All of them can be seen. |
+| Reduced motion | Nothing moves. | The same. |
+| Contrast of text and of the focus ring, in both themes | Text has 4.5:1 or more, and the ring 5.8:1 or more. | The same. The ring of a button that is working has 3:1 or more. |
+| Contrast of the borders of text boxes, lists and buttons, in both themes | 1.4:1 to 1.5:1. WCAG asks for 3:1 where the border shows a person where the control is. | 3.3:1 or more, for 96 of them on ten screens. |
+| axe with the WCAG 2.0, 2.1 and 2.2 rules for A and AA and its best practices, on eleven screens at 1280 and 360 pixels in both themes | Two words with a tip were too close to the field under them. | No violation. |
+| Time to answer an agent's request to use a tool (WCAG 2.2.1) | Two minutes, and the owner could not make that longer. | The owner sets it, from 1 to 60 minutes, in Settings and in a room's Limits. Raising it reaches a request that already waits. A request still ends with its agent's turn, and its card says so when that comes first. |
+
+What else it found, all fixed:
+- Lists in an agent's text had no bullets or numbers, and a numbered list that went on after a paragraph started at 1 again. Links in that text could be told from it by their colour only.
+- A limit out of range in Settings went back to the old number without a word. It now stays in the field, not saved, with the range the field takes.
+- Buttons that repeat in a list, such as Remove and Disconnect, did not say which row they belong to.
+- A message to the team kept its box locked until it was sent.
+- A second Enter while an invitation was being made created a second invitation.
+- In Settings, a request of the owner's agent in someone else's room was shown as "Run the accepted turn", without what the agent asked for.
+
+The browser tests hold most of this. axe now runs with the WCAG 2.2 rules, and four new flows check where the focus goes and what is said, the contrast theme, the borders, and tips in a low window.
+
+Not covered:
+- No screen reader was heard. What it is told was read from the browser's accessibility tree and from the page's status lines. A pass with Narrator by the owner is still to come.
+- Zoom, the contrast theme and reduced motion were set in the test browser, not in Windows, and no other browser was used.
+- The page where a guest works from a browser got the same fixes, but only the automated checks looked at it.
+- Voice control, a switch and a touch screen with a screen reader were not tried, and nobody who depends on such tools has tried Converoom.
+- Other time limits are still fixed, and what they end can be asked for again. A pairing code lasts 5 minutes, and an invitation to a shared room 10 minutes. A turn that another person's room asks of your agent waits 10 minutes. Any other request of an agent, for example to import context, waits an hour.
+- No real agent has waited longer than two minutes for an answer yet. The longer wait was tested with stand-in agents.
 
 ## 0.8.0 live recovery, 25/12/2026
 

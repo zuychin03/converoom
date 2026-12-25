@@ -1,18 +1,21 @@
-import { useEffect, useId, useRef, useState } from 'react';
+import { useId, useLayoutEffect, useRef, useState } from 'react';
 import { Check, Copy, Plus } from 'lucide-react';
 import { isRecord, string, type RecordData, type Snapshot } from './api.js';
 import { PRODUCTS, grantAction } from './actions.js';
-import { Chev, ErrorNotice, State, Status, TimeLeft, openExternal, useConfirm, useNow, type Run } from './components.js';
+import { Chev, ErrorNotice, State, Status, TimeLeft, openExternal, useConfirm, useNow, useTold, type Run } from './components.js';
 import { ContextCard } from './ContextCard.js';
-import { connectionViews, consentView, contextView, disconnectQuestion, requestPrompt, type ConnectionView, type ProposalView } from './conduct.js';
+import { connectionViews, consentView, contextView, disconnectQuestion, type ConnectionView, type ProposalView } from './conduct.js';
+import { press, useInPlace } from './focus.js';
 import { StandingConsent } from './Guest.js';
 import { Hint, Named, TipBox, tipProps } from './Tip.js';
 
 // P5: this computer's connections to rooms in other people's Converoom, in Settings. Connecting, accepting a turn and allowing
 // it to run act in place; disconnecting removes credentials, so it asks first.
 const failure = (cause: unknown) => (cause instanceof Error ? cause.message : 'That did not work. Try again.');
+// `said` is what a screen reader hears once the command is done.
+type Send = (command: string, args: RecordData, said: string, then?: (result: unknown) => void) => void;
 
-function Proposal({ p, busy, send }: { p: ProposalView; busy: boolean; send: (command: string, args: RecordData) => void }) {
+function Proposal({ p, busy, send }: { p: ProposalView; busy: boolean; send: Send }) {
   const tip = useId(), ids = { proposalId: p.id, digest: p.digest };
   return (
     <section className={`card${p.pending ? ' needs' : ''}`} aria-label="Turn request">
@@ -30,22 +33,20 @@ function Proposal({ p, busy, send }: { p: ProposalView; busy: boolean; send: (co
       )}
       {p.pending && (
         <div className="card-actions">
-          <button type="button" className="button" disabled={busy} onClick={() => send('remote_turn_decline', ids)}>Decline</button>
-          <button type="button" className="button primary" disabled={busy} onClick={() => send('remote_turn_accept', ids)} {...tipProps(tip, { up: true })}>Accept</button>
+          <button type="button" className="button" {...press(busy, () => send('remote_turn_decline', ids, 'Turn declined'))}>Decline</button>
+          <button type="button" className="button primary" {...press(busy, () => send('remote_turn_accept', ids, 'Turn accepted'))} {...tipProps(tip, { up: true })}>Accept</button>
           <TipBox id={tip}>Accepting takes this exact prompt and budget. The turn runs only once you allow it, in the request that then appears here.</TipBox>
         </div>
       )}
     </section>
   );
 }
-function Connection({ c, state, busy, send, run, read, ask, fail }: { c: ConnectionView; state: Snapshot; busy: boolean; run: Run; read: Run;
-  send: (command: string, args: RecordData, then?: () => void) => void;
-  ask: ReturnType<typeof useConfirm>['ask']; fail: (cause: unknown) => void }) {
+function Connection({ c, state, busy, send, run, read, ask, fail, tell }: { c: ConnectionView; state: Snapshot; busy: boolean; run: Run; read: Run; send: Send;
+  ask: ReturnType<typeof useConfirm>['ask']; fail: (cause: unknown) => void; tell: (text: string) => void }) {
   const [enabling, setEnabling] = useState(false), [turns, setTurns] = useState('3'), [each, setEach] = useState('60'), [copied, setCopied] = useState(false);
-  const first = useRef<HTMLInputElement>(null), id = useId();
+  const { field: first, opener: enabler } = useInPlace(enabling), id = useId();
   // P5: the owner's own standing consent for this room, where Converoom starts his agent for it.
   const record = state.remoteConnections.find((r) => r.id === c.id), consent = record && consentView(record);
-  useEffect(() => { if (enabling) first.current?.focus(); }, [enabling]);
   const bounded = (text: string, max: number) => Number.isInteger(Number(text)) && Number(text) >= 1 && Number(text) <= max;
   return (
     <li className="conn">
@@ -54,11 +55,12 @@ function Connection({ c, state, busy, send, run, read, ask, fail }: { c: Connect
         {c.label === 'Uncertain'
           ? <State kind="warn"><Hint about="The connection stopped part way. Look at any work it left, disconnect it and connect again. Nothing is retried by itself.">Uncertain</Hint></State>
           : <State kind={c.kind}>{c.label}</State>}
-        <span className="act">
-          {c.canEnable && !enabling && <button type="button" className="button small" disabled={busy} onClick={() => setEnabling(true)}>Enable managed turns</button>}
-          {c.canRefresh && <button type="button" className="button small" disabled={busy} onClick={() => send('remote_refresh', { connectionId: c.id })}>Refresh</button>}
-          <button type="button" className="button small" disabled={busy}
-            onClick={(event) => ask({ question: disconnectQuestion(c), label: 'Disconnect', run: () => send('remote_connection_disconnect', { connectionId: c.id }) }, event.currentTarget)}>
+        <span className="act" role="group" aria-label={c.title ? `${c.agent}, ${c.title}` : c.agent}>
+          {c.canEnable && !enabling && <button type="button" ref={enabler} className="button small" {...press(busy, () => setEnabling(true))}>Enable managed turns</button>}
+          {c.canRefresh && <button type="button" className="button small" {...press(busy, () => send('remote_refresh', { connectionId: c.id }, 'Connection refreshed'))}>Refresh</button>}
+          <button type="button" className="button small"
+            {...press(busy, (event) => ask({ question: disconnectQuestion(c), label: 'Disconnect',
+              run: () => send('remote_connection_disconnect', { connectionId: c.id }, `${c.agent} disconnected`) }, event.currentTarget))}>
             Disconnect
           </button>
         </span>
@@ -96,9 +98,9 @@ function Connection({ c, state, busy, send, run, read, ask, fail }: { c: Connect
             <input type="number" inputMode="numeric" min={1} max={600} value={each} aria-labelledby={id + '-s'} onChange={(event) => setEach(event.target.value)} />
           </div>
           <div className="card-actions">
-            <button type="button" className="button" disabled={busy} onClick={() => setEnabling(false)}>Cancel</button>
-            <button type="button" className="button primary" disabled={busy || !bounded(turns, 60) || !bounded(each, 600)}
-              onClick={() => send('remote_connection_enable', { connectionId: c.id, maxTurns: Number(turns), maxTurnMs: Number(each) * 1000 }, () => setEnabling(false))}>
+            <button type="button" className="button" {...press(busy, () => setEnabling(false))}>Cancel</button>
+            <button type="button" className="button primary" {...press(busy || !bounded(turns, 60) || !bounded(each, 600),
+              () => send('remote_connection_enable', { connectionId: c.id, maxTurns: Number(turns), maxTurnMs: Number(each) * 1000 }, 'Managed turns enabled', () => setEnabling(false)))}>
               Enable
             </button>
           </div>
@@ -106,17 +108,18 @@ function Connection({ c, state, busy, send, run, read, ask, fail }: { c: Connect
       )}
       {record && consent && <StandingConsent c={record} run={run} />}
       {c.proposals.map((p) => <Proposal key={p.id} p={p} busy={busy} send={send} />)}
-      {c.contexts.map((request) => <ContextCard key={string(request, 'id')} level={3} view={contextView(state, request, c.agent)} run={run} read={read} fail={fail} />)}
+      {c.contexts.map((request) => <ContextCard key={string(request, 'id')} level={3} view={contextView(state, request, c.agent)} run={run} read={read} fail={fail} tell={tell} />)}
       {c.requests.map((request) => {
-        const grant = grantAction(request);
+        const grant = grantAction(request.permission);
         return (
-          <section key={string(request, 'id')} className="card needs" aria-label="Request waiting for you">
-            <div className="card-head"><Status kind="needs">Needs you</Status><h3 className="card-title">Run the accepted turn</h3></div>
-            <p className="ask-scope">{requestPrompt(request)}</p>
+          <section key={request.id} className="card needs" aria-label="Request waiting for you">
+            <div className="card-head"><Status kind="needs">Needs you</Status><h3 className="card-title">{request.title}</h3></div>
+            <p className="ask-scope">{request.scope}</p>
+            {request.why && <p className="ask-why"><span>{request.why}</span></p>}
             <div className="card-actions">
-              <p className="start">If you do not answer in <TimeLeft until={Number(request.expiresAt)} />, the request ends.</p>
-              <button type="button" className="button" disabled={busy} onClick={() => send('permission_deny', { requestId: request.id })}>Deny</button>
-              <button type="button" className="button primary" disabled={busy} onClick={() => send(grant.command, grant.args)}>Allow once</button>
+              <p className="start">If you do not answer in <TimeLeft until={request.until} />, {request.after}</p>
+              <button type="button" className="button" {...press(busy, () => send('permission_deny', { requestId: request.id }, `${request.subject} denied`))}>Deny</button>
+              <button type="button" className="button primary" {...press(busy, () => send(grant.command, grant.args, `${request.subject} allowed`))}>Allow once</button>
             </div>
           </section>
         );
@@ -126,21 +129,26 @@ function Connection({ c, state, busy, send, run, read, ask, fail }: { c: Connect
 }
 
 export function Connections({ state, run, read }: { state: Snapshot; run: Run; read: Run }) {
-  const now = useNow(5000), views = connectionViews(state, now), confirm = useConfirm();
+  const now = useNow(5000), views = connectionViews(state, now), confirm = useConfirm(), { tell, element: toldLine } = useTold();
   const [error, setError] = useState(''), [busy, setBusy] = useState(false);
   const [connecting, setConnecting] = useState(false), [origin, setOrigin] = useState(''), [room, setRoom] = useState(''), [product, setProduct] = useState('codex');
   const [missing, setMissing] = useState(false), [prepared, setPrepared] = useState<{ url: string; storage: string; note: string }>();
-  const first = useRef<HTMLInputElement>(null), id = useId(), connectTip = useId(), approveTip = useId();
-  useEffect(() => { if (connecting) first.current?.focus(); }, [connecting]);
+  const approval = useRef<HTMLAnchorElement>(null), id = useId(), connectTip = useId(), approveTip = useId();
+  // Once a connection is prepared its approval comes next, so the link takes the focus the form had. Before useInPlace, which leaves it there.
+  useLayoutEffect(() => { if (prepared && document.activeElement === document.body) approval.current?.focus(); }, [prepared]);
+  const { field: first, opener: connector } = useInPlace(connecting);
   const fail = (cause: unknown) => setError(failure(cause));
-  const send = (command: string, args: RecordData, then?: (result: unknown) => void) => {
+  const send: Send = (command, args, said, then) => {
     setBusy(true);
     setError('');
-    run(command, args).then(then, fail).finally(() => setBusy(false));
+    run(command, args).then((result) => {
+      then?.(result);
+      tell(said);
+    }, fail).finally(() => setBusy(false));
   };
   const prepare = () => {
     if (!origin.trim() || !room.trim()) return setMissing(true);
-    send('remote_connection_prepare', { origin: origin.trim(), remoteRoomId: room.trim(), product }, (result) => {
+    send('remote_connection_prepare', { origin: origin.trim(), remoteRoomId: room.trim(), product }, 'Connection prepared', (result) => {
       if (!isRecord(result)) return;
       setPrepared({ url: string(result, 'authorizationUrl'), storage: string(result, 'storage'), note: string(result, 'callbackNote') });
       setConnecting(false);
@@ -152,12 +160,13 @@ export function Connections({ state, run, read }: { state: Snapshot; run: Run; r
         <h2 className="section-label">Connections</h2>
         {!connecting && (
           <>
-            <button type="button" className="button small" onClick={() => { setConnecting(true); setPrepared(undefined); }} {...tipProps(connectTip, { up: true })}>
+            <button type="button" ref={connector} className="button small" onClick={() => { setConnecting(true); setPrepared(undefined); }} {...tipProps(connectTip, { up: true })}>
               <Plus size={12} aria-hidden="true" />Connect
             </button>
             <TipBox id={connectTip}>Join the room in its owner's Converoom first, with the invitation you were given. Then connect an agent here and approve the connection in that browser.</TipBox>
           </>
         )}
+        {toldLine}
       </div>
       {error && <ErrorNotice dismiss={() => setError('')}>{error}</ErrorNotice>}
       {connecting && (
@@ -180,14 +189,14 @@ export function Connections({ state, run, read }: { state: Snapshot; run: Run; r
           </div>
           {missing && (!origin.trim() || !room.trim()) && <p className="field-error wide" role="alert"><State kind="fail">Enter the origin and the room ID</State></p>}
           <div className="card-actions">
-            <button type="button" className="button" disabled={busy} onClick={() => { setConnecting(false); setMissing(false); }}>Cancel</button>
-            <button type="button" className="button primary" disabled={busy} aria-busy={busy || undefined} onClick={prepare}>Prepare connection</button>
+            <button type="button" className="button" {...press(busy, () => { setConnecting(false); setMissing(false); })}>Cancel</button>
+            <button type="button" className="button primary" aria-busy={busy || undefined} {...press(busy, prepare)}>Prepare connection</button>
           </div>
         </div>
       )}
       {prepared && (
         <p className="record">
-          <a className="button primary" href={prepared.url} target="_blank" rel="noreferrer" onClick={openExternal} {...tipProps(approveTip, { up: true })}>Approve room connection</a>
+          <a ref={approval} className="button primary" href={prepared.url} target="_blank" rel="noreferrer" onClick={openExternal} {...tipProps(approveTip, { up: true })}>Approve room connection</a>
           <TipBox id={approveTip}>
             Opens the room owner's Converoom, where you allow this connection.{prepared.storage ? ` Its credentials are kept in ${prepared.storage} on this computer.` : ''}
           </TipBox>
@@ -204,7 +213,7 @@ export function Connections({ state, run, read }: { state: Snapshot; run: Run; r
             <span />
           </li>
         )}
-        {views.map((c) => <Connection key={c.id} c={c} state={state} busy={busy} send={send} run={run} read={read} ask={confirm.ask} fail={fail} />)}
+        {views.map((c) => <Connection key={c.id} c={c} state={state} busy={busy} send={send} run={run} read={read} ask={confirm.ask} fail={fail} tell={tell} />)}
       </ul>
       {confirm.element}
     </section>

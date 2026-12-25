@@ -1,10 +1,11 @@
 import { useEffect, useId, useState, type ReactNode } from 'react';
 import { Clock, Globe } from 'lucide-react';
 import { isRecord, string, type RecordData } from './api.js';
-import { Chev, ErrorNotice, SeatCode, State, Status, TimeLeft, type Run } from './components.js';
-import { acceptedCount, awayWord, consentArgs, consentView, guestState, guestView, partsMeta, planMeta } from './conduct.js';
+import { Chev, ErrorNotice, SeatCode, State, Status, TimeLeft, useNews, useTold, type Run } from './components.js';
+import { acceptedCount, awayWord, consentArgs, consentView, guestNews, guestState, guestView, partsMeta, planMeta } from './conduct.js';
 import { DebateResult } from './Debate.js';
 import { Markdown } from './Markdown.js';
+import { press } from './focus.js';
 import type { Kind } from './model.js';
 import { fmtClock, num } from './model.js';
 import { Band, Checks, PartRows, type SeatBook } from './RoomPage.js';
@@ -26,7 +27,7 @@ export function ConductedRead({ room, mine, wide, away }: { room: RecordData; mi
     ...(plan && !waitingPlan ? [['Plan', planMeta(plan), planBody] as [string, string, ReactNode]] : [])];
   return (
     <>
-      <Band key={s.stage} team={view.team} s={s} wide={wide} guest />
+      <Band team={view.team} s={s} wide={wide} guest />
       {view.skips.length > 0 && <div className="skips">{view.skips.map((text) => <p key={text} className="quiet-line">{text}</p>)}</div>}
       {waitingPlan && (
         <section className="card" aria-label="Plan">
@@ -140,7 +141,7 @@ export function StandingConsent({ c, run }: { c: RecordData; run: Run }) {
       {error && <div className="wide"><ErrorNotice dismiss={() => setError('')}>{error}</ErrorNotice></div>}
       <div className="card-actions">
         <span role="status">{saved && !changed && <State kind="ok">Saved</State>}</span>
-        <button type="button" className="button small" disabled={busy || !changed || !whole(turns, 60) || !whole(seconds, 600)} aria-busy={busy || undefined} onClick={save}>Save</button>
+        <button type="button" className="button small" aria-busy={busy || undefined} {...press(busy || !changed || !whole(turns, 60) || !whole(seconds, 600), save)}>Save</button>
       </div>
     </div>
   );
@@ -152,7 +153,8 @@ export function GuestRoomPage({ connection, run, wide, back }: { connection: Rec
   const room = isRecord(connection.room) ? connection.room : {}, away = awayWord(connection), now = guestState(room), id = string(connection, 'id');
   const s = away ? { kind: away[0], label: away[1] } : now;
   const title = string(room, 'title') || 'Untitled room', goal = string(room, 'objective'), mine = (seat: RecordData) => seat.id === connection.remoteSeatId || (!!seat.ownerId && seat.ownerId === connection.remoteOwnerId);
-  const consent = consentView(connection);
+  const consent = consentView(connection), { tell, element: toldLine } = useTold();
+  useNews(() => guestNews(room, away), tell);
   return (
     <div className="page-scroll">
       <div className="page-inner">
@@ -161,7 +163,7 @@ export function GuestRoomPage({ connection, run, wide, back }: { connection: Rec
             {back}
             <span className="rp-code num">{id.replace(/-/g, '').slice(0, 4).toUpperCase()}</span>
             <h1 className="rp-title" tabIndex={-1}>{title}</h1>
-            <div className="rp-actions"><Status kind={s.kind}>{s.label}</Status></div>
+            <div className="rp-actions"><Status kind={s.kind}>{s.label}</Status>{toldLine}</div>
           </div>
           {goal && goal !== title && <p className="rp-goal">{goal}</p>}
           <p className="rp-folder"><Globe size={13} aria-hidden="true" /><span>Shared with you from <code>{string(connection, 'origin')}</code>{string(room, 'ownerId') && <> by owner <code>{string(room, 'ownerId')}</code></>}</span></p>

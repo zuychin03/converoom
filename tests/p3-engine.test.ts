@@ -287,27 +287,32 @@ it('keeps the owner\'s limits for new conducted rooms and applies them when a ro
   const set = (args: ToolArgs, actor = owner) => call<Preference>('preferences_set', args, actor);
   await expect(set({ maxReworks: 1 }, { kind: 'agent', principalId: 'agent', ownerId: 'owner' })).rejects.toMatchObject({ code: 'human_required' });
   for (const args of [{ maxReworks: 6 }, { maxReworks: -1 }, { maxReworks: 1.5 }, { maxReworks: '2' }, { maxTurnMs: 0 }, { maxTurnMs: '60000' },
-    { maxTurnMs: null }, { maxDurationMs: 0 }, { maxDurationMs: Number.NaN }] as ToolArgs[])
+    { maxTurnMs: null }, { maxRequestMs: 0 }, { maxRequestMs: '60000' }, { maxRequestMs: null }, { maxDurationMs: 0 }, { maxDurationMs: Number.NaN }] as ToolArgs[])
     await expect(set(args), JSON.stringify(args)).rejects.toMatchObject({ code: 'invalid_argument' });
   expect(store().get('preference', 'owner')).toBeUndefined();
   // With nothing saved a room takes the built-in limits.
   await open();
-  expect(room.policy).toMatchObject({ maxTurnMs: 3600000, maxReworks: 2 });
+  expect(room.policy).toMatchObject({ maxTurnMs: 3600000, maxRequestMs: 120000, maxReworks: 2 });
   expect(room.policy).not.toHaveProperty('maxDurationMs');
 
-  expect(await set({ maxReworks: 0 })).toEqual({ id: 'owner', ownerId: 'owner', maxTurnMs: 3600000, maxReworks: 0, maxDurationMs: null });
-  expect(await set({ maxTurnMs: 1200000, maxReworks: 5, maxDurationMs: 7200000 }))
-    .toEqual({ id: 'owner', ownerId: 'owner', maxTurnMs: 1200000, maxReworks: 5, maxDurationMs: 7200000 });
+  expect(await set({ maxReworks: 0 })).toEqual({ id: 'owner', ownerId: 'owner', maxTurnMs: 3600000, maxRequestMs: 120000, maxReworks: 0, maxDurationMs: null });
+  expect(await set({ maxTurnMs: 1200000, maxRequestMs: 600000, maxReworks: 5, maxDurationMs: 7200000 }))
+    .toEqual({ id: 'owner', ownerId: 'owner', maxTurnMs: 1200000, maxRequestMs: 600000, maxReworks: 5, maxDurationMs: 7200000 });
   await open();
-  expect(room.policy).toMatchObject({ maxTurnMs: 1200000, maxReworks: 5, maxDurationMs: 7200000, maxActiveTurns: 3 });
+  expect(room.policy).toMatchObject({ maxTurnMs: 1200000, maxRequestMs: 600000, maxReworks: 5, maxDurationMs: 7200000, maxActiveTurns: 3 });
   expect(store().get<{ policy: ToolArgs }>('policy', room.id + ':1')!.policy).toEqual(room.policy);
 
   // A limit above the ceiling the room policy allows is brought down to it; null switches the room time limit off and keeps the rest.
-  expect(await set({ maxTurnMs: 10 * 86400000, maxDurationMs: 365 * 86400000 })).toMatchObject({ maxTurnMs: 86400000, maxReworks: 5, maxDurationMs: 30 * 86400000 });
-  expect(await set({ maxDurationMs: null })).toEqual({ id: 'owner', ownerId: 'owner', maxTurnMs: 86400000, maxReworks: 5, maxDurationMs: null });
+  expect(await set({ maxTurnMs: 10 * 86400000, maxRequestMs: 86400000, maxDurationMs: 365 * 86400000 }))
+    .toMatchObject({ maxTurnMs: 86400000, maxRequestMs: 3600000, maxReworks: 5, maxDurationMs: 30 * 86400000 });
+  expect(await set({ maxDurationMs: null })).toEqual({ id: 'owner', ownerId: 'owner', maxTurnMs: 86400000, maxRequestMs: 3600000, maxReworks: 5, maxDurationMs: null });
   await open();
-  expect(room.policy).toMatchObject({ maxTurnMs: 86400000, maxReworks: 5 });
+  expect(room.policy).toMatchObject({ maxTurnMs: 86400000, maxRequestMs: 3600000, maxReworks: 5 });
   expect(room.policy).not.toHaveProperty('maxDurationMs');
+  // Limits saved before 0.8.0 have no request limit, and a room opened with them gets the built-in one.
+  store().put('preference', 'owner', { id: 'owner', ownerId: 'owner', maxTurnMs: 1200000, maxReworks: 1, maxDurationMs: null });
+  await open();
+  expect(room.policy).toMatchObject({ maxTurnMs: 1200000, maxRequestMs: 120000, maxReworks: 1 });
 
   // They are one owner's, and only for rooms opened with a goal.
   const theirs = await call<Room>('room_create', { goal: 'Another owner', seats: TEAM }, other);

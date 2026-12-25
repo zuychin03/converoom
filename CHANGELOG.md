@@ -36,6 +36,26 @@ In a room that has stopped, a part whose step was cut off now reads Stopped. Bef
 
 On the pairing page, the message about a wrong code no longer touches the button below it.
 
+The keyboard keeps its place. After an action, the focus stays on the button, or goes to the next request or the nearest title when the button's card is gone. Before, it was lost after most actions, and the next Tab started at the top of the page. Holding Enter down now presses a button once, and a second Enter while an invitation is being made no longer makes a second one.
+
+A screen reader is told what changed: the room's new state, a request that starts to wait for you, how many parts are accepted, what a button did, and another room or Settings that needs you. Before, it was told almost none of this. The pages of a room that someone else shares say its new state too. Buttons that repeat in a list, such as Remove, now come with the name of their row.
+
+In a Windows contrast theme you can see which room, page and theme is the current one, and the logo.
+
+Lists in an agent's text have their bullets and numbers, a numbered list that goes on after a paragraph keeps counting, and links are underlined.
+
+You can now set how long an agent waits for your answer when it asks to use a tool. Request limit, in Settings and in a room's Limits, takes 1 to 60 minutes and starts at 2 minutes, which was fixed before. Raising it in a room also gives a request that already waits more time. The wait counts towards the turn limit, so a request ends with its agent's turn at the latest, and its card says so when that comes first.
+
+In Settings, a request from your agent in someone else's room now names what the agent wants to do, such as the file it wants to read. Before, it said Run the accepted turn, which is a different request.
+
+A limit in Settings that is out of range stays in its field and says what the field takes. Before, the old number came back without a word.
+
+Text boxes, lists and buttons have a stronger border, so it is easier to see where they are.
+
+You can type the next message to the team while the last one is being sent. A message that could not be sent comes back into the box.
+
+A tip stays inside a low window, and on a very narrow one the label of a debate's result no longer runs past the edge.
+
 Ctrl+C now ends the checks that are running as well. Before, the window stayed busy until they had finished, without saying why, and one check may take up to 30 minutes. Try again runs them again from the start.
 
 `converoom` now runs in a new PowerShell window on a default Windows 11. Before, the Windows installer's launcher was a script file, and Windows 11 runs none until you allow it, so PowerShell answered that running scripts is disabled. Command Prompt was not affected. In an earlier version, type `converoom.cmd`. The install guide's commands for choosing agents had the same problem and are corrected.
@@ -48,7 +68,7 @@ An upgrade with the Windows installer takes the folders of earlier bundled Nodes
 
 The Windows installer also runs after Windows restarted with Converoom still open. That leaves a lock file behind. Before, the installer took the file for a running Converoom and asked you to stop it, and `converoom stop` found nothing to stop.
 
-For contributors: two more checks run on GitHub for every push. One follows the install guide as a new Windows user, with `scripts/clean-install.mjs`. The other upgrades the published bundles of 0.5.0, 0.6.0, 0.7.0 and 0.7.2 to the new build and rolls each back, with `scripts/upgrade-check.mjs`.
+For contributors: two more checks run on GitHub for every push. One follows the install guide as a new Windows user, with `scripts/clean-install.mjs`. The other upgrades the published bundles of 0.5.0, 0.6.0, 0.7.0 and 0.7.2 to the new build and rolls each back, with `scripts/upgrade-check.mjs`. The browser tests now run axe with the WCAG 2.2 AA rules too.
 
 ## 0.7.2 (Windows preview, 24/12/2026)
 

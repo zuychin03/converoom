@@ -2,8 +2,9 @@ import { useEffect, useId, useMemo, useRef, useState, type ReactNode } from 'rea
 import { RefreshCw, Wifi, WifiOff } from 'lucide-react';
 import { ApiError, createClient, isRecord, list, string, type RecordData, type Snapshot } from './api.js';
 import { Brand } from './App.js';
-import { ErrorNotice, State, Status, Who, useConfirm, useWide, type Run } from './components.js';
-import { budgetLine, guestState, publicMessages } from './conduct.js';
+import { ErrorNotice, State, Status, Who, useConfirm, useNews, useTold, useWide, type Run } from './components.js';
+import { budgetLine, guestNews, guestState, publicMessages } from './conduct.js';
+import { press } from './focus.js';
 import { ConductedRead } from './Guest.js';
 import { num } from './model.js';
 import { Entries } from './RoomPage.js';
@@ -22,14 +23,15 @@ const failure = (cause: unknown, fallback = 'That did not work. Try again.') => 
 
 function RoomView({ room, state, ownerId, me, wide }: { room: RecordData; state: Snapshot; ownerId: string; me: string; wide: boolean }) {
   const roomId = string(room, 'id'), s = guestState(room), title = string(room, 'title') || 'Untitled room', goal = string(room, 'objective');
-  const entries = publicMessages(state, roomId, me);
+  const entries = publicMessages(state, roomId, me), { tell, element: toldLine } = useTold();
+  useNews(() => guestNews(room), tell);
   return (
     <div className="page-scroll">
       <div className="page-inner">
         <header className="rp-head">
           <div className="rp-top">
             <h1 className="rp-title" tabIndex={-1}>{title}</h1>
-            <div className="rp-actions"><Status kind={s.kind}>{s.label}</Status></div>
+            <div className="rp-actions"><Status kind={s.kind}>{s.label}</Status>{toldLine}</div>
           </div>
           {goal && goal !== title && <p className="rp-goal">{goal}</p>}
         </header>
@@ -87,7 +89,7 @@ function ConsentEditor({ seat, consent, roomOwnerId, run }: { seat: RecordData; 
         {error && <div className="wide"><ErrorNotice dismiss={() => setError('')}>{error}</ErrorNotice></div>}
         <div className="card-actions">
           <span role="status">{saved && <State kind="ok">Saved</State>}</span>
-          <button type="button" className="button small" disabled={busy || !whole(turns, 60) || !whole(seconds, 600)} aria-busy={busy || undefined} onClick={save}>Save room consent</button>
+          <button type="button" className="button small" aria-busy={busy || undefined} {...press(busy || !whole(turns, 60) || !whole(seconds, 600), save)}>Save room consent</button>
         </div>
       </div>
     </li>
@@ -139,7 +141,7 @@ function MembersView({ room, state, ownerId, run }: { room: RecordData; state: S
 function ArtefactsView({ room, state, run, ask }: { room: RecordData; state: Snapshot; run: Run; ask: ReturnType<typeof useConfirm>['ask'] }) {
   const roomId = string(room, 'id'), members = state.members.filter((m) => m.roomId === roomId), id = useId();
   const [name, setName] = useState('review.md'), [content, setContent] = useState(''), [busy, setBusy] = useState(false), [error, setError] = useState('');
-  const [shown, setShown] = useState<{ id: string; name: string; content: string }>();
+  const [shown, setShown] = useState<{ id: string; name: string; content: string }>(), { tell, element: toldLine } = useTold();
   const fail = (cause: unknown) => setError(failure(cause));
   const by = (ownerId: unknown) => (ownerId === room.ownerId ? 'Room owner' : string(members.find((m) => m.ownerId === ownerId) ?? {}, 'displayName', 'Someone who left'));
   async function review(opener: HTMLElement) {
@@ -153,7 +155,10 @@ function ArtefactsView({ room, state, run, ask }: { room: RecordData; state: Sna
         run: () => {
           setBusy(true);
           run('shared_artefact_publish', { roomId, name: name.trim(), content, digest, mimeType: name.trim().endsWith('.md') ? 'text/markdown' : 'text/plain' })
-            .then(() => setContent(''), fail).finally(() => setBusy(false));
+            .then(() => {
+              setContent('');
+              tell('File published');
+            }, fail).finally(() => setBusy(false));
         } }, opener);
     } catch (cause) {
       fail(cause);
@@ -169,7 +174,7 @@ function ArtefactsView({ room, state, run, ask }: { room: RecordData; state: Sna
   return (
     <div className="page-scroll">
       <div className="page-inner slim">
-        <div className="page-top"><h1 className="page-title" tabIndex={-1}>Artefacts</h1></div>
+        <div className="page-top"><h1 className="page-title" tabIndex={-1}>Artefacts</h1>{toldLine}</div>
         {error && <ErrorNotice dismiss={() => setError('')}>{error}</ErrorNotice>}
         <div className="settings">
           <section aria-label="Share a file">
@@ -186,7 +191,7 @@ function ArtefactsView({ room, state, run, ask }: { room: RecordData; state: Sna
                 <textarea id={id + 'text'} rows={6} value={content} onChange={(event) => setContent(event.target.value)} />
               </div>
               <div className="card-actions">
-                <button type="button" className="button" disabled={busy || string(room, 'lifecycle') !== 'active'} onClick={(event) => void review(event.currentTarget)}>Review publication</button>
+                <button type="button" className="button" {...press(busy || string(room, 'lifecycle') !== 'active', (event) => void review(event.currentTarget))}>Review publication</button>
               </div>
             </div>
           </section>
@@ -288,12 +293,12 @@ export function SharedApp() {
       <p>Use the one-use invitation from the room owner. Membership allows public room access. Native execution requires approval on your own machine.</p></div>
       {phase === 'pending' ? <section className="panel"><h2>Confirmation pending</h2><p>{string(session ?? {}, 'displayName')} · generation {String(session?.generation)}</p>
         <p className="record-id">Your owner identity: {string(actor, 'ownerId')}</p><p>Confirm this identity with the inviter before they activate membership.</p><button className="button" onClick={() => void refresh()}>Check confirmation</button></section>
-        : <form className="pair-form" onSubmit={(e) => { e.preventDefault(); setBusy(true); setError(''); void client.join(roomId.trim(), code.trim(), recovery).then(async () => { setCode(''); await refresh(); }).catch((e: unknown) => setError(e instanceof Error ? e.message : 'Join failed')).finally(() => setBusy(false)); }}>
+        : <form className="pair-form" onSubmit={(e) => { e.preventDefault(); if (busy) return; setBusy(true); setError(''); void client.join(roomId.trim(), code.trim(), recovery).then(async () => { setCode(''); await refresh(); }).catch((e: unknown) => setError(e instanceof Error ? e.message : 'Join failed')).finally(() => setBusy(false)); }}>
           <label className="field"><span className="field-label">Shared room ID</span><input required value={roomId} onChange={(e) => setRoomId(e.target.value)} /></label>
           <label className="field"><span className="field-label">Invitation code</span><input required autoComplete="off" spellCheck={false} value={code} onChange={(e) => setCode(e.target.value)} /></label>
           <label className="check-field"><input type="checkbox" checked={recovery} onChange={(e) => setRecovery(e.target.checked)} /><span>Recover my existing identity</span></label>
           <p>Returning after session expiry? Ask the room owner for a recovery code. Your identity and history stay intact; reconnect agents and approve fresh consent after confirmation.</p>
-          <button className="button primary" disabled={busy}>Redeem invitation</button>
+          <button className="button primary" aria-disabled={busy || undefined} aria-busy={busy || undefined}>Redeem invitation</button>
         </form>}{error && <ErrorNotice>{error}</ErrorNotice>}</main></div>;
   const ownerId = string(actor, 'ownerId'), me = string(actor, 'principalId');
   return (

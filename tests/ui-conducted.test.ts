@@ -3,7 +3,7 @@ import { parseSnapshot } from '../apps/ui/src/api.js';
 import {
   agentChoices, agentRows, allowedTools, awayWord, backLabel, budgetLine, canShare, clock, closeQuestion, conductedRooms, confirmQuestion, connectAbout, connectFailures, connectable, connectionViews, connectionsNeed,
   consentArgs, consentView, contextView, disconnectQuestion, earlierRooms, exportAuthor,
-  guestOf, guestState, guestView, openerOf, pendingContexts, peopleOf, publicMessages, removeQuestion, sharedAddress, sharedRoomOf, sharedRooms, skipLines, stageName, stagesOf, turnSpent,
+  guestNews, guestOf, guestState, guestView, openerOf, pendingContexts, peopleOf, publicMessages, removeQuestion, sharedAddress, sharedRoomOf, sharedRooms, skipLines, stageName, stagesOf, turnSpent,
   closedReason, lastBackup, requestPrompt, discussion, durationChoices, emptyDraft, limitsOf, listState, mergeDiffs, needsCount, openArgs,
   approvalGrants, holdText, limitsPolicy, partViews, partsMeta, planMeta, timerOffText, requestView, resultView, roomLimits, roomState, roomTeam, savedTeam, seatSummary, stageAbout, suggestedTeam, talkMeta, teamNote, teamOf,
   toolsMeta, unstopped, wokenChats, writing, leaveQuestion, reviewLine, skipQuestion,
@@ -267,6 +267,8 @@ describe('the room page', () => {
     };
     expect(view(ask())).toEqual({ id: 'q1', title: 'Codex asks to read outside the project', scope: 'C:\\Projects\\design-tokens\\colours.json', why: 'Read the colour tokens',
       from: 'Codex, for part 1: Store', until: NOW + 60000, after: 'part 1 continues without this file.' });
+    // A request never waits past the end of its turn, so where that comes first, the card says it.
+    expect(view(ask({ endsWithTurn: true })).after).toBe('part 1 reaches its turn limit.');
     const inside = ask({ scope: { turnId: 't1', product: 'codex', request: { toolCall: { kind: 'edit', locations: [{ path: 'c:/projects/gallery/src/a.ts' }, { path: 'C:\\Projects\\gallery\\b.ts' }] } } } });
     expect(view(inside)).toMatchObject({ title: 'Codex asks to change files', scope: 'c:/projects/gallery/src/a.ts\nC:\\Projects\\gallery\\b.ts', why: '', after: 'part 1 continues without these files.' });
     expect(view(ask(), room())).toMatchObject({ title: 'Codex asks to read' });
@@ -344,8 +346,9 @@ describe('new room and settings', () => {
       ['Claude Code', '2.4.1', 'Ready', 'ok', false, true], ['Codex', '', 'Ready', 'ok', false, true], ['Cursor', '3.1.0', 'Sign in needed', 'warn', false, false],
       ['Grok Build', '', 'Not installed', 'idle', false, false], ['Kiro', '', 'Not connected', 'warn', false, false]]);
     expect(agentRows({ harnesses: [harness('codex', 'needs_login')] })[0]).toMatchObject({ signIn: true });
-    expect(limitsOf(snap({}))).toEqual({ maxTurnMs: 3600000, maxReworks: 2, maxDurationMs: null });
-    expect(limitsOf(snap({ preferences: [{ id: 'o', maxTurnMs: 1800000, maxReworks: 0, maxDurationMs: 7200000 }] }))).toEqual({ maxTurnMs: 1800000, maxReworks: 0, maxDurationMs: 7200000 });
+    expect(limitsOf(snap({}))).toEqual({ maxTurnMs: 3600000, maxRequestMs: 120000, maxReworks: 2, maxDurationMs: null });
+    expect(limitsOf(snap({ preferences: [{ id: 'o', maxTurnMs: 1800000, maxRequestMs: 600000, maxReworks: 0, maxDurationMs: 7200000 }] })))
+      .toEqual({ maxTurnMs: 1800000, maxRequestMs: 600000, maxReworks: 0, maxDurationMs: 7200000 });
     expect(durationChoices(null).map(([, label]) => label)).toEqual(['1 hour', '2 hours', '4 hours']);
     expect(durationChoices(5400000).map(([, label]) => label)).toEqual(['1 hour', '90 minutes', '2 hours', '4 hours']);
   });
@@ -426,7 +429,7 @@ describe('sharing, the owner\'s side', () => {
       remoteProposals: [proposal('p1', 'pending'), proposal('p2', 'pending', { deadline: NOW - 1 }), proposal('p3', 'claimed'), proposal('p4', 'completed'),
         proposal('p5', 'uncertain'), proposal('p6', 'pending', { connectionId: 'a1b2-chat' })],
       permissions: [ask({ id: 'run', roomId: 'copy', action: 'turn_execute', scope: { turnId: 't', prompt: 'Compare the caches' } }), ask({ id: 'late', roomId: 'copy', expiresAt: NOW - 1 }),
-        ask({ id: 'other', roomId: 'r1' })] });
+        ask({ id: 'tool', roomId: 'copy' }), ask({ id: 'other', roomId: 'r1' })] });
     const views = connectionViews(s, NOW);
     expect(views.map((c) => [c.code, c.agent, c.label, c.kind, c.managed, c.budget, c.canEnable, c.canRefresh])).toEqual([
       ['A1B2', 'Codex', 'Connected', 'ok', false, '', true, true], ['B2C3', 'Claude Code', 'Connected', 'ok', true, '5 turns · 120 s each', false, true],
@@ -436,10 +439,13 @@ describe('sharing, the owner\'s side', () => {
     expect(views[0]).toMatchObject({ origin: 'https://room.example', room: 'far-a1b2-chat', requests: [] });
     expect(views[1]!.proposals.map((p) => [p.id, p.label, p.kind, p.pending, p.budget, p.from])).toEqual([['p1', 'Needs you', 'needs', true, 'up to 45 s', 'far-owner'],
       ['p3', 'Running', 'live', false, 'up to 45 s', 'far-owner'], ['p5', 'Uncertain', 'warn', false, 'up to 45 s', 'far-owner']]);
-    expect(views[1]!.requests.map((p) => p.id)).toEqual(['run']);
-    expect(requestPrompt(views[1]!.requests[0]!)).toBe('Compare the caches');
+    // The start of an accepted turn, and what the agent asks for while one runs, each with what it is about.
+    expect(views[1]!.requests.map((p) => [p.id, p.subject, p.title, p.scope, p.why, p.after, p.permission.id])).toEqual([
+      ['run', 'Turn', 'Run the accepted turn', 'Compare the caches', '', 'the request ends.', 'run'],
+      ['tool', 'Request', 'Claude Code asks to read', 'C:\\Projects\\design-tokens\\colours.json', 'Read the colour tokens', 'Claude Code continues without this file.', 'tool']]);
+    expect(views[1]!.requests[1]).not.toHaveProperty('remember');
     expect(requestPrompt({ action: 'seat_attach', summary: 'Wake the session', scope: {} })).toBe('Wake the session');
-    expect([connectionsNeed(views), connectionsNeed([]), budgetLine(1, 1000)]).toEqual([3, 0, '1 turn · 1 s each']);
+    expect([connectionsNeed(views), connectionsNeed([]), budgetLine(1, 1000)]).toEqual([4, 0, '1 turn · 1 s each']);
     expect(disconnectQuestion(views[1]!)).toMatch(/^Disconnect Claude Code from this room\? Its credentials are removed from this computer\./);
   });
 });
@@ -626,11 +632,11 @@ describe('what the owner keeps when the old views go', () => {
     expect(wokenChats(snap({ attachments: [{ id: 'gone', roomId: 'r1', seatId: 'gone' }] }), 'r1')).toEqual([{ seatId: 'gone', name: 'the chat' }]);
     expect(wokenChats(snap({}), 'r1')).toEqual([]);
   });
-  it('reads a running room\'s two limits and writes them as policy_update takes them', () => {
-    expect(roomLimits(room({ policy: { maxTurnMs: 5400000, maxDurationMs: 7200000, maxReworks: 2 } }))).toEqual({ minutes: 90, maxDurationMs: 7200000 });
-    expect(roomLimits(room())).toEqual({ minutes: 60, maxDurationMs: null });
-    expect(limitsPolicy(90, 7200000)).toEqual({ maxTurnMs: 5400000, maxDurationMs: 7200000 });
-    expect(limitsPolicy(45, null)).toEqual({ maxTurnMs: 2700000, maxDurationMs: null });
+  it('reads a running room\'s three limits and writes them as policy_update takes them', () => {
+    expect(roomLimits(room({ policy: { maxTurnMs: 5400000, maxRequestMs: 600000, maxDurationMs: 7200000, maxReworks: 2 } }))).toEqual({ turn: 90, request: 10, maxDurationMs: 7200000 });
+    expect(roomLimits(room())).toEqual({ turn: 60, request: 2, maxDurationMs: null });
+    expect(limitsPolicy({ turn: 90, request: 5 }, 7200000)).toEqual({ maxTurnMs: 5400000, maxRequestMs: 300000, maxDurationMs: 7200000 });
+    expect(limitsPolicy({ turn: 45, request: 2 }, null)).toEqual({ maxTurnMs: 2700000, maxRequestMs: 120000, maxDurationMs: null });
   });
 });
 
@@ -712,6 +718,16 @@ describe('guests and shared rooms', () => {
     expect([live.state.label, live.state.kind, live.state.stage, live.state.stageKind]).toEqual(['Building', 'live', 3, 'live']);
     expect([away.state.label, away.state.kind, away.state.stage, away.state.stageKind]).toEqual(['Disconnected', 'warn', 3, 'idle']);
     expect(away.parts.map((p) => p.label)).toEqual(live.parts.map((p) => p.label));
+  });
+  it('tells a participant what is new in the room: its state, and how many parts are done while they are worked on', () => {
+    const parts = [part({ status: 'accepted' }), part({ id: 'p2', status: 'working' })], built = { status: 'approved', kind: 'build', parts };
+    const news = (view: Record<string, unknown>, away?: ['warn', string]) => guestNews(theirs(conducted(view)), away);
+    expect(news({ stage: 'discuss1' })).toEqual(['Discussing']);
+    expect(news({ stage: 'approval', plan: { ...built, status: 'proposed' } })).toEqual(['Waiting for its owner']);
+    expect(news({ plan: built })).toEqual(['Building', '1 of 2 accepted']);
+    expect(news({ plan: { ...built, kind: 'answer' } })).toEqual(['Writing', '1 of 2 written']);
+    expect(news({ plan: built }, ['warn', 'Disconnected'])).toEqual(['Disconnected', '1 of 2 accepted']);
+    expect(news({ stage: 'done', plan: built })).toEqual(['Result ready']);
   });
   it('shows a participant the team, the plan, where each part stands and the result, read only', () => {
     const skipped = [{ seatId: 'g1', reason: 'away', text: 'Guest agent is left out of the review of part "Measure": its owner\'s Converoom is not connected to this room.', at: 2 },

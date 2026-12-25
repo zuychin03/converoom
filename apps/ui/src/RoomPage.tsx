@@ -3,9 +3,10 @@ import { ArrowUp, BellOff, Check, Circle, Clock, Copy, Diamond, Ellipsis, Folder
 import { lineDiff } from '../../../packages/shared/src/diff.js';
 import { isRecord, objects, string, type RecordData, type Snapshot } from './api.js';
 import { grantAction } from './actions.js';
-import { Chev, ErrorNotice, SeatCode, Since, State, Status, TimeLeft, Who, useConfirm, useNow, type Run } from './components.js';
+import { Chev, ErrorNotice, SeatCode, Since, State, Status, TimeLeft, Who, useConfirm, useNews, useNow, useTold, type Run } from './components.js';
 import { ContextCard } from './ContextCard.js';
 import { DiffView } from './DiffView.js';
+import { press } from './focus.js';
 import { People } from './People.js';
 import { fmtClock, num, pendingPermissions, roomEvents, shortId } from './model.js';
 import { DebateResult } from './Debate.js';
@@ -165,14 +166,16 @@ function RowAction({ label, about, run }: { label: string; about?: string; run: 
   const [busy, setBusy] = useState(false), tip = useId();
   return (
     <>
-      <button type="button" className="button small" disabled={busy} aria-busy={busy || undefined} {...(about ? tipProps(tip, { up: true }) : {})}
-        onClick={() => { setBusy(true); void run().finally(() => setBusy(false)); }}>{label}</button>
+      <button type="button" className="button small" aria-busy={busy || undefined} {...(about ? tipProps(tip, { up: true }) : {})}
+        {...press(busy, () => { setBusy(true); void run().finally(() => setBusy(false)); })}>{label}</button>
       {about && <TipBox id={tip}>{about}</TipBox>}
     </>
   );
 }
 // The engine asks for a reason with every release and keeps it in the room's record.
 const RELEASED = 'Released by the owner from the room page';
+// What a screen reader hears after an action on a part, where the row only loses a button.
+const PART_DONE: Record<string, string> = { managed_stop: 'Stop requested', stop_confirm: 'Stop confirmed', attempt_release: 'Copy released', review_skip: 'Review stopped' };
 type Ask = ReturnType<typeof useConfirm>['ask'];
 // `act` gives a part's row the commands that resolve it: stop an agent that has not confirmed its stop, release a copy that
 // still reserves the part's paths, and, with `carry`, carry on a part that waits or leave it out. `ask` puts leaving it out,
@@ -209,7 +212,7 @@ export function PartRows({ parts, seats, mode, act, ask, carry = false, answer =
                 {mode !== 'plan' && part.held && <p>Its copy keeps these paths reserved until its agent is confirmed stopped.</p>}
                 {mode !== 'plan' && part.checking && <p className="quiet-line">Converoom is checking whether its agent has stopped.</p>}
                 {act && (part.stop || part.confirm || (carry && part.waiting) || part.release || (part.skipReview && ask)) && (
-                  <div className="row-actions">
+                  <div className="row-actions" role="group" aria-label={`Part ${part.n}: ${part.title}`}>
                     {part.skipReview && ask && (
                       <button type="button" className="button small" onClick={(event) => ask({ question: skipQuestion(seats.name(part.skipReview ?? part.reviewerId), part.n), label: 'Stop review',
                         run: () => void act('review_skip', { partId: part.id }) }, event.currentTarget)}>
@@ -299,13 +302,13 @@ function CommentBox({ action, cancel, send, label = 'What should change', missin
     <div className="return-box">
       <div className="field">
         <label className="field-label" htmlFor={id}>{label}</label>
-        <textarea id={id} ref={field} rows={3} value={text} disabled={busy} aria-invalid={missing || undefined} aria-describedby={missing ? id + '-error' : undefined}
+        <textarea id={id} ref={field} rows={3} value={text} readOnly={busy} aria-invalid={missing || undefined} aria-describedby={missing ? id + '-error' : undefined}
           onChange={(event) => { setText(event.target.value); if (event.target.value.trim()) setMissing(false); }} />
         {missing && <p className="field-error" id={id + '-error'} role="alert"><State kind="fail">{missingText}</State></p>}
       </div>
       <div className="card-actions">
-        <button type="button" className="button" disabled={busy} onClick={cancel}>Cancel</button>
-        <button type="button" className="button primary" disabled={busy} aria-busy={busy || undefined} onClick={submit}>{action}</button>
+        <button type="button" className="button" {...press(busy, cancel)}>Cancel</button>
+        <button type="button" className="button primary" aria-busy={busy || undefined} {...press(busy, submit)}>{action}</button>
       </div>
     </div>
   );
@@ -387,17 +390,17 @@ function RequestCard({ view, permission, run, fail }: { view: RequestView; permi
       {(view.why || view.from) && <p className="ask-why">{view.why && <span>{view.why}</span>}{view.from && <span className="muted">{view.from}</span>}</p>}
       <div className="card-actions">
         <p className="start">If you do not answer in <TimeLeft until={view.until} />, {view.after}</p>
-        <button type="button" className="button" disabled={busy} onClick={() => answer('permission_deny', { requestId: permission.id })}>Deny</button>
+        <button type="button" className="button" {...press(busy, () => answer('permission_deny', { requestId: permission.id }))}>Deny</button>
         {/* The same grant with `remember`, as the old grant dialog's checkbox sent it: the engine then grants later requests for this tool itself. */}
         {view.remember && (
           <>
-            <button type="button" className="button" disabled={busy} onClick={() => answer(grant.command, { ...grant.args, remember: true })} {...tipProps(tip, { up: true })}>
+            <button type="button" className="button" {...press(busy, () => answer(grant.command, { ...grant.args, remember: true }))} {...tipProps(tip, { up: true })}>
               Allow in this room
             </button>
             <TipBox id={tip}>Later requests from this agent for {view.remember} run without asking in this room. You can take this back under Allowed tools.</TipBox>
           </>
         )}
-        <button type="button" className="button primary" disabled={busy} onClick={() => answer(grant.command, grant.args)}>Allow once</button>
+        <button type="button" className="button primary" {...press(busy, () => answer(grant.command, grant.args))}>Allow once</button>
       </div>
     </section>
   );
@@ -560,19 +563,22 @@ function Say({ send }: { send: (text: string) => Promise<void> }) {
     el.style.height = 'auto';
     el.style.height = Math.min(el.scrollHeight + 2, 160) + 'px';
   }, [text]);
+  // The box empties at once, so the next message can be typed while this one is sent. One that was not sent comes back.
   const submit = () => {
-    if (!text.trim() || busy) return;
+    const message = text.trim();
+    if (!message || busy) return;
     setBusy(true);
-    send(text.trim()).then(() => setText(''), () => {}).finally(() => setBusy(false));
+    setText('');
+    send(message).catch(() => setText((since) => [message, since].filter(Boolean).join('\n'))).finally(() => setBusy(false));
   };
   return (
     <div className="say">
       <div className="say-inner">
-        <textarea ref={field} rows={1} aria-label="Message the team" placeholder="Message the team" value={text} disabled={busy} {...tipProps(tip, { up: true })}
+        <textarea ref={field} rows={1} aria-label="Message the team" placeholder="Message the team" value={text} {...tipProps(tip, { up: true })}
           onChange={(event) => setText(event.target.value)}
           onKeyDown={(event) => { if (event.key === 'Enter' && (event.ctrlKey || event.metaKey)) { event.preventDefault(); submit(); } }} />
         <TipBox id={tip}>The agents read it before their next step.</TipBox>
-        <button type="button" className={`button${text.trim() ? ' primary' : ''}`} disabled={busy} aria-busy={busy || undefined} onClick={submit}>
+        <button type="button" className={`button${text.trim() ? ' primary' : ''}`} aria-busy={busy || undefined} {...press(busy, submit)}>
           <ArrowUp size={14} strokeWidth={2.4} aria-hidden="true" />Send
         </button>
       </div>
@@ -580,47 +586,54 @@ function Say({ send }: { send: (text: string) => Promise<void> }) {
   );
 }
 
-// The limits of a room that is running: the two the engine lets its owner change. A modal dialog, as the confirmation is:
+// The limits of a room that is running: the three the engine lets its owner change. A modal dialog, as the confirmation is:
 // the focus starts in the first field, and Escape or Cancel closes it without saving.
+const MINUTE_LIMITS = [
+  { key: 'turn', label: 'Turn limit', max: 1440,
+    about: 'The longest one agent may work without stopping. A turn that reaches it keeps its work and is continued once. Raising it also gives a turn that is running now more time.' },
+  { key: 'request', label: 'Request limit', max: 60,
+    about: 'How long an agent waits for your answer when it asks to use a tool. After that it goes on without the tool. The wait counts towards the turn limit. Raising it also gives a request that waits now more time.' },
+] as const;
 function LimitsDialog({ room, save, close }: { room: RecordData; save: (policy: RecordData) => Promise<unknown>; close: () => void }) {
   const limits = roomLimits(room);
-  const [minutes, setMinutes] = useState(String(limits.minutes)), [duration, setDuration] = useState(limits.maxDurationMs ?? 0);
-  const [bad, setBad] = useState(false), [error, setError] = useState(''), [busy, setBusy] = useState(false);
-  const dialog = useRef<HTMLDialogElement>(null), field = useRef<HTMLInputElement>(null), id = useId();
+  const [minutes, setMinutes] = useState({ turn: String(limits.turn), request: String(limits.request) }), [duration, setDuration] = useState(limits.maxDurationMs ?? 0);
+  const [bad, setBad] = useState<string[]>([]), [error, setError] = useState(''), [busy, setBusy] = useState(false);
+  const dialog = useRef<HTMLDialogElement>(null), fields = useRef<Record<string, HTMLInputElement | null>>({}), id = useId();
   useEffect(() => {
     dialog.current?.showModal();
-    field.current?.focus();
-    field.current?.select();
+    fields.current.turn?.focus();
+    fields.current.turn?.select();
   }, []);
   const submit = (event: FormEvent) => {
     event.preventDefault();
-    const value = Number(minutes);
-    if (!minutes.trim() || !Number.isInteger(value) || value < 1 || value > 1440) {
-      setBad(true);
-      return field.current?.focus();
-    }
+    if (busy) return;
+    const wrong = MINUTE_LIMITS.filter(({ key, max }) => {
+      const value = Number(minutes[key]);
+      return !minutes[key].trim() || !Number.isInteger(value) || value < 1 || value > max;
+    }).map(({ key }) => key);
+    setBad(wrong);
+    if (wrong.length) return fields.current[wrong[0]!]?.focus();
     setBusy(true);
     setError('');
-    save(limitsPolicy(value, duration || null)).then(() => dialog.current?.close(), (cause: unknown) => setError(failure(cause))).finally(() => setBusy(false));
+    save(limitsPolicy({ turn: Number(minutes.turn), request: Number(minutes.request) }, duration || null)).then(() => dialog.current?.close(), (cause: unknown) => setError(failure(cause))).finally(() => setBusy(false));
   };
   return (
     <dialog className="ask limits" ref={dialog} aria-labelledby={id} onClose={close}>
       <form onSubmit={submit} noValidate>
         <h2 className="section-label" id={id}>Limits</h2>
         <ul className="rows">
-          <li className="set-row">
-            <span className="set-name">
-              <Hint id={id + 'turn'} up about="The longest one agent may work without stopping. A turn that reaches it keeps its work and is continued once. Raising it also gives a turn that is running now more time.">
-                Turn limit
-              </Hint>
-            </span>
-            <span className="unit">
-              <input ref={field} type="number" inputMode="numeric" min={1} max={1440} value={minutes} disabled={busy} aria-labelledby={`${id}turn ${id}unit`}
-                aria-invalid={bad || undefined} aria-describedby={bad ? id + 'error' : undefined} onChange={(event) => { setMinutes(event.target.value); setBad(false); }} />
-              <span aria-hidden="true">min</span><span className="sr-only" id={id + 'unit'}>minutes</span>
-            </span>
-            {bad && <p className="field-error" id={id + 'error'} role="alert"><State kind="fail">Enter 1 to 1440 minutes</State></p>}
-          </li>
+          {MINUTE_LIMITS.map(({ key, label, max, about }) => (
+            <li className="set-row" key={key}>
+              <span className="set-name"><Hint id={id + key} up about={about}>{label}</Hint></span>
+              <span className="unit">
+                <input ref={(node) => { fields.current[key] = node; }} type="number" inputMode="numeric" min={1} max={max} value={minutes[key]} readOnly={busy}
+                  aria-labelledby={`${id}${key} ${id}${key}unit`} aria-invalid={bad.includes(key) || undefined} aria-describedby={bad.includes(key) ? id + key + 'error' : undefined}
+                  onChange={(event) => { setMinutes({ ...minutes, [key]: event.target.value }); setBad(bad.filter((k) => k !== key)); }} />
+                <span aria-hidden="true">min</span><span className="sr-only" id={id + key + 'unit'}>minutes</span>
+              </span>
+              {bad.includes(key) && <p className="field-error" id={id + key + 'error'} role="alert"><State kind="fail">Enter 1 to {max} minutes</State></p>}
+            </li>
+          ))}
           <li className="set-row">
             <span className="set-name">
               <Hint id={id + 'room'} up about="A room that runs this long stops and waits for you. The time counts from when the room started.">Room time limit</Hint>
@@ -633,8 +646,8 @@ function LimitsDialog({ room, save, close }: { room: RecordData; save: (policy: 
         </ul>
         {error && <ErrorNotice dismiss={() => setError('')}>{error}</ErrorNotice>}
         <div className="ask-actions">
-          <button type="button" className="button small" disabled={busy} onClick={() => dialog.current?.close()}>Cancel</button>
-          <button type="submit" className="button small primary" disabled={busy} aria-busy={busy || undefined}>Save</button>
+          <button type="button" className="button small" {...press(busy, () => dialog.current?.close())}>Cancel</button>
+          <button type="submit" className="button small primary" aria-disabled={busy || undefined} aria-busy={busy || undefined}>Save</button>
         </div>
       </form>
     </dialog>
@@ -644,13 +657,8 @@ function LimitsDialog({ room, save, close }: { room: RecordData; save: (policy: 
 export function RoomPage({ room, state, run, read, wide, back, loadEarlier, startBuild }: { room: RecordData; state: Snapshot; run: Run; read: Run; wide: boolean; back?: ReactNode;
   loadEarlier: () => Promise<void>; startBuild?: (goal: string, team: { team: TeamSeat[]; lead: number }) => void }) {
   const now = useNow(5000), roomId = string(room, 'id');
-  const [error, setError] = useState(''), [told, setTold] = useState(''), [limiting, setLimiting] = useState(false);
-  // What a command changed is said once to a screen reader, where the page itself only loses a control.
-  const tell = (text: string) => {
-    setTold(text);
-    setTimeout(() => setTold(''), 2000);
-  };
-  const confirm = useConfirm();
+  const [error, setError] = useState(''), [limiting, setLimiting] = useState(false), [switching, setSwitching] = useState(false);
+  const { tell, element: toldLine } = useTold(), confirm = useConfirm(), page = useRef<HTMLDivElement>(null);
   // People shows once the room is shared. Share room opens it, with the invite control, for a room that is not shared yet.
   const [sharing, setSharing] = useState(false), [inviting, setInviting] = useState(false), peopleFold = useRef<HTMLDetailsElement>(null);
   useEffect(() => {
@@ -684,7 +692,10 @@ export function RoomPage({ room, state, run, read, wide, back, loadEarlier, star
   const answer = s.type === 'answer', debate = s.type === 'debate', opener = openerOf(state, roomId), why = closedReason(state, room);
   const fail = (cause: unknown) => setError(failure(cause));
   const act = (command: string, args: RecordData = {}) => { setError(''); return run(command, { roomId, ...args }); };
-  const lifecycle = (command: string) => () => void act(command).catch(fail);
+  const lifecycle = (command: string) => () => {
+    setSwitching(true);
+    void act(command).catch(fail).finally(() => setSwitching(false));
+  };
   const last = s.running ? 'Stop and close' : 'Close room';
   // Closing a room asks in one modal dialog. The focus returns to what opened it.
   const ask = (by: HTMLElement | null) => confirm.ask({ question: closeQuestion(s, plan, result), label: last, run: () => void act('room_close').catch(fail) },
@@ -699,7 +710,7 @@ export function RoomPage({ room, state, run, read, wide, back, loadEarlier, star
   const woken = wokenChats(state, roomId), tools = s.ended ? [] : allowedTools(state, roomId);
   // A discussion, plan or result turn whose agent has not confirmed its stop gets the same two controls as a part's row.
   const stops = unstopped(state, roomId, con);
-  const partAct = (command: string, args: RecordData) => act(command, args).catch(fail);
+  const partAct = (command: string, args: RecordData) => act(command, args).then(() => { if (PART_DONE[command]) tell(PART_DONE[command]); }, fail);
   const waitingPlan = !s.ended && stage === 'approval' && plan?.status === 'proposed';
   const done = stage === 'done' && !!result, working = ['work', 'summary'].includes(stage) && !!plan;
   const lines = s.ended ? [] : writing(state, roomId, stage === 'plan' ? 'is writing the plan' : stage === 'summary' ? (debate ? 'is writing the summary' : 'is writing the result')
@@ -716,9 +727,13 @@ export function RoomPage({ room, state, run, read, wide, back, loadEarlier, star
   const folds = (focal === 'result' ? [partsFold, planFold, talkFold] : focal === 'parts' ? [planFold, talkFold] : focal === 'plan' ? [talkFold]
     : focal === 'folds' ? [partsFold, planFold, talkFold] : []).filter((f): f is [string, string, ReactNode] => !!f);
   const speaks = !s.ended && string(room, 'lifecycle') === 'active' && ['start', 'discuss1', 'discuss2', 'more', 'plan', 'work'].includes(stage);
+  // The room's state, the cards that wait for the owner and the parts that are done.
+  useNews(() => [s.requests > 0 ? `${s.label}, ${requestsLabel(s.requests)}` : s.label,
+    ...[...(page.current?.querySelectorAll('.card.needs .card-title') ?? [])].map((title) => title.textContent ?? ''),
+    ...(focal === 'parts' ? [partsMeta(parts, false, answer)] : [])], tell);
   return (
     <>
-      <div className="page-scroll">
+      <div className="page-scroll" ref={page}>
         <div className="page-inner">
           <header className="rp-head">
             <div className="rp-top">
@@ -728,8 +743,12 @@ export function RoomPage({ room, state, run, read, wide, back, loadEarlier, star
               <div className="rp-actions">
                 <Status kind={s.kind}>{s.label}</Status>
                 {s.requests > 0 && <Status kind="needs">{requestsLabel(s.requests)}</Status>}
-                {s.running && <button type="button" className="button small" onClick={lifecycle('room_pause')}><Pause size={12} strokeWidth={2.2} aria-hidden="true" />Pause</button>}
-                {s.kind === 'paused' && <button type="button" className="button small" onClick={lifecycle('room_resume')}>Resume</button>}
+                {/* One control with two names, so the focus stays on it, and a second press waits until the first is done. */}
+                {(s.running || s.kind === 'paused') && (
+                  <button type="button" className="button small" {...press(switching, lifecycle(s.running ? 'room_pause' : 'room_resume'))}>
+                    {s.running ? <><Pause size={12} strokeWidth={2.2} aria-hidden="true" />Pause</> : 'Resume'}
+                  </button>
+                )}
                 <RoomMenu items={[
                   ...(folder ? [{ label: 'Open folder', icon: <Folder size={14} aria-hidden="true" />, run: () => void read('room_folder_open', { roomId }).catch(fail) }] : []),
                   { label: 'Copy room link', icon: <Copy size={14} aria-hidden="true" />, run: copyLink },
@@ -740,7 +759,7 @@ export function RoomPage({ room, state, run, read, wide, back, loadEarlier, star
                     run: () => void act('seat_detach', { seatId: chat.seatId }).then(() => tell(`${chat.name} is no longer woken`), fail) })),
                   ...(s.ended ? [] : [null, { label: last, icon: <Square size={12} strokeWidth={2.6} aria-hidden="true" />, run: () => ask(null) }]),
                 ]} />
-                <span className="sr-only" role="status">{told}</span>
+                {toldLine}
               </div>
             </div>
             {goal && goal !== title && <p className="rp-goal">{goal}</p>}
@@ -748,12 +767,12 @@ export function RoomPage({ room, state, run, read, wide, back, loadEarlier, star
             {why && <p className="quiet-line closed-why">{why}</p>}
             {opener && <p className="rp-folder"><MessageSquare size={13} aria-hidden="true" /><span>Opened from {opener}</span></p>}
           </header>
-          <Band key={s.stage} team={team} s={s} wide={wide} />
+          <Band team={team} s={s} wide={wide} />
           {error && <ErrorNotice dismiss={() => setError('')}>{error}</ErrorNotice>}
           {stops.length > 0 && (
             <section className="stops" aria-label="Agents that have not confirmed a stop">
               {stops.map((line) => (
-                <div key={line.id} className="stop-line">
+                <div key={line.id} className="stop-line" role="group" aria-label={line.name}>
                   <State kind="warn">{line.label}</State>
                   {line.stop && <RowAction label="Stop agent" about="Ends this agent's process on this computer." run={() => partAct('managed_stop', { turnId: line.id })} />}
                   {line.confirm && (
@@ -770,7 +789,9 @@ export function RoomPage({ room, state, run, read, wide, back, loadEarlier, star
             <section className="card needs" aria-label="Room stopped">
               <div className="card-head"><Status kind="needs">Needs you</Status><h2 className="card-title">Room stopped</h2></div>
               <p className="card-text">{blocked}</p>
-              <div className="card-actions"><button type="button" className="button primary" onClick={lifecycle('conductor_retry')}>Try again</button></div>
+              <div className="card-actions">
+                <button type="button" className="button primary" {...press(switching, () => { tell('Trying again'); lifecycle('conductor_retry')(); })}>Try again</button>
+              </div>
             </section>
           )}
           {held && !s.ended && <HoldCard parts={parts} act={act} fail={fail} close={ask} />}
@@ -818,7 +839,7 @@ export function RoomPage({ room, state, run, read, wide, back, loadEarlier, star
               {showPeople && (
                 <details className="fold" ref={peopleFold}>
                   <summary><Chev /><span className="section-label">People</span><span className="fold-meta">{share.meta}</span></summary>
-                  <div className="fold-body"><People room={room} state={state} run={run} read={read} inviting={inviting} setInviting={setInviting} ask={confirm.ask} /></div>
+                  <div className="fold-body"><People room={room} state={state} run={run} read={read} inviting={inviting} setInviting={setInviting} ask={confirm.ask} tell={tell} /></div>
                 </details>
               )}
               {/* What "Allow in this room" allowed: the engine grants these itself until the owner forgets one. */}
@@ -830,8 +851,10 @@ export function RoomPage({ room, state, run, read, wide, back, loadEarlier, star
                       {tools.map((tool) => (
                         <li key={tool.id} className="set-row tool-row">
                           <span className="set-name"><code>{tool.tool}</code><span className="muted">{tool.agent}</span></span>
-                          <RowAction label="Forget" about="The next request for this tool waits for you again."
-                            run={() => act('tool_forget', { product: tool.product, tool: tool.tool }).then(() => tell(`${tool.tool} is no longer allowed`), fail)} />
+                          <span className="act" role="group" aria-label={`${tool.tool}, ${tool.agent}`}>
+                            <RowAction label="Forget" about="The next request for this tool waits for you again."
+                              run={() => act('tool_forget', { product: tool.product, tool: tool.tool }).then(() => tell(`${tool.tool} is no longer allowed`), fail)} />
+                          </span>
                         </li>
                       ))}
                     </ul>
@@ -842,7 +865,7 @@ export function RoomPage({ room, state, run, read, wide, back, loadEarlier, star
           )}
         </div>
       </div>
-      {speaks && <Say send={(text) => act('room_barge_in', { text }).then(() => undefined, (cause) => { fail(cause); throw cause; })} />}
+      {speaks && <Say send={(text) => act('room_barge_in', { text }).then(() => tell('Message sent'), (cause) => { fail(cause); throw cause; })} />}
       {limiting && (
         <LimitsDialog room={room} save={(policy) => act('policy_update', { policy }).then(() => tell('Limits saved'))}
           close={() => { setLimiting(false); menuButton()?.focus(); }} />

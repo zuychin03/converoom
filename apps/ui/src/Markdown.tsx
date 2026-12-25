@@ -15,7 +15,7 @@ function block(b: Block, i: number): ReactNode {
   if (b.t === 'h') return b.level === 1 ? <h3 key={i} className="md-h">{spans(b.c)}</h3> : b.level === 2 ? <h4 key={i} className="md-h">{spans(b.c)}</h4>
     : <h5 key={i} className="md-h">{spans(b.c)}</h5>;
   if (b.t === 'ul') return <ul key={i}>{b.items.map((item, k) => <li key={k}>{spans(item)}</li>)}</ul>;
-  if (b.t === 'ol') return <ol key={i}>{b.items.map((item, k) => <li key={k}>{spans(item)}</li>)}</ol>;
+  if (b.t === 'ol') return <ol key={i} start={b.start}>{b.items.map((item, k) => <li key={k}>{spans(item)}</li>)}</ol>;
   if (b.t === 'code') return <pre key={i}><code>{b.v}</code></pre>;
   if (b.t === 'quote') return <blockquote key={i}>{spans(b.c)}</blockquote>;
   return <hr key={i} />;

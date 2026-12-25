@@ -184,6 +184,7 @@ export function App() {
   };
   async function pair(event: React.FormEvent) {
     event.preventDefault();
+    if (pairing) return;
     setPairing(true);
     setError('');
     try {
@@ -272,11 +273,11 @@ export function App() {
                 value={code}
                 onChange={(event) => setCode(event.target.value)}
                 required
-                disabled={pairing}
+                readOnly={pairing}
               />
             </label>
             {error && <ErrorNotice>{error}</ErrorNotice>}
-            <button className="button primary wide" disabled={pairing || !code.trim()} aria-busy={pairing || undefined}>
+            <button className="button primary wide" disabled={!pairing && !code.trim()} aria-disabled={pairing || undefined} aria-busy={pairing || undefined}>
               {pairing ? 'Pairing…' : 'Connect to Converoom'}
             </button>
             <p className="rail-note">The code goes straight to this local server and is never stored in the browser.</p>

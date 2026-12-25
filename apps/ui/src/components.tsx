@@ -1,4 +1,4 @@
-import { useEffect, useId, useRef, useState, type ReactNode } from 'react';
+import { useCallback, useEffect, useId, useRef, useState, type ReactNode } from 'react';
 import { flushSync } from 'react-dom';
 import { AlertTriangle, Check, ChevronRight, Circle, CircleHelp, Diamond, Pause, Square, X } from 'lucide-react';
 import type { RecordData } from './api.js';
@@ -93,13 +93,50 @@ export function useConfirm() {
   return { ask, element };
 }
 
+// What a command changed, said once to a screen reader, where the page itself only changes a word or loses a card. The element
+// is on the page from the start, so its first words are heard, and the key makes the same words twice a change.
+export function useTold() {
+  const [told, setTold] = useState({ text: '', n: 0 }), timer = useRef<ReturnType<typeof setTimeout>>(undefined);
+  const waiting = useRef<string[]>([]);
+  const say = useCallback(() => {
+    const put = (next: string) => setTold((last) => ({ text: next, n: last.n + 1 }));
+    clearTimeout(timer.current);
+    put(waiting.current.splice(0).join('. '));
+    timer.current = setTimeout(() => put(''), 4000);
+  }, []);
+  const tell = useCallback((text: string) => {
+    waiting.current.push(text);
+    // A modal dialog silences the page behind it, so what happens meanwhile is said once the dialog closes.
+    const dialog = document.querySelector('dialog:modal');
+    if (dialog) dialog.addEventListener('close', say, { once: true });
+    else say();
+  }, [say]);
+  return { tell, element: <span className="sr-only" role="status"><span key={told.n}>{told.text}</span></span> };
+}
+// Tells each of a page's lines once when it is new. What the page opens with is read with the page, so it is not news.
+export function useNews(read: () => string[], tell: (text: string) => void) {
+  const heard = useRef<string[]>(undefined);
+  useEffect(() => {
+    const lines = read(), news = lines.filter((line) => !heard.current?.includes(line));
+    if (heard.current && news.length) tell(news.join('. '));
+    heard.current = lines;
+  });
+}
+
 export function ErrorNotice({ children, dismiss }: { children: ReactNode; dismiss?: () => void }) {
+  // Dismissing goes back to what had the focus when the error came: as a rule the control that failed.
+  const from = useRef<Element | null>(null);
+  useEffect(() => { from.current = document.activeElement; }, []);
+  const close = (event: React.MouseEvent<HTMLButtonElement>) => {
+    if (from.current instanceof HTMLElement && from.current !== document.body) from.current.focus({ preventScroll: !event.currentTarget.matches(':focus-visible') });
+    dismiss?.();
+  };
   return (
     <div className="notice-error" role="alert">
       <AlertTriangle size={16} aria-hidden="true" />
       <span>{children}</span>
       {dismiss && (
-        <button type="button" className="icon-button" aria-label="Dismiss error" onClick={dismiss}>
+        <button type="button" className="icon-button" aria-label="Dismiss error" onClick={close}>
           <X size={16} aria-hidden="true" />
         </button>
       )}

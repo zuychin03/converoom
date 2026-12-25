@@ -39,6 +39,7 @@ export function Named({ name, children }: { name: string; children: (props: { 'd
 // Team and stage strip: one tab stop each, and the arrow keys move inside.
 export function useRoving(start: number) {
   const [at, setAt] = useState(start);
+  useEffect(() => setAt(start), [start]);
   const onKeyDown = (event: KeyboardEvent<HTMLElement>) => {
     if (!['ArrowRight', 'ArrowLeft', 'Home', 'End'].includes(event.key)) return;
     const stops = [...event.currentTarget.querySelectorAll('button')], from = stops.indexOf(document.activeElement as HTMLButtonElement);
@@ -74,10 +75,10 @@ export function useTips(root: RefObject<HTMLElement | null>) {
     };
     const place = (t: HTMLElement, box: HTMLElement) => {
       const r = t.getBoundingClientRect(), w = box.offsetWidth, h = box.offsetHeight;
-      // Above its trigger when asked, or when it would run past the bottom of the window.
+      // Above its trigger when asked, or when it would run past the bottom of the window. A window too low for either keeps it inside.
       const up = (t.dataset.side === 'up' || r.bottom + 6 + h > window.innerHeight - 8) && r.top - h - 6 > 8;
       box.style.left = Math.max(8, Math.min(r.left, window.innerWidth - w - 8)) + 'px';
-      box.style.top = (up ? r.top - h - 6 : r.bottom + 6) + 'px';
+      box.style.top = (up ? r.top - h - 6 : Math.max(8, Math.min(r.bottom + 6, window.innerHeight - h - 8))) + 'px';
     };
     const show = (t: HTMLElement) => {
       clearTimeout(leaving);
@@ -99,7 +100,7 @@ export function useTips(root: RefObject<HTMLElement | null>) {
       }
     };
     const out = (e: MouseEvent) => {
-      if (!shown || shown === pinned || document.activeElement === shown) return;
+      if (!shown || shown === pinned || shown.matches(':focus-visible')) return;
       const to = e.relatedTarget;
       if (to instanceof Element && (shown.contains(to) || to.closest('.tip-box'))) return;
       if (trigger(e.target) === shown || (e.target instanceof Element && e.target.closest('.tip-box'))) {
@@ -109,7 +110,8 @@ export function useTips(root: RefObject<HTMLElement | null>) {
     };
     const focusIn = (e: FocusEvent) => {
       const t = trigger(e.target);
-      if (!t || t === quiet) return;
+      // A focus that a form gives back after a click is not one the person moved, so it opens no tip.
+      if (!t || t === quiet || !t.matches(':focus-visible')) return;
       // Entering the team or the stage strip with Tab says once, in the tip, how to move inside it.
       const group = t.closest<HTMLElement>('[data-roving]'), keys = boxOf(t)?.querySelector<HTMLElement>('.keys');
       if (group && keys && tabbed && !group.dataset.told && !(e.relatedTarget instanceof Node && group.contains(e.relatedTarget))) {

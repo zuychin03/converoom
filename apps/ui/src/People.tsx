@@ -1,8 +1,9 @@
-import { useEffect, useId, useRef, useState } from 'react';
+import { useId, useState, type Ref } from 'react';
 import { Check, Copy, Plus } from 'lucide-react';
 import { isRecord, string, type RecordData, type Snapshot } from './api.js';
 import { ErrorNotice, State, TimeLeft, Who, useNow, type Run } from './components.js';
 import { canShare, peopleOf, removeQuestion, sharedAddress, type Person } from './conduct.js';
+import { press, useInPlace } from './focus.js';
 import { Hint, Named, TipBox, tipProps } from './Tip.js';
 
 // P5: who is in a shared room, as its owner sees them. Inviting, confirming and withdrawing act in place; removing a person
@@ -26,17 +27,17 @@ function CopyButton({ name, text, fail }: { name: string; text: string; fail: (c
     </>
   );
 }
-function TipButton({ label, about, primary = false, off = false, run }: { label: string; about: string; primary?: boolean; off?: boolean; run: () => void }) {
+function TipButton({ label, about, primary = false, off = false, run, ref }: { label: string; about: string; primary?: boolean; off?: boolean; run: () => void; ref?: Ref<HTMLButtonElement> }) {
   const tip = useId();
   return (
     <>
-      <button type="button" className={`button small${primary ? ' primary' : ''}`} disabled={off} onClick={run} {...tipProps(tip, { up: true })}>{label}</button>
+      <button type="button" ref={ref} className={`button small${primary ? ' primary' : ''}`} {...press(off, run)} {...tipProps(tip, { up: true })}>{label}</button>
       <TipBox id={tip}>{about}</TipBox>
     </>
   );
 }
 
-export function People({ room, state, run, read, inviting, setInviting, ask }: {
+export function People({ room, state, run, read, inviting, setInviting, ask, tell }: {
   room: RecordData;
   state: Snapshot;
   run: Run;
@@ -45,6 +46,8 @@ export function People({ room, state, run, read, inviting, setInviting, ask }: {
   inviting: boolean;
   setInviting: (on: boolean) => void;
   ask: Ask;
+  // Says to a screen reader what a command did.
+  tell: (text: string) => void;
 }) {
   const now = useNow(5000), roomId = string(room, 'id'), view = peopleOf(state, room, now), open = canShare(room);
   // Where an invited person goes. While the shared listener is off there is nowhere to send them, so no invitation is made.
@@ -54,22 +57,24 @@ export function People({ room, state, run, read, inviting, setInviting, ask }: {
   // A new code is shown once, here, until it is hidden or its time is up.
   const [invitation, setInvitation] = useState<RecordData>();
   const [reading, setReading] = useState<RecordData>(), [adding, setAdding] = useState(false), [file, setFile] = useState('notes.md'), [content, setContent] = useState('');
-  const person = useRef<HTMLInputElement>(null), fileName = useRef<HTMLInputElement>(null), invite = useId(), add = useId();
-  useEffect(() => { if (inviting) person.current?.focus(); }, [inviting]);
-  useEffect(() => { if (adding) fileName.current?.focus(); }, [adding]);
+  const { field: person, opener: inviter } = useInPlace(inviting), { field: fileName, opener: adder } = useInPlace(adding), invite = useId(), add = useId();
   const fail = (cause: unknown) => setError(failure(cause));
-  const act = (command: string, args: RecordData, then?: (result: unknown) => void) => {
+  const act = (command: string, args: RecordData, said: string, then?: (result: unknown) => void) => {
     setBusy(true);
     setError('');
-    run(command, { roomId, ...args }).then(then, fail).finally(() => setBusy(false));
+    run(command, { roomId, ...args }).then((result) => {
+      then?.(result);
+      tell(said);
+    }, fail).finally(() => setBusy(false));
   };
   const code = (result: unknown) => { if (isRecord(result)) setInvitation(result); };
   const create = () => {
+    if (busy) return;
     if (!name.trim()) {
       setMissing(true);
       return person.current?.focus();
     }
-    act('membership_invite', { displayName: name.trim(), role }, (result) => {
+    act('membership_invite', { displayName: name.trim(), role }, 'Invitation created', (result) => {
       code(result);
       setName('');
       setInviting(false);
@@ -85,7 +90,7 @@ export function People({ room, state, run, read, inviting, setInviting, ask }: {
       const digest = [...new Uint8Array(await crypto.subtle.digest('SHA-256', bytes))].map((b) => b.toString(16).padStart(2, '0')).join('');
       ask({ question: `Publish ${file.trim()} (${bytes.length} bytes) to everyone in this room? It cannot be changed afterwards.`, label: 'Publish',
         run: () => act('shared_artefact_publish', { name: file.trim(), content, digest, mimeType: file.trim().endsWith('.md') ? 'text/markdown' : 'text/plain' },
-          () => { setContent(''); setAdding(false); }) }, by);
+          'File published', () => { setContent(''); setAdding(false); }) }, by);
     } catch (cause) {
       fail(cause);
     }
@@ -96,7 +101,7 @@ export function People({ room, state, run, read, inviting, setInviting, ask }: {
       {error && <ErrorNotice dismiss={() => setError('')}>{error}</ErrorNotice>}
       <div className="people-top">
         {open && address && !inviting && (
-          <TipButton label="Invite someone" run={() => setInviting(true)}
+          <TipButton label="Invite someone" ref={inviter} run={() => setInviting(true)}
             about="Give the person the address, this room ID and the one-use code. Check who they are before you confirm them." />
         )}
         {open && !address && (
@@ -129,8 +134,8 @@ export function People({ room, state, run, read, inviting, setInviting, ask }: {
             </select>
           </div>
           <div className="card-actions">
-            <button type="button" className="button" disabled={busy} onClick={() => { setInviting(false); setMissing(false); }}>Cancel</button>
-            <button type="button" className="button primary" disabled={busy} onClick={create}>Create invitation</button>
+            <button type="button" className="button" {...press(busy, () => { setInviting(false); setMissing(false); })}>Cancel</button>
+            <button type="button" className="button primary" {...press(busy, create)}>Create invitation</button>
           </div>
         </div>
       )}
@@ -151,19 +156,19 @@ export function People({ room, state, run, read, inviting, setInviting, ask }: {
                 <span className="row-title">{p.name}</span><span className="tag">{p.role}</span>
                 <State kind={p.kind}>{p.label}</State>
                 {open && (
-                  <span className="act">
+                  <span className="act" role="group" aria-label={p.name}>
                     {p.pending && (
-                      <TipButton label="Confirm" primary off={busy} run={() => act('membership_confirm', member(p))}
+                      <TipButton label="Confirm" primary off={busy} run={() => act('membership_confirm', member(p), `${p.name} confirmed`)}
                         about="Check their owner ID and generation with them first. Confirming lets them into the room. It does not let their agents run." />
                     )}
                     {!p.pending && !p.lapsed && (
                       <TipButton label="Recovery code" off={busy}
-                        run={() => act('membership_invite', { displayName: p.name, role: p.role.toLowerCase(), recoverMemberId: p.id, expectedGeneration: p.generation }, code)}
+                        run={() => act('membership_invite', { displayName: p.name, role: p.role.toLowerCase(), recoverMemberId: p.id, expectedGeneration: p.generation }, 'Recovery code created', code)}
                         about="For someone who lost their session. Using the code ends their old sessions and agent registrations, and you confirm them again." />
                     )}
                     {!p.removed && (
-                      <button type="button" className="button small" disabled={busy}
-                        onClick={(event) => ask({ question: removeQuestion(p.name), label: 'Remove', run: () => act('membership_revoke', member(p)) }, event.currentTarget)}>
+                      <button type="button" className="button small"
+                        {...press(busy, (event) => ask({ question: removeQuestion(p.name), label: 'Remove', run: () => act('membership_revoke', member(p), `${p.name} removed`) }, event.currentTarget))}>
                         Remove
                       </button>
                     )}
@@ -179,7 +184,7 @@ export function People({ room, state, run, read, inviting, setInviting, ask }: {
               <div className="person-head">
                 <span className="row-title">{i.name}</span><span className="tag">{i.role}</span>
                 <State kind="idle" extra={<TimeLeft until={i.expiresAt} />}>{i.recovery ? 'Recovery code' : 'Invited'}</State>
-                {open && <span className="act"><button type="button" className="button small" disabled={busy} onClick={() => act('invitation_revoke', { invitationId: i.id })}>Withdraw</button></span>}
+                {open && <span className="act" role="group" aria-label={i.name}><button type="button" className="button small" {...press(busy, () => act('invitation_revoke', { invitationId: i.id }, 'Invitation withdrawn'))}>Withdraw</button></span>}
               </div>
             </li>
           ))}
@@ -188,7 +193,7 @@ export function People({ room, state, run, read, inviting, setInviting, ask }: {
       {(view.artefacts.length > 0 || view.shared) && (
         <div className="people-top">
           <Hint className="section-label" about="Text or Markdown that everyone in the room can read. 1 MiB each at most, and a published file cannot be changed.">Artefacts</Hint>
-          {open && string(room, 'lifecycle') === 'active' && !adding && <button type="button" className="button small" onClick={() => setAdding(true)}><Plus size={12} aria-hidden="true" />Add a file</button>}
+          {open && string(room, 'lifecycle') === 'active' && !adding && <button type="button" ref={adder} className="button small" onClick={() => setAdding(true)}><Plus size={12} aria-hidden="true" />Add a file</button>}
         </div>
       )}
       {adding && (
@@ -202,8 +207,8 @@ export function People({ room, state, run, read, inviting, setInviting, ask }: {
             <textarea id={add + '-text'} rows={5} value={content} onChange={(event) => setContent(event.target.value)} />
           </div>
           <div className="card-actions">
-            <button type="button" className="button" disabled={busy} onClick={() => setAdding(false)}>Cancel</button>
-            <button type="button" className="button" disabled={busy} onClick={(event) => void publish(event.currentTarget)}>Publish</button>
+            <button type="button" className="button" {...press(busy, () => setAdding(false))}>Cancel</button>
+            <button type="button" className="button" {...press(busy, (event) => void publish(event.currentTarget))}>Publish</button>
           </div>
         </div>
       )}
@@ -215,7 +220,7 @@ export function People({ room, state, run, read, inviting, setInviting, ask }: {
               <li key={a.id} className="person">
                 <div className="person-head">
                   <code className="row-title">{a.name}</code><span className="muted">{a.by}</span><span className="muted">{a.size}</span>
-                  <span className="act">
+                  <span className="act" role="group" aria-label={a.name}>
                     <button type="button" className="button small" aria-expanded={shownHere}
                       onClick={() => (shownHere ? setReading(undefined)
                         : void read('shared_artefact_get', { roomId, artefactId: a.id }).then((result) => { if (isRecord(result)) setReading(result); }, fail))}>

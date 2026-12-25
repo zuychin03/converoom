@@ -1,9 +1,9 @@
 import { useEffect, useRef, useState } from 'react';
 import { ArrowLeft, ChevronRight, Diamond, Plus, Settings as SettingsIcon } from 'lucide-react';
 import { string, type RecordData, type Snapshot } from './api.js';
-import { ErrorNotice, State, useNow, useWide, type Run } from './components.js';
+import { ErrorNotice, State, useNow, useTold, useWide, type Run } from './components.js';
 import {
-  backLabel, conductedRooms, connectionViews, connectionsNeed, emptyDraft, listState, needsCount, requestsLabel, roomState, roomTeam, sharedRoomOf, sharedRooms,
+  backLabel, conductedRooms, connectionViews, connectionsNeed, emptyDraft, listState, needingRooms, needsCount, needsLine, requestsLabel, roomState, roomTeam, sharedRoomOf, sharedRooms,
   type Draft, type TeamSeat,
 } from './conduct.js';
 import { GuestRoomPage } from './Guest.js';
@@ -112,7 +112,17 @@ export function Shell({ state, roomId, view, opening, go, run, read, readRoom, l
   };
   const suggested = emptyDraft(state?.discovery ?? null);
   // A turn asked of one of the owner's agents in someone else's room waits in Settings, so its button says so.
-  const asks = state ? connectionsNeed(connectionViews(state, now)) : 0;
+  const asks = state ? connectionsNeed(connectionViews(state, now)) : 0, asksLine = asks ? `Settings. ${requestsLabel(asks)} ${asks === 1 ? 'needs' : 'need'} you` : '';
+  // What starts to wait in another room or in Settings is said once. The open room says its own state.
+  const { tell, element: toldLine } = useTold(), heard = useRef<{ rooms: string[]; asks: number }>(undefined);
+  useEffect(() => {
+    if (!state) return;
+    const before = heard.current, waits = needingRooms(state, now), here = view === 'room' && room ? roomId : '';
+    heard.current = { rooms: waits, asks };
+    if (!before) return;
+    const news = [waits.some((id) => id !== here && !before.rooms.includes(id)) ? needsLine(waits.filter((id) => id !== here).length, !!here) : '', asks > before.asks ? asksLine : ''];
+    if (news.some(Boolean)) tell(news.filter(Boolean).join('. '));
+  });
   const lastType = string(newest ?? {}, 'resultType'), remembered = lastType === 'debate' || lastType === 'build' ? { result: lastType as Draft['result'] } : {};
   const shown = draft ?? (!first && last && last.team.length >= 2 ? { ...suggested, ...remembered, team: last.team, lead: last.lead, preset: 'last' } : { ...suggested, ...remembered });
   // A debate's summary carried into a new room that plans and builds: the form opens filled in, and the owner adds the folder and starts it.
@@ -137,6 +147,7 @@ export function Shell({ state, roomId, view, opening, go, run, read, readRoom, l
       <a className="skip-link" href="#main-content" onClick={(event) => { event.preventDefault(); document.getElementById('main-content')?.focus(); }}>
         Skip to content
       </a>
+      {toldLine}
       <aside className="rail" aria-label="Rooms">
         <div className="rail-head"><span className="mark" aria-hidden="true"><i /></span><span className="wordmark">Converoom</span></div>
         {loaded && !first && (
@@ -166,7 +177,7 @@ export function Shell({ state, roomId, view, opening, go, run, read, readRoom, l
         </ul>
         <div className="rail-foot">
           <button type="button" className="button ghost small" aria-current={view === 'settings' ? 'page' : undefined} onClick={() => toSettings('.rail-foot .button')}
-            aria-label={asks ? `Settings. ${requestsLabel(asks)} ${asks === 1 ? 'needs' : 'need'} you` : undefined}>
+            aria-label={asksLine || undefined}>
             <SettingsIcon size={14} aria-hidden="true" />Settings
             {asks > 0 && <span className="back-need" aria-hidden="true"><Diamond size={9} fill="currentColor" strokeWidth={0} />{asks}</span>}
           </button>

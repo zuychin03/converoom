@@ -10,7 +10,7 @@ import { createRuntime } from '../apps/daemon/src/runtime.js';
 import { scopeDigest } from '../packages/store/src/index.js';
 import { sharedCommand } from '../packages/core/src/membership.js';
 import { createServer, issueBridgeCredential } from '../apps/daemon/src/server.js';
-import { REMOTE_PUBLICATION_MARGIN_MS } from '../packages/remote/src/client.js';
+import { REMOTE_PUBLICATION_MARGIN_MS } from '../packages/core/src/index.js';
 import type { Actor, Runtime, Room, Seat, HumanMembership, RemoteConnection, RemoteProposal, ToolArgs, Turn, Event } from '../packages/shared/src/contracts.js';
 const a: Actor = { kind: 'human', principalId: 'human-a', ownerId: 'owner-a' };
 const remoteB: Actor = { kind: 'human', principalId: 'remote-human-b', ownerId: 'remote-owner-b' };

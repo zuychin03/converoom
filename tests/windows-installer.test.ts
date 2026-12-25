@@ -7,6 +7,8 @@ import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { parseOnboardProducts } from '../apps/cli/src/onboard.js';
 
+// Windows tells every open window about a changed PATH, and one that does not answer holds each announcement up by a second.
+const SLOW = ['launcher', 'path', 'earlier-node'];
 async function install(mode: string) {
   const root = await mkdtemp(join(tmpdir(), 'converoom-windows-bundle-'));
   try {
@@ -30,7 +32,7 @@ async function install(mode: string) {
     if (mode === 'entry') await writeFile(join(root, 'install.ps1'), await readFile('scripts/install-windows.ps1'));
     await writeFile(fixture, Buffer.concat([Buffer.from([0xef, 0xbb, 0xbf]), await readFile('tests/fixtures/windows-installer.ps1')]));
     const result = await promisify(execFile)('powershell.exe', ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File',
-      fixture, '-ModulePath', resolve('scripts/windows-install.psm1'), '-NodePath', process.execPath, '-Root', root, '-Mode', mode], { windowsHide: true, timeout: mode === 'launcher' ? 45000 : 15000 });
+      fixture, '-ModulePath', resolve('scripts/windows-install.psm1'), '-NodePath', process.execPath, '-Root', root, '-Mode', mode], { windowsHide: true, timeout: SLOW.includes(mode) ? 45000 : 15000 });
     const receipt = JSON.parse((await readFile(join(root, 'result.json'), 'utf8')).replace(/^\uFEFF/, ''));
     if (mode === 'entry') receipt.receipt = JSON.parse(await readFile(join(root, 'argv.json'), 'utf8'));
     return { ...receipt, output: result.stdout };

@@ -159,13 +159,14 @@ async function control(request: IncomingMessage, response: ServerResponse) {
     response.end(JSON.stringify({ roomId: copy.id, chat, managed }));
     return;
   }
-  // The connected-tool request of a conducted room's builder again, as its next call of that tool would ask it.
+  // A request for a connected tool, as the agent of that turn makes it with its next call. With `start` the turn begins here: this runtime runs none.
   if (request.method === 'POST' && requestUrl.pathname === '/tool-ask') {
-    const { roomId, turnId } = await body(request) as { roomId: string; turnId: string }, store = runtime.core.store;
-    const seat = store.list<Seat>('seat', { roomId }).find((s) => s.product === 'codex' && s.role !== 'observer')!;
+    const { roomId, turnId, start } = await body(request) as { roomId: string; turnId: string; start?: boolean }, store = runtime.core.store;
+    const turn = store.get<Turn>('turn', turnId)!, seat = store.get<Seat>('seat', turn.seatId)!;
+    if (start) store.put('turn', turnId, { ...turn, status: 'running', startedAt: Date.now(), sessionId: 'browser-native-fixture' });
     const asked = await runtime.core.dispatch({ kind: 'agent', principalId: seat.principalId, ownerId: seat.ownerId }, 'permission_request', { roomId, action: 'vendor_tool',
-      summary: 'Native codex tool needs approval', clientKey: crypto.randomUUID(),
-      scope: { turnId, product: 'codex', request: { toolCall: { kind: 'other', name: 'mcp__docs__search', title: 'Search the design docs again' } } } }) as ToolArgs;
+      summary: `Native ${seat.product} tool needs approval`, clientKey: crypto.randomUUID(),
+      scope: { turnId, product: seat.product, request: { toolCall: { kind: 'other', name: 'mcp__docs__search', title: 'Search the design docs again' } } } }) as ToolArgs;
     response.writeHead(200, { 'content-type': 'application/json' });
     response.end(JSON.stringify({ status: store.get<ToolArgs>('permission', String(asked.id))?.status }));
     return;
@@ -214,6 +215,15 @@ async function control(request: IncomingMessage, response: ServerResponse) {
       status: 'authorizing', clientId: 'participant-bridge', product: 'kiro', mode: 'polling', credentialRef: unknown + '.json', maxTurns: 3, maxTurnMs: 60000, cursor: 0, updatedAt: Date.now() });
     response.writeHead(200, { 'content-type': 'application/json' });
     response.end(JSON.stringify({ waiting, building, ready, paused, copyId: copy.id }));
+    return;
+  }
+  // The owner of one of those rooms approved its plan, as the participant client then writes the room down.
+  if (request.method === 'POST' && requestUrl.pathname === '/shared-approved') {
+    const { id } = await body(request) as { id: string }, store = runtime.core.store, c = store.get<ToolArgs>('remote_connection', id)!;
+    const room = c.room as ToolArgs, view = room.conducted as ToolArgs, { autoApproveAt: _timer, ...plan } = view.plan as ToolArgs;
+    const parts = (plan.parts as ToolArgs[]).map((part, i) => ({ ...part, status: i ? 'pending' : 'working', reworks: 0 }));
+    store.put('remote_connection', id, { ...c, room: { ...room, phase: 'execution', conducted: { ...view, stage: 'work', plan: { ...plan, status: 'approved', parts } } } });
+    response.writeHead(204).end();
     return;
   }
   // P5, the browser participant: what the room's owner does for one person, through the real commands, so the page at /shared can

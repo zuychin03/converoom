@@ -113,6 +113,9 @@ describe('an agent\'s Markdown', () => {
     expect(ol!.t === 'ol' && ol!.items.map(plain)).toEqual(['The question', 'The recommendation with a reason']);
     expect(blocks(text)[5]).toEqual({ t: 'code', v: 'npm test' });
   });
+  it('keeps the number a list starts at, so one that bullets or a blank line interrupt goes on where it was', () => {
+    expect(blocks('1. First\n   - Detail\n2. Second\n\n10) Tenth').map((b) => (b.t === 'ol' ? b.start : b.t))).toEqual([1, 'ul', 2, 10]);
+  });
   it('draws only web links as links, and keeps HTML and anything else it does not know as text', () => {
     expect(inline('See [the docs](https://example.com/a) and [this](javascript:alert(1)).')).toEqual([{ t: 'text', v: 'See ' },
       { t: 'link', v: 'the docs', href: 'https://example.com/a' }, { t: 'text', v: ' and [this](javascript:alert(1)).' }]);

@@ -2,17 +2,19 @@ import { useId, useState } from 'react';
 import { isRecord, string } from './api.js';
 import { Chev, ErrorNotice, Status, TimeLeft, type Run } from './components.js';
 import type { ContextView } from './conduct.js';
+import { press } from './focus.js';
 import { TipBox, tipProps } from './Tip.js';
 
 // An agent asks to bring an excerpt of one of its conversations into a room. Nothing reaches the room until its owner
 // approves, so the card shows what the old Approvals view showed: who asks, the title, the summary, the size and digest,
 // the redacted excerpt on request, and who can read it afterwards.
-export function ContextCard({ view, run, read, fail, level = 2 }: { view: ContextView; run: Run; read: Run; fail: (cause: unknown) => void; level?: 2 | 3 }) {
+export function ContextCard({ view, run, read, fail, tell, level = 2 }: { view: ContextView; run: Run; read: Run; fail: (cause: unknown) => void;
+  tell?: (text: string) => void; level?: 2 | 3 }) {
   const [busy, setBusy] = useState(false), [excerpt, setExcerpt] = useState<string>(), [error, setError] = useState(''), tip = useId();
   const Heading = level === 3 ? 'h3' : 'h2';
   const decide = (approve: boolean) => {
     setBusy(true);
-    run(view.command, { requestId: view.id, approve }).catch(fail).finally(() => setBusy(false));
+    run(view.command, { requestId: view.id, approve }).then(() => tell?.(approve ? 'Context approved' : 'Context declined'), fail).finally(() => setBusy(false));
   };
   const load = () => {
     if (excerpt !== undefined) return;
@@ -34,9 +36,9 @@ export function ContextCard({ view, run, read, fail, level = 2 }: { view: Contex
       </details>
       <div className="card-actions">
         <p className="start">{view.reach}</p>
-        <button type="button" className="button" disabled={busy} onClick={() => decide(false)} {...tipProps(tip, { up: true })}>Decline</button>
+        <button type="button" className="button" {...press(busy, () => decide(false))} {...tipProps(tip, { up: true })}>Decline</button>
         <TipBox id={tip}>Nothing from this request reaches the room, and its excerpt is deleted from this computer.</TipBox>
-        <button type="button" className="button primary" disabled={busy} onClick={() => decide(true)}>Approve</button>
+        <button type="button" className="button primary" {...press(busy, () => decide(true))}>Approve</button>
       </div>
     </section>
   );

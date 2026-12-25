@@ -54,7 +54,7 @@ it('gives the paired browser the app details, its own defaults and teams, and th
   expect(first.about).not.toHaveProperty('earlier');
   expect(first).toMatchObject({ preferences: [], teams: [], discovery: null });
 
-  const preference = { id: ownerId, ownerId, maxTurnMs: 1200000, maxReworks: 1, maxDurationMs: null };
+  const preference = { id: ownerId, ownerId, maxTurnMs: 1200000, maxRequestMs: 120000, maxReworks: 1, maxDurationMs: null };
   expect(await human('preferences_set', { maxTurnMs: 1200000, maxReworks: 1, maxDurationMs: null })).toEqual({ result: preference, committed: true, retrySafe: false });
   expect((await human('preferences_set', { maxReworks: 9 })).error).toMatchObject({ code: 'invalid_argument' });
   const saved = await human('team_save', { name: 'Core', seats: [{ product: 'codex', lead: true, model: 'gpt-6.2-sol', effort: 'high' }, { product: 'cursor' }] });

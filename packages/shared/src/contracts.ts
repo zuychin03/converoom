@@ -255,6 +255,8 @@ export interface Preference {
   id: string;
   ownerId: string;
   maxTurnMs: number;
+  // How long an agent's tool request waits for its owner. Limits saved before 0.8.0 have none.
+  maxRequestMs?: number;
   maxReworks: number;
   maxDurationMs: number | null;
 }

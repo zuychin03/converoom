@@ -1,26 +1,40 @@
 import { useEffect, useId, useState, type FocusEvent, type ReactNode } from 'react';
 import { Check, Copy, Folder, Link2, RefreshCw } from 'lucide-react';
 import { isRecord, objects, string, type Snapshot } from './api.js';
-import { ErrorNotice, State, type Run } from './components.js';
+import { ErrorNotice, State, useTold, type Run } from './components.js';
 import { DEFAULT_AUTHOR, agentRows, connectAbout, connectFailures, connectable, durationChoices, earlierRooms, exportAuthor, lastBackup, limitsOf } from './conduct.js';
 import { Connections } from './Connections.js';
+import { press } from './focus.js';
 import { Hint, Named, TipBox, tipProps } from './Tip.js';
 import type { ThemeChoice } from './theme.js';
 
 const THEMES: [ThemeChoice, string][] = [['dark', 'Dark'], ['light', 'Light'], ['system', 'System']];
 
 // A limit is saved when its field is left or Enter is pressed, so there is no Save button to forget.
-function LimitNumber({ value, min, max, labelledBy, save }: { value: number; min: number; max: number; labelledBy: string; save: (value: number) => void }) {
-  const [text, setText] = useState(String(value));
-  useEffect(() => setText(String(value)), [value]);
+// A number outside its range stays in the field, unsaved, with what the field takes under it.
+function LimitRow({ label, about, minutes = false, value, min, max, save }: { label: string; about: string; minutes?: boolean; value: number; min: number; max: number; save: (value: number) => void }) {
+  const [text, setText] = useState(String(value)), [bad, setBad] = useState(false), id = useId();
+  useEffect(() => {
+    setText(String(value));
+    setBad(false);
+  }, [value]);
   const commit = () => {
     const next = Math.round(Number(text));
-    if (!text.trim() || !Number.isFinite(next) || next < min || next > max) return setText(String(value));
+    if (!text.trim() || !Number.isFinite(next) || next < min || next > max) return setBad(true);
+    setText(String(next));
     if (next !== value) save(next);
   };
   return (
-    <input type="number" inputMode="numeric" min={min} max={max} value={text} aria-labelledby={labelledBy} onChange={(event) => setText(event.target.value)}
-      onBlur={commit} onKeyDown={(event) => { if (event.key === 'Enter') commit(); }} />
+    <li className="set-row limit">
+      <span className="set-name"><Hint id={id} up about={about}>{label}</Hint></span>
+      <span className="unit">
+        <input type="number" inputMode="numeric" min={min} max={max} value={text} aria-labelledby={minutes ? `${id} ${id}unit` : id} aria-invalid={bad || undefined}
+          aria-describedby={bad ? id + 'error' : undefined} onChange={(event) => { setText(event.target.value); setBad(false); }}
+          onBlur={commit} onKeyDown={(event) => { if (event.key === 'Enter') commit(); }} />
+        <span className={minutes ? undefined : 'unit-gap'} aria-hidden="true">min</span>{minutes && <span className="sr-only" id={id + 'unit'}>minutes</span>}
+      </span>
+      {bad && <p className="field-error" id={id + 'error'} role="alert"><State kind="fail">Enter {min} to {max}{minutes && ' minutes'}</State></p>}
+    </li>
   );
 }
 // Who a result's branch is committed as. Both fields are saved together once the focus leaves the row or Enter is pressed;
@@ -47,9 +61,9 @@ function AuthorRow({ author, save }: { author: { name: string; email: string; ow
         <Hint id={id} up about={`A result's branch gets one commit, authored and committed as this person. Leave both empty to use ${DEFAULT_AUTHOR.name} <${DEFAULT_AUTHOR.email}>.`}>Commit author</Hint>
       </span>
       <span className="author-fields">
-        <input value={name} maxLength={128} autoComplete="off" placeholder={DEFAULT_AUTHOR.name} aria-label="Commit author name" aria-invalid={bad || undefined}
+        <input value={name} maxLength={128} autoComplete="name" placeholder={DEFAULT_AUTHOR.name} aria-label="Commit author name" aria-invalid={bad || undefined}
           aria-describedby={bad ? id + 'error' : undefined} onChange={(event) => setName(event.target.value)} />
-        <input value={email} maxLength={254} autoComplete="off" spellCheck={false} placeholder={DEFAULT_AUTHOR.email} aria-label="Commit author email" aria-invalid={bad || undefined}
+        <input value={email} maxLength={254} autoComplete="email" spellCheck={false} placeholder={DEFAULT_AUTHOR.email} aria-label="Commit author email" aria-invalid={bad || undefined}
           aria-describedby={bad ? id + 'error' : undefined} onChange={(event) => setEmail(event.target.value)} />
       </span>
       {bad && <p className="field-error" id={id + 'error'} role="alert"><State kind="fail">Enter a name and an email address, or leave both empty</State></p>}
@@ -60,7 +74,7 @@ function AgentAction({ label, about, primary = false, busy, off, run }: { label:
   const tip = useId();
   return (
     <>
-      <button type="button" className={`button small${primary ? ' primary' : ''}`} disabled={off} aria-busy={busy || undefined} onClick={run} {...tipProps(tip, { up: true })}>{label}</button>
+      <button type="button" className={`button small${primary ? ' primary' : ''}`} aria-busy={busy || undefined} {...press(off, run)} {...tipProps(tip, { up: true })}>{label}</button>
       <TipBox id={tip}>{about}</TipBox>
     </>
   );
@@ -87,10 +101,10 @@ function Backups({ state, run, read }: { state: Snapshot; run: Run; read: Run })
         <h2 className="section-label">Backups</h2>
         <span className="act">
           <span role="status">{made && <State kind="ok">Backed up</State>}</span>
-          <button type="button" className="button small" disabled={!!busy} aria-busy={busy === 'folder' || undefined} onClick={() => work('folder', choose)}>
+          <button type="button" className="button small" aria-busy={busy === 'folder' || undefined} {...press(!!busy, () => work('folder', choose))}>
             <Folder size={12} aria-hidden="true" />Back up to a folder
           </button>
-          <button type="button" className="button small" disabled={!!busy} aria-busy={busy === 'now' || undefined} onClick={() => work('now', () => save({}))}>Back up now</button>
+          <button type="button" className="button small" aria-busy={busy === 'now' || undefined} {...press(!!busy, () => work('now', () => save({})))}>Back up now</button>
         </span>
       </div>
       {error && <ErrorNotice dismiss={() => setError('')}>{error}</ErrorNotice>}
@@ -143,7 +157,7 @@ export function Settings({ state, run, read, theme, back, toForm }: {
     return () => clearTimeout(timer);
   }, [saved]);
   const agents = agentRows(state.discovery), limits = limitsOf(state), chats = connectable(state.discovery), earlier = earlierRooms(state);
-  const about = state.about, connectTip = useId();
+  const about = state.about, connectTip = useId(), { tell, element: toldLine } = useTold();
   const work = (key: string, command: string, args: Record<string, unknown>, then?: (result: unknown) => void) => {
     setBusy(key);
     setError('');
@@ -153,13 +167,16 @@ export function Settings({ state, run, read, theme, back, toForm }: {
     const done = objects(isRecord(result) ? result : {}, 'results').find((r) => r.product === product);
     if (!done) return;
     if (done.ok !== true) return setError(`${name} was not updated. ${string(done, 'output').trim().split('\n').at(-1) ?? ''}`);
-    setUpdated((all) => ({ ...all, [product]: string(done, 'after') && done.after !== done.before ? 'Updated' : 'Up to date' }));
+    const outcome = string(done, 'after') && done.after !== done.before ? 'Updated' : 'Up to date';
+    setUpdated((all) => ({ ...all, [product]: outcome }));
+    tell(`${name}: ${outcome}`);
   });
   const limit = (args: Record<string, unknown>) => work('limits', 'preferences_set', args, () => setSaved(Date.now()));
   // Registers Converoom with each installed agent's own program, so a room can be opened from that agent's chat.
   const connect = () => work('connect', 'adapter_autoconnect', {}, (result) => {
     const failed = connectFailures(result);
     if (failed.length) setError('Not connected: ' + failed.join('; '));
+    else tell('Chats connected');
   });
   return (
     <div className="page-scroll">
@@ -177,16 +194,18 @@ export function Settings({ state, run, read, theme, back, toForm }: {
               <span className="act">
                 {chats.length > 0 && (
                   <>
-                    <button type="button" className="button small" disabled={!!busy} aria-busy={busy === 'connect' || undefined} onClick={connect} {...tipProps(connectTip, { up: true })}>
+                    <button type="button" className="button small" aria-busy={busy === 'connect' || undefined} {...press(!!busy, connect)} {...tipProps(connectTip, { up: true })}>
                       <Link2 size={12} aria-hidden="true" />Connect chats
                     </button>
                     <TipBox id={connectTip}>{connectAbout(chats)}</TipBox>
                   </>
                 )}
-                <button type="button" className="button small" disabled={!!busy} aria-busy={busy === 'check' || undefined} onClick={() => work('check', 'adapter_discover', { refresh: true })}>
+                <button type="button" className="button small" aria-busy={busy === 'check' || undefined}
+                  {...press(!!busy, () => work('check', 'adapter_discover', { refresh: true }, () => tell('Agents checked')))}>
                   <RefreshCw size={12} aria-hidden="true" />Check again
                 </button>
               </span>
+              {toldLine}
             </div>
             {agents.length > 0 && (
               <ul className="rows">
@@ -198,7 +217,7 @@ export function Settings({ state, run, read, theme, back, toForm }: {
                       <State kind={agent.kind}>{agent.label}</State>
                       {agent.chat !== undefined && agent.label !== 'Not connected' && <State kind={agent.chat ? 'ok' : 'idle'}>{agent.chat ? 'Chat connected' : 'Chat not connected'}</State>}
                     </span>
-                    <span className="act">
+                    <span className="act" {...((agent.signIn || agent.update) && { role: 'group', 'aria-label': agent.name })}>
                       {updated[agent.product] && <State kind="ok">{updated[agent.product]}</State>}
                       {agent.signIn && (
                         <AgentAction label="Sign in" primary busy={busy === 'sign:' + agent.product} off={!!busy}
@@ -222,24 +241,12 @@ export function Settings({ state, run, read, theme, back, toForm }: {
               <span role="status">{saved > 0 && <State kind="ok">Saved</State>}</span>
             </div>
             <ul className="rows">
-              <li className="set-row">
-                <span className="set-name">
-                  <Hint id="l-turn" up about="The longest one agent may work without stopping. A turn that reaches it keeps its work and is continued once.">Turn limit</Hint>
-                </span>
-                <span className="unit">
-                  <LimitNumber value={Math.round(limits.maxTurnMs / 60000)} min={1} max={1440} labelledBy="l-turn turn-unit" save={(minutes) => limit({ maxTurnMs: minutes * 60000 })} />
-                  <span aria-hidden="true">min</span><span className="sr-only" id="turn-unit">minutes</span>
-                </span>
-              </li>
-              <li className="set-row">
-                <span className="set-name">
-                  <Hint id="l-rework" up about="How many times a rejected part goes back to its builder before it is left out of the result.">Rework rounds</Hint>
-                </span>
-                <span className="unit">
-                  <LimitNumber value={limits.maxReworks} min={0} max={5} labelledBy="l-rework" save={(maxReworks) => limit({ maxReworks })} />
-                  <span className="unit-gap" aria-hidden="true">min</span>
-                </span>
-              </li>
+              <LimitRow label="Turn limit" minutes value={Math.round(limits.maxTurnMs / 60000)} min={1} max={1440} save={(minutes) => limit({ maxTurnMs: minutes * 60000 })}
+                about="The longest one agent may work without stopping. A turn that reaches it keeps its work and is continued once." />
+              <LimitRow label="Request limit" minutes value={Math.round(limits.maxRequestMs / 60000)} min={1} max={60} save={(minutes) => limit({ maxRequestMs: minutes * 60000 })}
+                about="How long an agent waits for your answer when it asks to use a tool. After that it goes on without the tool. The wait counts towards the turn limit." />
+              <LimitRow label="Rework rounds" value={limits.maxReworks} min={0} max={5} save={(maxReworks) => limit({ maxReworks })}
+                about="How many times a rejected part goes back to its builder before it is left out of the result." />
               <li className="set-row">
                 <span className="set-name"><Hint id="l-room" up about="A room that runs this long stops and waits for you.">Room time limit</Hint></span>
                 <select aria-labelledby="l-room" value={limits.maxDurationMs ?? 0} onChange={(event) => limit({ maxDurationMs: Number(event.target.value) || null })}>

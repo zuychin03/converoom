@@ -10,6 +10,82 @@ import { pendingPermissions, agentWaitEnds } from '../apps/ui/src/model.js';
 import { parseSnapshot } from '../apps/ui/src/api.js';
 
 const owner: Actor = { kind: 'human', principalId: 'owner', ownerId: 'owner' };
+it('gives a tool request the time its room allows, and a raised limit also reaches the request that waits', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'converoom-permission-'));
+  const asked = 1000000;
+  let now = asked, approved: boolean | undefined;
+  const clock = vi.spyOn(Date, 'now').mockImplementation(() => now);
+  const runtime = await createRuntime(dir, { tickMs: 10, startSession: async (product, _cwd, approve) => ({
+    id: 'permission-fixture', product, capabilities: ['prompt', 'cancel'],
+    prompt: async () => { approved = await approve({ tool: 'fixture' }); return 'Public reply'; },
+    cancel: async () => {}, close: async () => true,
+  }) });
+  const call = (name: string, args: ToolArgs) => runtime.core.dispatch(owner, name, args) as Promise<ToolArgs>;
+  const request = () => runtime.core.store.list<Permission>('permission').find((p) => p.action === 'vendor_tool');
+  try {
+    const room = await call('room_create', { title: 'Request limit', objective: 'Read a request without a hurry' });
+    const allow = (minutes: number) => call('policy_update', { roomId: room.id, policy: { maxRequestMs: minutes * 60000 } });
+    const seat = await call('seat_add', { roomId: room.id, product: 'codex', mode: 'managed', name: 'Fixture' });
+    await call('seat_consent', { roomId: room.id, seatId: seat.id, consent: true });
+    await allow(10);
+    const turn = await call('turn_request', { roomId: room.id, seatId: seat.id, prompt: 'Request a fixture tool' });
+    await expect.poll(request).toMatchObject({ status: 'pending', expiresAt: asked + 600000 });
+    now = asked + 590000;
+    await allow(30);
+    expect(request()!.expiresAt).toBe(asked + 1800000);
+    // Past the end it had at first the agent still waits. A lowered limit is for the next request.
+    now = asked + 1200000;
+    await allow(1);
+    await new Promise((done) => setTimeout(done, 600));
+    expect(request()).toMatchObject({ status: 'pending', expiresAt: asked + 1800000 });
+    // The limit counts from when the agent asked, so raising it again adds only what goes past the longest one.
+    await allow(20);
+    expect(request()!.expiresAt).toBe(asked + 1800000);
+    await allow(40);
+    expect(request()!.expiresAt).toBe(asked + 2400000);
+    expect(approved).toBeUndefined();
+    await call('permission_grant', { requestId: request()!.id });
+    await expect.poll(() => approved).toBe(true);
+    await expect.poll(() => runtime.core.store.get<Turn>('turn', String(turn.id))?.status).toBe('completed');
+  } finally {
+    await runtime.stop(); clock.mockRestore(); await rm(dir, { recursive: true, force: true });
+  }
+});
+it('lets no tool request outlast its turn, and moves its end when the turn limit is raised', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'converoom-permission-')), began = 1000000;
+  let now = began, ask = () => {}, approved: boolean | undefined;
+  const asking = new Promise<void>((done) => { ask = done; }), clock = vi.spyOn(Date, 'now').mockImplementation(() => now);
+  const runtime = await createRuntime(dir, { tickMs: 10, startSession: async (product, _cwd, approve) => ({
+    id: 'permission-fixture', product, capabilities: ['prompt', 'cancel'],
+    prompt: async () => { await asking; approved = await approve({ tool: 'fixture' }); return 'Public reply'; },
+    cancel: async () => {}, close: async () => true,
+  }) });
+  const call = (name: string, args: ToolArgs) => runtime.core.dispatch(owner, name, args) as Promise<ToolArgs>;
+  const request = () => runtime.core.store.list<Permission>('permission').find((p) => p.action === 'vendor_tool');
+  try {
+    const room = await call('room_create', { title: 'Turn end', objective: 'Say what really ends the wait' });
+    const limit = (minutes: { maxTurnMs?: number; maxRequestMs?: number }) => call('policy_update', { roomId: room.id,
+      policy: Object.fromEntries(Object.entries(minutes).map(([key, value]) => [key, value * 60000])) });
+    const seat = await call('seat_add', { roomId: room.id, product: 'codex', mode: 'managed', name: 'Fixture' });
+    await limit({ maxTurnMs: 5, maxRequestMs: 10 });
+    const turn = await call('turn_request', { roomId: room.id, seatId: seat.id, prompt: 'Request a fixture tool' });
+    const status = () => runtime.core.store.get<Turn>('turn', String(turn.id))?.status;
+    await expect.poll(status).toBe('running');
+    // The agent asks a minute after it started, so its turn ends before the ten minutes are over.
+    now = began + 60000;
+    ask();
+    await expect.poll(request).toMatchObject({ status: 'pending', expiresAt: began + 300000, endsWithTurn: true });
+    await limit({ maxTurnMs: 8 });
+    expect(request()).toMatchObject({ expiresAt: began + 480000, endsWithTurn: true });
+    await limit({ maxTurnMs: 60 });
+    expect(request()).toMatchObject({ status: 'pending', expiresAt: began + 660000, endsWithTurn: false });
+    await call('permission_deny', { requestId: request()!.id });
+    await expect.poll(() => approved).toBe(false);
+    await expect.poll(status).toBe('completed');
+  } finally {
+    await runtime.stop(); clock.mockRestore(); await rm(dir, { recursive: true, force: true });
+  }
+});
 it.each(['timeout', 'cancel', 'grant', 'deny'] as const)(
   'resolves a vendor approval when its native callback ends: %s', async (outcome) => {
     const dir = await mkdtemp(join(tmpdir(), 'converoom-permission-'));

@@ -15,6 +15,7 @@ import { pinnedFetch, RoomOAuthClient, type RoomOAuthState } from '../../mcp/src
 import { SHARED_READS, SHARED_WRITES } from '../../core/src/membership.js';
 import { CONTEXT_LIMIT, closeRequest, createRequest, prepareImport, requestContent, type ContextImport } from '../../core/src/contexts.js';
 import { authority, installationAuthority } from '../../core/src/audit.js';
+import { remoteTurnEnd } from '../../core/src/index.js';
 import { scopeDigest, redactPublic } from '../../store/src/index.js';
 import { OAUTH_SECRETS, REMOTE_SECRETS, readCredential, removeCredential, writeCredential } from '../../../apps/cli/src/credentials.js';
 
@@ -34,8 +35,6 @@ export interface RemoteTransport {
 }
 export interface RemoteCredentials { accessToken: string; refreshToken?: string; accessExpiresAt?: number; refreshPending?: boolean }
 export type RemoteTransportFactory = (connection: RemoteConnection, credentials: RemoteCredentials) => Promise<RemoteTransport>;
-// The host's claim clock starts before native startup. This leaves room for native close (up to 5 s), the 1 s tick and publication.
-export const REMOTE_PUBLICATION_MARGIN_MS = 10000;
 const httpStatus = (error: unknown) => error instanceof StreamableHTTPError ? error.code : error instanceof E ? error.status : undefined;
 // The shared listener refuses /mcp and /token requests with 429 before they change anything.
 const rejectedBeforeHandling = (error: unknown) => httpStatus(error) === 429;
@@ -550,10 +549,7 @@ export function mountParticipant(core: Core, dataDir: string, factory: RemoteTra
   };
   return {
     admit,
-    deadline: (proposalId: string) => {
-      const p = store.get<RemoteProposal>('remote_proposal', proposalId);
-      return p?.claimedAt === undefined ? undefined : p.claimedAt + p.maxTurnMs - REMOTE_PUBLICATION_MARGIN_MS;
-    },
+    deadline: (proposalId: string) => remoteTurnEnd(store.get<RemoteProposal>('remote_proposal', proposalId)),
     tick: async () => {
       for (const c of store.list<RemoteConnection>('remote_connection').filter((c) => c.status === 'connected' ||
         (c.status === 'disconnected' && Date.now() - c.updatedAt >= 5000))) await refresh(c);

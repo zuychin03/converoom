@@ -22,7 +22,8 @@ export const MAX_SAVED_TEAMS = 100;
 // The owner's defaults as policy entries for a new conducted room. A time limit that is off has no entry.
 export function conductedLimits(store: Store, ownerId: string): ToolArgs {
   const p = store.get<Preference>('preference', ownerId);
-  return p ? { maxTurnMs: p.maxTurnMs, maxReworks: p.maxReworks, ...(p.maxDurationMs === null ? {} : { maxDurationMs: p.maxDurationMs }) } : {};
+  return p ? { maxTurnMs: p.maxTurnMs, ...(p.maxRequestMs === undefined ? {} : { maxRequestMs: p.maxRequestMs }), maxReworks: p.maxReworks,
+    ...(p.maxDurationMs === null ? {} : { maxDurationMs: p.maxDurationMs }) } : {};
 }
 export const preferencesFor = (store: Store, ownerId: string): Preference[] => {
   const p = store.get<Preference>('preference', ownerId);
@@ -48,9 +49,9 @@ function teamSeats(value: unknown): TeamSeat[] {
   return seats;
 }
 
-export function mountPreferences(c: Core, deps: { clamp: (key: string, value: number) => number; maxTurnMs: number }) {
+export function mountPreferences(c: Core, deps: { clamp: (key: string, value: number) => number; maxTurnMs: number; maxRequestMs: number }) {
   const { store } = c;
-  const limit = (x: ToolArgs, key: 'maxTurnMs' | 'maxDurationMs') => {
+  const limit = (x: ToolArgs, key: 'maxTurnMs' | 'maxRequestMs' | 'maxDurationMs') => {
     const v = x[key];
     if (typeof v !== 'number' || !Number.isFinite(v) || v < 1)
       throw new E('invalid_argument', key + ' must be a number of milliseconds, at least 1' + (key === 'maxDurationMs' ? ', or null for no room time limit' : ''));
@@ -64,10 +65,12 @@ export function mountPreferences(c: Core, deps: { clamp: (key: string, value: nu
       { id: a.ownerId, ownerId: a.ownerId, maxTurnMs: deps.maxTurnMs, maxReworks: DEFAULT_REWORKS, maxDurationMs: null };
     const next: Preference = { ...current,
       ...(x.maxTurnMs === undefined ? {} : { maxTurnMs: limit(x, 'maxTurnMs') }),
+      maxRequestMs: x.maxRequestMs === undefined ? current.maxRequestMs ?? deps.maxRequestMs : limit(x, 'maxRequestMs'),
       ...(x.maxReworks === undefined ? {} : { maxReworks: Number(x.maxReworks) }),
       ...(x.maxDurationMs === undefined ? {} : { maxDurationMs: x.maxDurationMs === null ? null : limit(x, 'maxDurationMs') }) };
     store.put('preference', next.id, next);
-    installationAuthority(store, a, 'preferences.changed', { maxTurnMs: next.maxTurnMs, maxReworks: next.maxReworks, maxDurationMs: next.maxDurationMs });
+    installationAuthority(store, a, 'preferences.changed', { maxTurnMs: next.maxTurnMs, maxRequestMs: next.maxRequestMs, maxReworks: next.maxReworks,
+      maxDurationMs: next.maxDurationMs });
     return next;
   }));
   c.register('team_save', (a, x) => store.transaction(() => {

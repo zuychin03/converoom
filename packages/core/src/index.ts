@@ -19,6 +19,8 @@ import {
   type CommandHandler,
   type OwnerConsent,
   type DiscussionRounds,
+  type Preference,
+  type RemoteProposal,
   DISCUSSION_ROUNDS,
   ENDED_ROOMS,
 } from '../../shared/src/contracts.js';
@@ -48,14 +50,23 @@ const limits = {
   maxPending: 100,
   cooldownMs: 5000,
   maxTurnMs: 3600000,
+  // How long an agent's tool request waits for its owner.
+  maxRequestMs: 120000,
 };
 // Off unless the owner sets them. maxMessages is also the turn budget, and a shared room's local copy takes it from the participant's consent.
 const OPTIONAL_LIMITS = ['maxMessages', 'maxDurationMs'];
 // The highest value the owner may set. A limit missing here can only be lowered from its default.
-const CEILINGS: Record<string, number> = { maxActiveTurns: 5, maxRounds: 1000, maxMentionHops: 1000, maxTurnMs: 86400000,
+const CEILINGS: Record<string, number> = { maxActiveTurns: 5, maxRounds: 1000, maxMentionHops: 1000, maxTurnMs: 86400000, maxRequestMs: 3600000,
   maxMessages: 1000000, maxDurationMs: 30 * 86400000 };
 const clampLimit = (k: string, v: number) => Math.min(v, CEILINGS[k] ?? (limits as Record<string, number>)[k] ?? v);
+// The local copy of someone else's room has no limits of its own to change, so its owner's saved request limit counts there.
+const requestMs = (store: Store, r: Room) =>
+  Number((r.remoteConnectionId ? store.get<Preference>('preference', r.ownerId) : r.policy)?.maxRequestMs ?? limits.maxRequestMs);
 export const POLLING_CANCEL_ACK_MS = 60000;
+// The host's claim clock starts before native startup. This leaves room for native close (up to 5 s), the 1 s tick and publication.
+export const REMOTE_PUBLICATION_MARGIN_MS = 10000;
+export const remoteTurnEnd = (p: RemoteProposal | undefined) =>
+  p?.claimedAt === undefined ? undefined : p.claimedAt + p.maxTurnMs - REMOTE_PUBLICATION_MARGIN_MS;
 // Retries arrive within minutes; a week also covers an agent session resumed after a weekend.
 export const RESULT_RETENTION_MS = 7 * 86400000;
 // About 20 ms for 1 KiB results, so expiring a large backlog never stalls the daemon for long.
@@ -148,11 +159,16 @@ export function exhaustBudgets(store: Store, roomId: string, now = Date.now()): 
   });
   return !!blocking;
 }
-function pollingDeadline(store: Store, t: Turn): number {
-  const frozen = store.get<{ policy: ToolArgs }>('policy', t.roomId + ':' + t.policyVersion)?.policy;
+function turnEnd(store: Store, t: Turn): number {
   // A room limit raised since the turn was requested reaches it; a shared room's turn keeps the budget its owner accepted.
+  const accepted = t.remoteProposalId ? remoteTurnEnd(store.get<RemoteProposal>('remote_proposal', t.remoteProposalId)) : undefined;
+  if (accepted !== undefined) return accepted;
+  const frozen = store.get<{ policy: ToolArgs }>('policy', t.roomId + ':' + t.policyVersion)?.policy;
   const raised = t.remoteProposalId ? 0 : Number(store.get<Room>('room', t.roomId)?.policy.maxTurnMs ?? 0);
-  const end = Number(t.startedAt ?? t.createdAt) + (t.maxTurnMs ?? Math.max(Number(frozen?.maxTurnMs ?? limits.maxTurnMs), raised));
+  return Number(t.startedAt ?? t.createdAt) + (t.maxTurnMs ?? Math.max(Number(frozen?.maxTurnMs ?? limits.maxTurnMs), raised));
+}
+function pollingDeadline(store: Store, t: Turn): number {
+  const end = turnEnd(store, t);
   return t.status === 'cancelling' && t.cancelRequestedAt ? Math.min(end, t.cancelRequestedAt + POLLING_CANCEL_ACK_MS) : end;
 }
 // External agents cannot be stopped, so an expired claim becomes uncertain instead of cancelled.
@@ -174,8 +190,23 @@ export interface Permission {
   summary: string;
   status: string;
   expiresAt: number;
+  // Of an agent's tool request: when it was made, and whether its turn's time runs out before its own.
+  requestedAt?: number;
+  endsWithTurn?: boolean;
   // The standing rule the runtime granted it under, when the owner was not asked.
   rule?: string;
+}
+// An agent's tool request waits as long as its room allows from when it was made, and never past the end of its turn.
+// `held` is the end it had already, which a lowered limit does not bring forward.
+function toolWait(store: Store, r: Room, turnId: unknown, requestedAt: number, held = 0) {
+  const t = store.get<Turn>('turn', String(turnId)), turn = t ? turnEnd(store, t) : Infinity;
+  const own = Math.max(held, requestedAt + requestMs(store, r));
+  return { requestedAt, expiresAt: Math.min(own, turn), endsWithTurn: turn <= own };
+}
+// Nobody can use the answer once the turn has ended, so its request ends with it.
+export function endToolRequests(store: Store): void {
+  for (const p of store.list<Permission>('permission', { status: ['pending'] }))
+    if (p.action === 'vendor_tool' && store.get<Turn>('turn', String(p.scope.turnId))?.status !== 'running') cancelPermission(store, RUNTIME, p.id);
 }
 export interface Grant {
   id: string;
@@ -237,7 +268,7 @@ function requestPermission(store: Store, a: Actor, r: Room, action: string, scop
       throw new E('seat', 'Current permission target required', 403);
     ownerId = target.ownerId;
   }
-  const p = {
+  const p: Permission = {
     id: randomUUID(),
     roomId: r.id,
     ownerId,
@@ -246,13 +277,13 @@ function requestPermission(store: Store, a: Actor, r: Room, action: string, scop
     scopeDigest: scopeDigest(scope),
     summary,
     status: 'pending',
-    expiresAt: Date.now() + (action === 'vendor_tool' ? 120000 : 3600000),
+    ...(action === 'vendor_tool' ? toolWait(store, r, scope.turnId, Date.now()) : { expiresAt: Date.now() + 3600000 }),
   };
   const standing = action === 'turn_execute' || action === 'vendor_tool' ? standingGrant(store, r, a, p) : undefined;
   // A turn the runtime approves has nobody deciding within the hour, and may wait its place behind turns that run that long.
   if (standing && action === 'turn_execute') p.expiresAt = Date.now() + 86400000;
   store.put('permission', p.id, p);
-  authority(store, a, r, 'permission.requested', p);
+  authority(store, a, r, 'permission.requested', { ...p });
   if (standing) grantPermission(store, RUNTIME, p, standing);
   return store.get<Permission>('permission', p.id)!;
 }
@@ -724,6 +755,10 @@ export function createCore(store: Store): Core {
       version: next.policyVersion,
       policy: p,
     });
+    // A raised request or turn limit also reaches the requests that wait now, as a raised turn limit reaches a running turn.
+    for (const q of store.list<Permission>('permission', { roomId: r.id, status: ['pending'] }))
+      if (q.requestedAt !== undefined && q.expiresAt > Date.now())
+        store.put('permission', q.id, { ...q, ...toolWait(store, next, q.scope.turnId, q.requestedAt, q.expiresAt) });
     authority(store, a, next, 'policy.changed', { version: next.policyVersion, previousVersion: r.policyVersion, policy: p });
     return room(r.id);
   });
@@ -1095,6 +1130,7 @@ export function createCore(store: Store): Core {
       });
       store.append(t.roomId, 'turn.uncertain', 'runtime', { turnId: t.id });
     }
+  endToolRequests(store);
   for (const r of store.list<Room>('room')) {
     settlePause(store, r.id);
     advanceTurnPolicies(store, r.id);
@@ -1107,7 +1143,7 @@ export function createCore(store: Store): Core {
   mountThreads(c);
   mountDirectives(c);
   c.conductor = mountConductor(c, { queueTurn, cancelTurn, setPhase: (a, r, phase) => setPhase(a as Actor, r, phase) });
-  mountPreferences(c, { clamp: clampLimit, maxTurnMs: limits.maxTurnMs });
+  mountPreferences(c, { clamp: clampLimit, maxTurnMs: limits.maxTurnMs, maxRequestMs: limits.maxRequestMs });
   mountAttachments(c, (a, r, scope, summary) => requestPermission(store, a, r, 'seat_attach', scope, summary));
   return c;
 }
