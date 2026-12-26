@@ -300,7 +300,8 @@ flow('starts the first room from the form that is the page, at desktop and mobil
   const roomId = new URL(page.url()).searchParams.get('room')!;
   const state = await records(page, roomId);
   expect(state.rooms.find((r) => r.id === roomId)).toMatchObject({ flow: 2, goal: goalText, resultType: 'build', planTimerMs: 900000, projectDir: project, discussionRounds: 0 });
-  expect(state.seats.map((s) => [s.product, s.role, s.profile ?? null]).sort()).toEqual(
+  // The state also names agents of other rooms that have not confirmed a stop.
+  expect(state.seats.filter((s) => s.roomId === roomId).map((s) => [s.product, s.role, s.profile ?? null]).sort()).toEqual(
     [['claude', 'member', null], ['codex', 'host', { model: 'gpt-mini', effort: 'max' }], ['opencode', 'member', null]]);
   await expect(page.locator('.team').getByRole('button')).toHaveCount(3);
   if (!narrow(info)) await expect(rail.getByRole('button', { name: new RegExp(goalText) })).toHaveAttribute('aria-current', 'page');
@@ -2430,7 +2431,7 @@ flow('shows a room an agent opened from its chat, keeps the chat out of the team
   await expect(chips(page)).toHaveText(['Discussing']);
   const state = await records(page, roomId);
   expect(state.permissions.find((p) => p.action === 'seat_attach')).toMatchObject({ status: narrow(info) ? 'denied' : 'granted' });
-  expect(state.seats.filter((s) => s.role === 'observer')).toMatchObject([{ name: 'Claude Code chat', mode: 'polling' }]);
+  expect(state.seats.filter((s) => s.roomId === roomId && s.role === 'observer')).toMatchObject([{ name: 'Claude Code chat', mode: 'polling' }]);
   // The next room starts from this room's team, without the chat.
   if (narrow(info)) await page.getByRole('button', { name: /^All rooms/ }).click();
   await page.getByRole('button', { name: 'New room' }).click();
@@ -4151,7 +4152,10 @@ flow('says what went wrong after its page was left, at desktop and mobile', asyn
   await turn.blur();
   await expect(bar).toHaveCount(0);
   await expect(turn).toHaveValue('50');
-  // Once its session has ended the browser is asked to pair again, and why is said there.
+  await expect(page.getByRole('region', { name: 'Limits' }).getByText('Saved', { exact: true })).toBeVisible();
+  // Once its session has ended the browser is asked to pair again, and why is said there. The page's own look at the state could
+  // find that first, so it gets no answer.
+  await page.route('**/api/state*', () => {});
   await page.context().clearCookies();
   await turn.fill('55');
   await turn.blur();
