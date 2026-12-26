@@ -1,47 +1,56 @@
 import { useId, useState, type Ref } from 'react';
-import { Check, Copy, Plus } from 'lucide-react';
+import { Plus } from 'lucide-react';
 import { isRecord, string, type RecordData, type Snapshot } from './api.js';
-import { ErrorNotice, State, TimeLeft, Who, useNow, type Run } from './components.js';
-import { canShare, peopleOf, removeQuestion, sharedAddress, type Person } from './conduct.js';
+import { CopyButton, FileFields, FileWait, Path, State, TimeLeft, Who, failure, fileFits, useNow, type Run } from './components.js';
+import { canShare, codeShown, peopleOf, removeQuestion, sharedAddress, type Person } from './conduct.js';
 import { press, useInPlace } from './focus.js';
-import { Hint, Named, TipBox, tipProps } from './Tip.js';
+import { useKept } from './kept.js';
+import { FileText } from './Markdown.js';
+import { fmtBytes, num } from './model.js';
+import { Hint, TipBox, tipProps } from './Tip.js';
 
 // P5: who is in a shared room, as its owner sees them. Inviting, confirming and withdrawing act in place; removing a person
 // and publishing a file cannot be taken back, so they ask first.
 type Ask = (next: { question: string; label: string; run: () => void }, by: HTMLElement | null) => void;
-const failure = (cause: unknown) => (cause instanceof Error ? cause.message : 'That did not work. Try again.');
 
-function CopyButton({ name, text, fail }: { name: string; text: string; fail: (cause: unknown) => void }) {
-  const [copied, setCopied] = useState(false);
-  return (
-    <>
-      <Named name={name}>
-        {(label) => (
-          <button type="button" className="icon-button small" {...label}
-            onClick={() => void navigator.clipboard.writeText(text).then(() => { setCopied(true); setTimeout(() => setCopied(false), 2000); }, fail)}>
-            {copied ? <Check size={13} aria-hidden="true" /> : <Copy size={13} aria-hidden="true" />}
-          </button>
-        )}
-      </Named>
-      <span className="sr-only" role="status">{copied ? 'Copied' : ''}</span>
-    </>
-  );
-}
-function TipButton({ label, about, primary = false, off = false, run, ref }: { label: string; about: string; primary?: boolean; off?: boolean; run: () => void; ref?: Ref<HTMLButtonElement> }) {
+function TipButton({ label, about, primary = false, busy = false, off = busy, run, ref }: { label: string; about: string; primary?: boolean; busy?: boolean; off?: boolean; run: () => void; ref?: Ref<HTMLButtonElement> }) {
   const tip = useId();
   return (
     <>
-      <button type="button" ref={ref} className={`button small${primary ? ' primary' : ''}`} {...press(off, run)} {...tipProps(tip, { up: true })}>{label}</button>
+      <button type="button" ref={ref} className={`button small${primary ? ' primary' : ''}`} aria-busy={busy || undefined} {...press(off, run)} {...tipProps(tip, { up: true })}>{label}</button>
       <TipBox id={tip}>{about}</TipBox>
     </>
   );
 }
+// A shared file. Its text is read when it is asked for.
+export function SharedFile({ file, by, read, setError }: { file: RecordData; by: string; read: Run; setError: (error: string) => void }) {
+  const name = string(file, 'name'), [text, setText] = useState<RecordData>(), [busy, setBusy] = useState(false);
+  const open = () => {
+    setBusy(true);
+    setError('');
+    read('shared_artefact_get', { roomId: file.roomId, artefactId: file.id }).then((result) => { if (isRecord(result)) setText(result); }, (cause: unknown) => setError(`${name} did not load. ${failure(cause)}`))
+      .finally(() => setBusy(false));
+  };
+  return (
+    <li className="person">
+      <div className="person-head">
+        <code className="row-title">{name}</code><span className="muted">{by}</span><Hint className="muted" about={'SHA-256 ' + string(file, 'digest')}>{fmtBytes(num(file, 'bytes') ?? 0)}</Hint>
+        <span className="act" role="group" aria-label={name}>
+          <button type="button" className="button small" aria-expanded={!!text} aria-busy={busy || undefined} {...press(busy, () => (text ? setText(undefined) : open()))}>{text ? 'Hide' : 'Read'}</button>
+        </span>
+      </div>
+      {text && <FileText file={text} />}
+    </li>
+  );
+}
 
-export function People({ room, state, run, read, inviting, setInviting, ask, tell }: {
+export function People({ room, state, run, read, inviting, setInviting, ask, tell, setError }: {
   room: RecordData;
   state: Snapshot;
   run: Run;
   read: Run;
+  // The page shows it, in the bar that stays in sight.
+  setError: (error: string) => void;
   // The invite control is open: Share room in the room's menu opens it.
   inviting: boolean;
   setInviting: (on: boolean) => void;
@@ -52,187 +61,176 @@ export function People({ room, state, run, read, inviting, setInviting, ask, tel
   const now = useNow(5000), roomId = string(room, 'id'), view = peopleOf(state, room, now), open = canShare(room);
   // Where an invited person goes. While the shared listener is off there is nowhere to send them, so no invitation is made.
   const address = sharedAddress(state);
-  const [error, setError] = useState(''), [busy, setBusy] = useState(false);
-  const [name, setName] = useState(''), [role, setRole] = useState('participant'), [missing, setMissing] = useState(false);
-  // A new code is shown once, here, until it is hidden or its time is up.
-  const [invitation, setInvitation] = useState<RecordData>();
-  const [reading, setReading] = useState<RecordData>(), [adding, setAdding] = useState(false), [file, setFile] = useState('notes.md'), [content, setContent] = useState('');
-  const { field: person, opener: inviter } = useInPlace(inviting), { field: fileName, opener: adder } = useInPlace(adding), invite = useId(), add = useId();
+  // The command that runs, and whom it is about. One runs at a time, and only its own button shows that it works.
+  const [busy, setBusy] = useKept('people:' + roomId, ''), working = (command: string, id = '') => busy === command + ' ' + id;
+  const [name, setName] = useKept('invite:' + roomId, ''), [role, setRole] = useKept('invite-role:' + roomId, 'participant');
+  // Only the answer that made a code has it, so it stays here until it is hidden or its time is up.
+  const [invitation, setInvitation] = useKept<RecordData | undefined>('code:' + roomId, undefined);
+  const [adding, setAdding] = useKept('sharing:' + roomId, false), [file, setFile] = useKept('file-name:' + roomId, 'notes.md'), [content, setContent] = useKept('file:' + roomId, '');
+  const { field: person, opener: inviter } = useInPlace(inviting), { field: fileName, opener: adder } = useInPlace(adding), invite = useId();
   const fail = (cause: unknown) => setError(failure(cause));
-  const act = (command: string, args: RecordData, said: string, then?: (result: unknown) => void) => {
-    setBusy(true);
+  // `taken` has the answer at once. `done` comes when the page shows what was done, so a form stays until then with its working button.
+  const act = (command: string, args: RecordData, said: string, then: { taken?: (result: unknown) => void; done?: () => void } = {}) => {
+    setBusy(command + ' ' + String(args.memberId ?? args.recoverMemberId ?? args.invitationId ?? ''));
     setError('');
-    run(command, { roomId, ...args }).then((result) => {
-      then?.(result);
+    run(command, { roomId, ...args }, then.taken).then(() => {
+      then.done?.();
       tell(said);
-    }, fail).finally(() => setBusy(false));
+    }, fail).finally(() => setBusy(''));
   };
-  const code = (result: unknown) => { if (isRecord(result)) setInvitation(result); };
+  // The answer does not name the person, so the name that was sent goes with it.
+  const code = (displayName: string) => (result: unknown) => { if (isRecord(result)) setInvitation({ ...result, displayName }); };
+  const clear = () => {
+    setName('');
+    setRole('participant');
+    setInviting(false);
+  };
   const create = () => {
-    if (busy) return;
-    if (!name.trim()) {
-      setMissing(true);
-      return person.current?.focus();
-    }
-    act('membership_invite', { displayName: name.trim(), role }, 'Invitation created', (result) => {
-      code(result);
-      setName('');
-      setInviting(false);
-    });
+    if (busy || !name.trim()) return;
+    act('membership_invite', { displayName: name.trim(), role }, 'Invitation created', { taken: code(name.trim()), done: clear });
   };
   const member = (p: Person) => ({ memberId: p.id, expectedGeneration: p.generation });
+  const inviteBusy = working('membership_invite'), fileBusy = working('shared_artefact_publish');
+  const unadd = () => {
+    setFile('notes.md');
+    setContent('');
+    setAdding(false);
+  };
+  const fits = !busy && fileFits(file, content, string(room, 'lifecycle'));
   async function publish(by: HTMLElement) {
     setError('');
     try {
       const bytes = new TextEncoder().encode(content);
-      if (!file.trim() || !content) throw new Error('Enter a name and the text to share.');
-      if (bytes.length > 1048576) throw new Error('A file is 1 MiB at most.');
+      if (bytes.length > 1048576) throw new Error('The file was not shared. A file can have 1 MiB at most.');
       const digest = [...new Uint8Array(await crypto.subtle.digest('SHA-256', bytes))].map((b) => b.toString(16).padStart(2, '0')).join('');
-      ask({ question: `Publish ${file.trim()} (${bytes.length} bytes) to everyone in this room? It cannot be changed afterwards.`, label: 'Publish',
+      ask({ question: `Share ${file.trim()} (${fmtBytes(bytes.length)}) with everyone in this room? It cannot be changed afterwards.`, label: 'Share',
         run: () => act('shared_artefact_publish', { name: file.trim(), content, digest, mimeType: file.trim().endsWith('.md') ? 'text/markdown' : 'text/plain' },
-          'File published', () => { setContent(''); setAdding(false); }) }, by);
+          'File shared', { done: unadd }) }, by);
     } catch (cause) {
       fail(cause);
     }
   }
-  const shown = string(invitation ?? {}, 'code'), live = invitation && (Number(invitation.expiresAt) || 0) > now;
+  const shown = string(invitation ?? {}, 'code');
   return (
     <div className="people">
-      {error && <ErrorNotice dismiss={() => setError('')}>{error}</ErrorNotice>}
       <div className="people-top">
+        <dl className="records">
+          {address && <div><dt>Address</dt><dd><code><Path>{address}</Path></code><CopyButton name="Copy address" text={address} setError={setError} /></dd></div>}
+          <div><dt>Room ID</dt><dd><code>{roomId}</code><CopyButton name="Copy room ID" text={roomId} setError={setError} /></dd></div>
+        </dl>
         {open && address && !inviting && (
           <TipButton label="Invite someone" ref={inviter} run={() => setInviting(true)}
             about="Give the person the address, this room ID and the one-use code. Check who they are before you confirm them." />
         )}
         {open && !address && (
           <State kind="warn">
-            <Hint about="Shared access is off by default and needs a private HTTPS address of its own. The Windows pilot guide, docs/WINDOWS_SHARED_PILOT.md, has the setup for the shared listener.">
+            <Hint about="Shared access is off by default and needs a private HTTPS address of its own. The Windows pilot guide, linked in Converoom's README, says how to set it up.">
               Sharing is off
             </Hint>
           </State>
         )}
-        {address && (
-          <span className="record"><span className="field-label">Address</span><span className="record tight"><code>{address}</code><CopyButton name="Copy address" text={address} fail={fail} /></span></span>
-        )}
-        <span className="record"><span className="field-label">Room ID</span><span className="record tight"><code>{roomId}</code><CopyButton name="Copy room ID" text={roomId} fail={fail} /></span></span>
       </div>
       {open && address && inviting && (
         <div className="invite" role="group" aria-label="Invite someone">
           <div className="field">
             <label className="field-label" htmlFor={invite}>Name</label>
-            <input id={invite} ref={person} value={name} maxLength={256} autoComplete="off" aria-invalid={missing || undefined}
-              aria-describedby={missing ? invite + '-error' : undefined}
-              onChange={(event) => { setName(event.target.value); if (event.target.value.trim()) setMissing(false); }}
+            <input id={invite} ref={person} value={name} maxLength={256} readOnly={inviteBusy} autoComplete="off" onChange={(event) => setName(event.target.value)}
               onKeyDown={(event) => { if (event.key === 'Enter') create(); }} />
-            {missing && <p className="field-error" id={invite + '-error'} role="alert"><State kind="fail">Enter a name</State></p>}
           </div>
           <div className="field">
             <label className="field-label" htmlFor={invite + '-role'}>Role</label>
-            <select id={invite + '-role'} value={role} onChange={(event) => setRole(event.target.value)}>
+            <select id={invite + '-role'} value={role} disabled={inviteBusy} onChange={(event) => setRole(event.target.value)}>
               <option value="participant">Participant</option>
               <option value="observer">Observer</option>
             </select>
           </div>
           <div className="card-actions">
-            <button type="button" className="button" {...press(busy, () => { setInviting(false); setMissing(false); })}>Cancel</button>
-            <button type="button" className="button primary" {...press(busy, create)}>Create invitation</button>
+            <button type="button" className="button" {...press(inviteBusy, clear)}>Cancel</button>
+            <button type="button" className="button primary" aria-busy={inviteBusy || undefined} {...press(!!busy || !name.trim(), create)}>Create invitation</button>
           </div>
         </div>
       )}
-      {live && (
+      {invitation && codeShown(state, room, invitation, now) && (
         <div className="invite-code" role="group" aria-label="New invitation">
           <Hint className="field-label" about="Shown once. It stops working after ten minutes, when it is used, or when you withdraw it.">One-use code</Hint>
-          {invitation.codeAvailable === true ? <><code data-testid="invitation-code">{shown}</code><CopyButton name="Copy code" text={shown} fail={fail} /></>
+          {invitation.codeAvailable === true ? <><code data-testid="invitation-code">{shown}</code><CopyButton name="Copy code" text={shown} setError={setError} /></>
             : <State kind="warn">Already shown</State>}
-          <span className="muted">Expires in <TimeLeft until={Number(invitation.expiresAt)} /></span>
+          <span className="muted code-for">For {string(invitation, 'displayName')} · Expires in <TimeLeft until={Number(invitation.expiresAt)} /></span>
           <button type="button" className="button small" onClick={() => setInvitation(undefined)}>Hide</button>
         </div>
       )}
       {(view.people.length > 0 || view.invitations.length > 0) && (
         <ul className="rows" aria-label="People">
-          {view.people.map((p) => (
-            <li key={p.id} className="person">
-              <div className="person-head">
-                <span className="row-title">{p.name}</span><span className="tag">{p.role}</span>
-                <State kind={p.kind}>{p.label}</State>
-                {open && (
-                  <span className="act" role="group" aria-label={p.name}>
-                    {p.pending && (
-                      <TipButton label="Confirm" primary off={busy} run={() => act('membership_confirm', member(p), `${p.name} confirmed`)}
-                        about="Check their owner ID and generation with them first. Confirming lets them into the room. It does not let their agents run." />
-                    )}
-                    {!p.pending && !p.lapsed && (
-                      <TipButton label="Recovery code" off={busy}
-                        run={() => act('membership_invite', { displayName: p.name, role: p.role.toLowerCase(), recoverMemberId: p.id, expectedGeneration: p.generation }, 'Recovery code created', code)}
-                        about="For someone who lost their session. Using the code ends their old sessions and agent registrations, and you confirm them again." />
-                    )}
-                    {!p.removed && (
-                      <button type="button" className="button small"
-                        {...press(busy, (event) => ask({ question: removeQuestion(p.name), label: 'Remove', run: () => act('membership_revoke', member(p), `${p.name} removed`) }, event.currentTarget))}>
-                        Remove
-                      </button>
-                    )}
-                  </span>
+          {view.people.map((p) => {
+            const acts = open && (
+              <span className="act" role="group" aria-label={p.name}>
+                {!p.pending && !p.lapsed && (
+                  <TipButton label="Recovery code" busy={working('membership_invite', p.id)} off={!!busy}
+                    run={() => act('membership_invite', { displayName: p.name, role: p.role.toLowerCase(), recoverMemberId: p.id, expectedGeneration: p.generation }, 'Recovery code created', { taken: code(p.name) })}
+                    about="For someone who lost their session. Using the code ends their old sessions and agent registrations, and you confirm them again." />
                 )}
-              </div>
-              <p className="paths"><span>Owner {p.ownerId}</span><span>Generation {p.generation}</span></p>
-              {p.seats.map((seat) => <p key={seat.id} className="review-line"><Who id={seat.id} name={seat.name} quiet /><span className="muted">{seat.consent}</span></p>)}
-            </li>
-          ))}
+                {!p.removed && (
+                  <button type="button" className="button small" aria-busy={working('membership_revoke', p.id) || undefined}
+                    {...press(!!busy, (event) => ask({ question: removeQuestion(p.name), label: 'Remove', run: () => act('membership_revoke', member(p), `${p.name} removed`) }, event.currentTarget))}>
+                    Remove
+                  </button>
+                )}
+                {p.pending && (
+                  <TipButton label="Confirm" primary busy={working('membership_confirm', p.id)} off={!!busy} run={() => act('membership_confirm', member(p), `${p.name} confirmed`)}
+                    about="Lets them into the room. It does not let their agents run." />
+                )}
+              </span>
+            );
+            return (
+              <li key={p.id} className="person">
+                <div className="person-head">
+                  <span className="row-title">{p.name}</span>
+                  {p.pending ? <span className="tag">{p.role}</span> : <Hint className="tag" about={`ID ${p.ownerId}, join number ${p.generation}`}>{p.role}</Hint>}
+                  <State kind={p.kind}>{p.label}</State>
+                </div>
+                {/* Someone else could have used the code, so what they must match is on the page and not in a tip, and comes before Confirm. */}
+                {p.pending && (
+                  <>
+                    <p className="person-check">Check that this is what they see before you confirm them.</p>
+                    <p className="paths"><span><span className="words">ID</span> {p.ownerId}</span><span><span className="words">Join number</span> {p.generation}</span></p>
+                  </>
+                )}
+                {p.seats.map((seat) => <p key={seat.id} className="review-line"><Who id={seat.id} name={seat.name} quiet /><span className="muted">{seat.consent}</span></p>)}
+                {acts}
+              </li>
+            );
+          })}
           {view.invitations.map((i) => (
             <li key={i.id} className="person">
               <div className="person-head">
                 <span className="row-title">{i.name}</span><span className="tag">{i.role}</span>
-                <State kind="idle" extra={<TimeLeft until={i.expiresAt} />}>{i.recovery ? 'Recovery code' : 'Invited'}</State>
-                {open && <span className="act" role="group" aria-label={i.name}><button type="button" className="button small" {...press(busy, () => act('invitation_revoke', { invitationId: i.id }, 'Invitation withdrawn'))}>Withdraw</button></span>}
+                <State kind="idle" extra={<span className="aside quiet">Expires in <TimeLeft until={i.expiresAt} /></span>}>{i.recovery ? 'Recovery code' : 'Invited'}</State>
+                {open && <span className="act" role="group" aria-label={i.name}><button type="button" className="button small" aria-busy={working('invitation_revoke', i.id) || undefined}
+                  {...press(!!busy, () => act('invitation_revoke', { invitationId: i.id }, 'Invitation withdrawn'))}>Withdraw</button></span>}
               </div>
             </li>
           ))}
         </ul>
       )}
-      {(view.artefacts.length > 0 || view.shared) && (
+      {(view.artefacts.length > 0 || adding || (view.shared && open && string(room, 'lifecycle') === 'active')) && (
         <div className="people-top">
-          <Hint className="section-label" about="Text or Markdown that everyone in the room can read. 1 MiB each at most, and a published file cannot be changed.">Artefacts</Hint>
-          {open && string(room, 'lifecycle') === 'active' && !adding && <button type="button" ref={adder} className="button small" onClick={() => setAdding(true)}><Plus size={12} aria-hidden="true" />Add a file</button>}
+          <Hint className="section-label" about="Text or Markdown that everyone in the room can read. 1 MiB each at most, and a shared file cannot be changed.">Shared files</Hint>
+          {open && string(room, 'lifecycle') === 'active' && !adding && <button type="button" ref={adder} className="button small" onClick={() => setAdding(true)}><Plus size={12} aria-hidden="true" />Share a file</button>}
         </div>
       )}
       {adding && (
-        <div className="invite" role="group" aria-label="Add a file">
-          <div className="field wide">
-            <label className="field-label" htmlFor={add}>File name</label>
-            <input id={add} ref={fileName} className="code-input" value={file} maxLength={256} autoComplete="off" spellCheck={false} onChange={(event) => setFile(event.target.value)} />
-          </div>
-          <div className="field wide">
-            <label className="field-label" htmlFor={add + '-text'}>Text</label>
-            <textarea id={add + '-text'} rows={5} value={content} onChange={(event) => setContent(event.target.value)} />
-          </div>
+        <div className="invite" role="group" aria-label="Share a file">
+          <FileFields off={fileBusy} field={fileName} name={file} content={content} setName={setFile} setContent={setContent} enter={(by) => { if (fits) void publish(by); }} />
           <div className="card-actions">
-            <button type="button" className="button" {...press(busy, () => setAdding(false))}>Cancel</button>
-            <button type="button" className="button" {...press(busy, (event) => void publish(event.currentTarget))}>Publish</button>
+            <FileWait lifecycle={string(room, 'lifecycle')} />
+            <button type="button" className="button" {...press(fileBusy, unadd)}>Cancel</button>
+            <button type="button" className="button primary" aria-busy={fileBusy || undefined} {...press(!fits, (event) => void publish(event.currentTarget))}>Share</button>
           </div>
         </div>
       )}
       {view.artefacts.length > 0 && (
-        <ul className="rows" aria-label="Artefacts">
-          {view.artefacts.map((a) => {
-            const shownHere = reading?.id === a.id;
-            return (
-              <li key={a.id} className="person">
-                <div className="person-head">
-                  <code className="row-title">{a.name}</code><span className="muted">{a.by}</span><span className="muted">{a.size}</span>
-                  <span className="act" role="group" aria-label={a.name}>
-                    <button type="button" className="button small" aria-expanded={shownHere}
-                      onClick={() => (shownHere ? setReading(undefined)
-                        : void read('shared_artefact_get', { roomId, artefactId: a.id }).then((result) => { if (isRecord(result)) setReading(result); }, fail))}>
-                      {shownHere ? 'Hide' : 'Read'}
-                    </button>
-                  </span>
-                </div>
-                <p className="paths"><span>Digest {a.digest}</span></p>
-                {shownHere && <pre tabIndex={0} aria-label={'Content of ' + a.name}>{string(reading, 'content')}</pre>}
-              </li>
-            );
-          })}
+        <ul className="rows" aria-label="Shared files">
+          {view.artefacts.map(({ file: shared, by }) => <SharedFile key={string(shared, 'id')} file={shared} by={by} read={read} setError={setError} />)}
         </ul>
       )}
     </div>

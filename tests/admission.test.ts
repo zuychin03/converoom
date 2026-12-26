@@ -141,7 +141,7 @@ it('withdraws the pending approval of a queued turn whose requester is revoked, 
     expect(content).toEqual({ requestId, action: 'turn_execute', scopeDigest: store.get<ToolArgs>('permission', requestId)?.scopeDigest });
     expect(actionDigest).toBe(scopeDigest(content));
     expect(policyVersion).toEqual(expect.any(Number));
-    await expect(call(owner, 'permission_grant', { requestId })).rejects.toThrow(/expired or resolved/);
+    await expect(call(owner, 'permission_grant', { requestId })).rejects.toThrow(/already answered, or it has expired/);
     expect(prompts).toBe(0);
   } finally {
     await runtime.stop();

@@ -1,0 +1,53 @@
+// What a failed command did not do. It stands before the reason, so an error says what it is about, also once its page was left.
+// Holding a plan's timer is not here: its card says what the timer does.
+const UNDONE: Record<string, string> = {
+  room_open: 'The room was not started',
+  room_close: 'The room was not closed',
+  room_pause: 'The room was not paused',
+  room_resume: 'The room was not resumed',
+  room_barge_in: 'Your message was not sent',
+  policy_update: 'The limits were not saved',
+  plan_approve: 'The plan was not approved',
+  plan_return: 'The plan was not sent back',
+  plan_wait: 'The timer was not turned off',
+  result_request_changes: 'Your request was not sent',
+  result_export_anyway: 'The result was not exported',
+  conductor_retry: 'The work was not started again',
+  managed_stop: 'The agent was not stopped',
+  stop_confirm: 'The stop was not confirmed',
+  attempt_release: 'The copy was not released',
+  review_skip: 'The review was not stopped',
+  permission_grant: 'Your answer was not sent',
+  permission_deny: 'Your answer was not sent',
+  session_context_decide: 'Your answer was not sent',
+  remote_context_decide: 'Your answer was not sent',
+  remote_turn_accept: 'Your answer was not sent',
+  remote_turn_decline: 'Your answer was not sent',
+  seat_detach: 'Your change was not saved',
+  tool_forget: 'Your change was not saved',
+  preferences_set: 'Your change was not saved',
+  export_author_update: 'Your change was not saved',
+  owner_consent_update: 'Your change was not saved',
+  remote_consent_update: 'Your change was not saved',
+  remote_connection_enable: 'The connection was not changed',
+  remote_connection_prepare: 'The connection was not prepared',
+  remote_connection_disconnect: 'The agent was not disconnected',
+  remote_refresh: 'The connection was not refreshed',
+  membership_invite: 'The code was not created',
+  membership_confirm: 'The person was not confirmed',
+  membership_revoke: 'The person was not removed',
+  invitation_revoke: 'The invitation was not withdrawn',
+  shared_artefact_publish: 'The file was not shared',
+  team_save: 'The team was not saved',
+  team_delete: 'The team was not deleted',
+  backup_request: 'The backup was not made',
+  adapter_discover: 'The agents were not checked',
+  adapter_update: 'The agent was not updated',
+  adapter_autoconnect: 'The chats were not connected',
+  adapter_sign_in: 'The sign-in was not opened',
+};
+// When only the answer was lost the command can still have been done, so it is not said that it was not.
+export function undone(command: string, args: Record<string, unknown>, lost: boolean) {
+  const said = command === 'conductor_retry' && args.leaveOut ? 'The part was not left out' : UNDONE[command];
+  return said && (lost ? said.replace(/ (was|were) not /, ' may not have been ') : said) + '. ';
+}

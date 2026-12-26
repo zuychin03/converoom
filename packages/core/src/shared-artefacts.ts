@@ -21,29 +21,29 @@ export const artefactMetadata = (a: SharedArtefact) => ({ id: a.id, roomId: a.ro
   mimeType: a.mimeType, digest: a.digest, bytes: a.bytes, visibility: a.visibility, sharedAt: a.sharedAt, provenance: a.provenance });
 export function readSharedArtefact(c: Core, actor: Actor, roomId: string, id: string) {
   const room = c.requireRoom(actor, roomId), a = c.store.get<SharedArtefact>('shared_artefact', id);
-  if (!shareable(room) || !a || a.roomId !== roomId || a.visibility !== 'room') throw new E('artefact_scope', 'Shared room artefact required', 403);
+  if (!shareable(room) || !a || a.roomId !== roomId || a.visibility !== 'room') throw new E('artefact_scope', 'This file is not in the room', 403);
   if (typeof a.content !== 'string' || a.bytes > 1048576 || Buffer.byteLength(a.content) !== a.bytes || textDigest(a.content) !== a.digest)
-    throw new E('artefact_integrity', 'Stored artefact digest or size changed', 409);
+    throw new E('artefact_integrity', 'This file changed after it was shared, so Converoom does not show it', 409);
   return { ...artefactMetadata(a), content: a.content };
 }
 export function mountSharedArtefacts(c: Core) {
   c.register('shared_artefact_publish', (actor, x) => {
     const roomId = str(x, 'roomId', 256), room = requireHumanParticipant(c, actor, roomId);
-    if (!shareable(room) || room.lifecycle !== 'active') throw new E('artefact_scope', 'Active discussion room required', 403);
+    if (!shareable(room) || room.lifecycle !== 'active') throw new E('artefact_scope', 'Files can be shared only while the room is running', 403);
     if (Object.keys(x).some((key) => !['roomId', 'name', 'mimeType', 'content', 'digest', 'clientKey'].includes(key)))
       throw new E('artefact_argument', 'New immutable artefact fields required');
     const name = str(x, 'name', 256), content = str(x, 'content', 1048576), mimeType = str(x, 'mimeType', 256), digest = str(x, 'digest', 64);
-    if (!/^[\p{L}\p{N} _.-]+\.(?:md|txt)$/u.test(name) || name.includes('..')) throw new E('artefact_name', 'A plain text or Markdown name without a path is required');
+    if (!/^[\p{L}\p{N} _.-]+\.(?:md|txt)$/u.test(name) || name.includes('..')) throw new E('artefact_name', 'Use letters, digits and spaces in the file\'s name, and end it in .md or .txt');
     if (!['text/plain', 'text/markdown'].includes(mimeType) || Buffer.from(content).toString('utf8') !== content ||
       // eslint-disable-next-line no-control-regex -- Reject binary control bytes in text uploads.
       /[\x00-\x08\x0b\x0c\x0e-\x1f]/.test(content) || activeContent(content))
-      throw new E('artefact_content', 'Only UTF-8 text or Markdown without scripts, frames, forms, event or style attributes or script links is supported');
+      throw new E('artefact_content', 'Only plain text and Markdown can be shared, without scripts, script links, frames, forms or styles');
     if (redactPublic(content) !== content)
-      throw new E('artefact_content', 'Remove credentials and private reasoning before sharing');
+      throw new E('artefact_content', 'This text seems to hold a password, a key or an agent\'s private reasoning. Take it out, then share it');
     if (!/^[a-f0-9]{64}$/.test(digest) || textDigest(content) !== digest) throw new E('artefact_digest', 'Exact reviewed content digest required');
     const existing = c.store.list<SharedArtefact>('shared_artefact', { roomId }), bytes = Buffer.byteLength(content);
     if (existing.length >= 100 || existing.reduce((sum, item) => sum + item.bytes, 0) + bytes > 10485760)
-      throw new E('artefact_capacity', 'Room artefact capacity reached', 429);
+      throw new E('artefact_capacity', 'This room holds as many files as it can: 100, or 10 MB in all', 429);
     const id = randomUUID(), sharedAt = Date.now(), value: SharedArtefact = { id, roomId, ownerId: actor.ownerId, name, mimeType,
       content, digest, bytes, visibility: 'room', sharedAt, provenance: { ownerId: actor.ownerId, sourceDigest: digest } };
     c.store.put('shared_artefact', id, value);

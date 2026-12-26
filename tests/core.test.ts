@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createStore } from '../packages/store/src/index.js';
-import { createCore, titleFromGoal } from '../packages/core/src/index.js';
+import { createCore } from '../packages/core/src/index.js';
+import { goalAfter, shownTitle, titleFromGoal } from '../packages/shared/src/title.js';
 import { TOOL_DEFINITIONS } from '../packages/mcp/src/tools.js';
 import type {
   Actor,
@@ -322,7 +323,7 @@ describe('room authority and interactions', () => {
     expect(store.get<Turn>('turn', t.id)).toMatchObject({ status: 'cancelled', error: 'Approval denied before the turn started' });
     expect(store.get<ToolArgs>('permission', t.permissionRequestId!)?.status).toBe('denied');
     expect(store.events(r.id, 0, 100).filter((e) => e.type === 'permission.cancelled')).toEqual([]);
-    await expect(call('permission_grant', { requestId: t.permissionRequestId })).rejects.toThrow(/expired or resolved/);
+    await expect(call('permission_grant', { requestId: t.permissionRequestId })).rejects.toThrow(/already answered, or it has expired/);
     expect(store.events(r.id, 0, 100).filter((e) => e.type === 'turn.cancelled').map((e) => e.data)).toEqual([{ turnId: t.id, reason: 'permission_denied' }]);
   });
   it.each<[string, (t: Turn) => Promise<unknown>, string, string]>([
@@ -337,7 +338,7 @@ describe('room authority and interactions', () => {
     const t = await call<Turn>('turn_request', { roomId: r.id, seatId: s.id, prompt: 'Run' }, agent);
     await resolve(t);
     const recorded = store.events(r.id, 0, 100).length;
-    await expect(call('permission_deny', { requestId: t.permissionRequestId })).rejects.toThrow(/expired or resolved/);
+    await expect(call('permission_deny', { requestId: t.permissionRequestId })).rejects.toThrow(/already answered, or it has expired/);
     expect([store.get<Turn>('turn', t.id)?.status, store.get<ToolArgs>('permission', t.permissionRequestId!)?.status])
       .toEqual([turnStatus, requestStatus]);
     expect(store.events(r.id, 0, 100)).toHaveLength(recorded);
@@ -373,7 +374,7 @@ it('creates a room with the owner\'s chosen roster in one step, and refuses a ro
   expect(store.list<Room>('room').map((room) => room.title)).toEqual(['Roster']);
 });
 
-it('titles a room from its goal\'s first line of text, without the Markdown marks that open it, cut at a word', () => {
+it('titles a room from its goal\'s first line of text, without the Markdown marks that open it, cut at a phrase or else at a word', () => {
   expect(titleFromGoal('# Add percentage discounts\n\nMore detail.')).toBe('Add percentage discounts');
   expect(titleFromGoal('### Fix the parser ###')).toBe('Fix the parser');
   expect(titleFromGoal('\n#\n- **Rename the CLI**')).toBe('Rename the CLI');
@@ -383,7 +384,32 @@ it('titles a room from its goal\'s first line of text, without the Markdown mark
   const exact = 'A'.repeat(71) + ' ninechar';
   expect(titleFromGoal(exact)).toBe(exact);
   expect(titleFromGoal('Add two independent helpers to wordtools, as two parts, each in its own files: countSentences(text) and more'))
-    .toBe('Add two independent helpers to wordtools, as two parts, each in its own files…');
+    .toBe('Add two independent helpers to wordtools, as two parts, each in its own files');
+  expect(titleFromGoal('Should thumbnails be made on upload? Decide it for the gallery, where most albums are opened once and never again.')).toBe('Should thumbnails be made on upload?');
+  // Too short to be a title, a dot inside a name, and no phrase in reach: cut at a word.
+  expect(titleFromGoal('Note: the gallery keeps every photo twice, once as it came and once made smaller for the album page')).toBe('Note: the gallery keeps every photo twice…');
+  expect(titleFromGoal('Move everything that src/words.js exports into files of their own and keep the old names working')).toBe('Move everything that src/words.js exports into files of their own and keep the…');
   expect(titleFromGoal('x'.repeat(100))).toBe('x'.repeat(79) + '…');
   expect(titleFromGoal('#')).toBe('#');
+});
+it('makes a title that an earlier version cut from its goal again, and leaves one that somebody wrote', () => {
+  const goal = 'Add two independent helpers to wordtools, as two parts, each in its own files: countSentences(text) and more';
+  expect(shownTitle(goal.slice(0, 80), goal)).toBe('Add two independent helpers to wordtools, as two parts, each in its own files');
+  expect(shownTitle('Add two independent helpers to wordtools, as two parts, each in its own…', goal)).toBe('Add two independent helpers to wordtools, as two parts, each in its own files');
+  expect(shownTitle('# Add percentage discounts', '# Add percentage discounts\n\nAmounts are whole cents.')).toBe('Add percentage discounts');
+  for (const kept of ['Add two independent helpers', 'Wordtools helpers', 'Untitled room']) expect(shownTitle(kept, goal)).toBe(kept);
+  expect(shownTitle('Add two independent helpers', '')).toBe('Add two independent helpers');
+});
+it('gives what a goal says after its title, once, and the whole goal under a title of its own', () => {
+  const after = (goal: string) => goalAfter(titleFromGoal(goal), goal);
+  expect(after('Fix the parser')).toBe('');
+  expect(after('# Add percentage discounts\n\nAmounts are whole cents.')).toBe('Amounts are whole cents.');
+  expect(after('Should thumbnails be made on upload? Decide it for the gallery, where most albums are opened once and never again.'))
+    .toBe('Decide it for the gallery, where most albums are opened once and never again.');
+  expect(after('Add two independent helpers to wordtools, as two parts, each in its own files: countSentences(text) and more')).toBe('countSentences(text) and more');
+  expect(after('Note: the gallery keeps every photo twice, once as it came and once made smaller for the album page')).toBe('…once as it came and once made smaller for the album page');
+  expect(goalAfter('Thumbnails', 'Should thumbnails be made on upload?')).toBe('Should thumbnails be made on upload?');
+  // It starts a sentence of its own, and a name or a command keeps its small letter.
+  expect(goalAfter('Add a dark theme', 'Add a dark theme: a setting with three values')).toBe('A setting with three values');
+  expect(goalAfter('Fix the release', 'Fix the release: npm publish fails')).toBe('npm publish fails');
 });

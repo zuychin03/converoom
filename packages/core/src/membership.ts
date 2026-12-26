@@ -105,7 +105,8 @@ export function conductedView(store: Store, r: Room): ConductedView | undefined 
   const con = r.flow === 2 ? store.get<Conductor>('conductor', r.id) : undefined;
   if (!con) return undefined;
   const plan = con.planId ? store.get<Plan>('plan', con.planId) : undefined;
-  const result = con.stage === 'done' ? store.list<RoomResult>('result', { roomId: r.id }).sort((a, b) => b.createdAt - a.createdAt)[0] : undefined;
+  // A closed room keeps its last result, also when it closed before the changes asked for after it were made.
+  const result = con.stage === 'done' || ENDED_ROOMS.includes(r.lifecycle) ? store.list<RoomResult>('result', { roomId: r.id }).sort((a, b) => b.createdAt - a.createdAt)[0] : undefined;
   const text = result?.answerSeq ? store.events(r.id, result.answerSeq - 1, 1)[0]?.data.text : undefined;
   const seats = store.list<Seat>('seat', { roomId: r.id }).filter((s) => currentSeat(store, r, s)).slice(0, 50);
   return {
@@ -290,18 +291,19 @@ export function mountMembership(c: Core) {
   const admin = (a: Actor, x: ToolArgs) => {
     const id = str(x, 'roomId', 256); c.requireOwner(a, id);
     const r = c.requireRoom(a, id);
-    if (!shareable(r) || ENDED_ROOMS.includes(r.lifecycle)) throw new E('sharing', 'An available discussion room is required', 409);
+    if (!shareable(r)) throw new E('sharing', 'This kind of room stays on this computer', 409);
+    if (ENDED_ROOMS.includes(r.lifecycle)) throw new E('sharing', 'The room has ended', 409);
     return r;
   };
   const target = (r: Room, x: ToolArgs) => {
     const m = store.get<HumanMembership>('human_membership', str(x, 'memberId', 256));
     if (!m || m.roomId !== r.id || m.ownerId === r.ownerId || m.generation !== x.expectedGeneration)
-      throw new E('membership_generation', 'Current participant generation required', 409);
+      throw new E('membership_generation', 'This person\'s access changed in the meantime. Try again', 409);
     return m;
   };
   c.register('membership_invite', (a, x) => store.transaction(() => {
     const r = admin(a, x), displayName = redactPublic(str(x, 'displayName', 256));
-    if (!['participant', 'observer'].includes(String(x.role))) throw new E('role', 'Invitation role required');
+    if (!['participant', 'observer'].includes(String(x.role))) throw new E('role', 'Choose participant or observer');
     const role = x.role as Invitation['role'], key = str(x, 'clientKey', 256);
     const recover = x.recoverMemberId ? target(r, { memberId: x.recoverMemberId, expectedGeneration: x.expectedGeneration }) : undefined;
     const intentId = scopeDigest([a.principalId, r.id, key]), digest = scopeDigest({ displayName, role,
@@ -313,7 +315,7 @@ export function mountMembership(c: Core) {
       return { id: previous.id, expiresAt: previous.expiresAt, codeAvailable: false };
     }
     if (store.count('invitation', { roomId: r.id }) >= 100)
-      throw new E('invitation_limit', 'Room invitation history limit reached', 409);
+      throw new E('invitation_limit', 'A room takes 100 invitations, and this one has had them all', 409);
     if (!store.get('human_membership', membershipId(r.id, r.ownerId))) {
       const m: HumanMembership = { id: membershipId(r.id, r.ownerId), roomId: r.id, ownerId: r.ownerId,
         principalId: a.principalId, displayName: 'Room owner', role: 'participant', status: 'active',
@@ -336,12 +338,12 @@ export function mountMembership(c: Core) {
     const invitation = store.list<Invitation>('invitation', { roomId: id, status: ['available'] })
       .find((i) => i.codeHash === hash && i.expiresAt > Date.now());
     if (!r || !shareable(r) || ENDED_ROOMS.includes(r.lifecycle) || !invitation || invitation.recoverMemberId || r.ownerId === a.ownerId)
-      throw new E('invitation', 'Invitation unavailable', 403);
+      throw new E('invitation', 'This code does not work here. Check the room ID and the code, or ask the room\'s owner for a new one', 403);
     const memberId = membershipId(id, a.ownerId), old = store.get<HumanMembership>('human_membership', memberId);
     if (old && (old.status === 'active' || (old.status === 'pending' && Number(old.pendingExpiresAt) > Date.now())))
-      throw new E('membership', 'Membership already active or pending', 409);
+      throw new E('membership', 'You have already joined this room. If you cannot read it yet, its owner still has to confirm you', 409);
     if (!old && store.count('human_membership', { roomId: id }) >= 20)
-      throw new E('membership_limit', 'Room member limit reached', 409);
+      throw new E('membership_limit', 'This room is full. It takes 20 people', 409);
     const m: HumanMembership = { id: memberId, roomId: id, principalId: a.principalId, ownerId: a.ownerId,
       displayName: invitation.displayName, role: invitation.role, status: 'pending', generation: (old?.generation ?? 0) + 1,
       invitedBy: invitation.invitedBy, createdAt: old?.createdAt ?? Date.now(), updatedAt: Date.now(), pendingExpiresAt: Date.now() + lifetime };
@@ -353,7 +355,7 @@ export function mountMembership(c: Core) {
   c.register('membership_confirm', (a, x) => store.transaction(() => {
     const r = admin(a, x), m = target(r, x);
     if (m.status !== 'pending' || m.invitedBy !== a.principalId || Number(m.pendingExpiresAt) <= Date.now())
-      throw new E('membership', 'Pending invitation confirmation unavailable', 409);
+      throw new E('membership', 'This person no longer waits for you. If they are not in the room, invite them again', 409);
     const next = { ...m, status: 'active' as const, updatedAt: Date.now(), pendingExpiresAt: undefined };
     store.put('human_membership', m.id, next);
     audit(a, r, 'membership.confirmed', { memberId: m.id, ownerId: m.ownerId, generation: m.generation, role: m.role });
@@ -361,7 +363,7 @@ export function mountMembership(c: Core) {
   }));
   c.register('invitation_revoke', (a, x) => store.transaction(() => {
     const r = admin(a, x), i = store.get<Invitation>('invitation', str(x, 'invitationId', 256));
-    if (!i || i.roomId !== r.id || i.status !== 'available') throw new E('invitation', 'Available invitation required', 409);
+    if (!i || i.roomId !== r.id || i.status !== 'available') throw new E('invitation', 'This invitation was already used or withdrawn', 409);
     store.put('invitation', i.id, { ...i, status: 'revoked' });
     return audit(a, r, 'invitation.revoked', { invitationId: i.id });
   }));
@@ -391,7 +393,7 @@ export function mountMembership(c: Core) {
   };
   c.register('membership_revoke', (a, x) => store.transaction(() => {
     const r = admin(a, x), m = target(r, x);
-    if (m.status === 'revoked') throw new E('membership', 'Membership already revoked', 409);
+    if (m.status === 'revoked') throw new E('membership', 'This person was already removed', 409);
     return withdraw(a, r, m);
   }));
   c.register('membership_recover', (a, x) => store.transaction(() => {
@@ -401,7 +403,7 @@ export function mountMembership(c: Core) {
       .find((i) => i.codeHash === hash && i.expiresAt > Date.now() && i.recoverMemberId);
     const m = invitation?.recoverMemberId ? store.get<HumanMembership>('human_membership', invitation.recoverMemberId) : undefined;
     if (!r || ENDED_ROOMS.includes(r.lifecycle) || !invitation || !m || m.roomId !== roomId || m.ownerId === r.ownerId || m.generation !== invitation.expectedGeneration)
-      throw new E('recovery', 'Current owner-issued recovery invitation required', 403);
+      throw new E('recovery', 'This recovery code does not work here. Check the room ID and the code, or ask the room\'s owner for a new one', 403);
     const fenced = withdraw(a, r, m);
     const next: HumanMembership = { ...fenced, status: 'pending', invitedBy: invitation.invitedBy, pendingExpiresAt: Date.now() + lifetime };
     store.put('invitation', invitation.id, { ...invitation, status: 'redeemed', memberId: m.id });

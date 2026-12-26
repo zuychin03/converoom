@@ -9,6 +9,7 @@ import {
   type Actor,
   type Product,
   type Room,
+  type RoomResult,
   type Runtime,
   type Seat,
   type Turn,
@@ -29,6 +30,7 @@ import { hash, humanIdentity, issueBridgeCredential, revokeBridgeCredential, sec
 import { latestDiscovery } from '../../cli/src/discovery.js';
 import { restoreCommand } from '../../cli/src/support.js';
 import { preferencesFor, teamsFor } from '../../../packages/core/src/preferences.js';
+import { pagePolicy } from './pages.js';
 import { createWakeHub, SESSION_ID } from './wakes.js';
 import { createOpenCodeServer } from './opencode.js';
 import { createCursorHolds, cursorConversation } from './cursor.js';
@@ -102,12 +104,19 @@ export function snapshot(runtime: Runtime, roomId?: string, ownerId?: string): R
   // The rooms list names the state of every conducted room, so each open room's conductor is sent, not only the selected one's.
   const open = new Set(store.list<Room>('room').filter((r) => !ENDED_ROOMS.includes(r.lifecycle)).map((r) => r.id));
   scoped.conductors!.push(...store.list<{ roomId: string }>('conductor').filter((c) => elsewhere(c) && open.has(c.roomId)));
+  // What waits for the owner in the other rooms, for the rooms list: people to let in, and agents that have not confirmed a stop.
+  scoped.members!.push(...store.list<{ roomId: string }>('human_membership', { status: ['pending'] }).filter((m) => elsewhere(m) && open.has(m.roomId)));
+  scoped.turns!.push(...store.list<Turn>('turn', { status: ['uncertain'] }).filter((t) => elsewhere(t) && !!t.stopState));
+  scoped.seats!.push(...store.list<{ roomId: string }>('seat', { status: ['degraded'] }).filter(elsewhere));
+  // A room can run on for long after its result. An answer older than the page of events comes with the result itself.
+  const from = room ? Math.max(0, room.seq - ROOM_EVENT_PAGE) : 0;
+  scoped.results = (scoped.results as RoomResult[]).map((r) => (r.answerSeq && r.answerSeq <= from ? { ...r, text: store.events(r.roomId, r.answerSeq - 1, 1)[0]?.data.text } : r));
   for (const [key, rows] of Object.entries(scoped)) state[key] = redact(rows);
   const lastEventAt = (r: Room) => store.events(r.id, r.seq - 1, 1)[0]?.at;
   state.rooms = redact(store.list<Room>('room').map((r) => r.id === room?.id
     ? { ...r, lastEventAt: lastEventAt(r), messageCount: store.eventCount(r.id, 'message') }
     : ENDED_ROOMS.includes(r.lifecycle) ? r : { ...r, lastEventAt: lastEventAt(r) }));
-  state.events = room ? redact(store.events(room.id, Math.max(0, room.seq - ROOM_EVENT_PAGE), ROOM_EVENT_PAGE)) : [];
+  state.events = room ? redact(store.events(room.id, from, ROOM_EVENT_PAGE)) : [];
   state.discovery = latestDiscovery(runtime.dataDir);
   // `shared` is where an invitation sends the other person: the shared listener's configured origin, or null while it is off.
   // `earlier` is there while the store of a version before 0.5.0 sits in the data folder: its file name and the rooms left in it.
@@ -183,11 +192,11 @@ export async function createServer(
     if (!session || session.expiresAt <= Date.now())
       throw new ConveroomError(
         'unauthorised',
-        'Pair this browser using the local start command',
+        'Your session has ended. Pair this browser again',
         401,
       );
     if (mutation && !equal(String(request.headers['x-csrf-token'] ?? ''), session.csrf))
-      throw new ConveroomError('invalid_csrf', 'Refresh your browser session', 403);
+      throw new ConveroomError('invalid_csrf', 'Reload this page, then try again', 403);
     return session;
   };
   const localAuth = (request: FastifyRequest) => {
@@ -199,11 +208,8 @@ export async function createServer(
       throw new ConveroomError('unauthorised', 'Local control credential required', 401);
   };
   app.addHook('onRequest', async (request, reply) => {
-    reply.header(
-      'content-security-policy',
-      "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'",
-    );
     reply
+      .header('content-security-policy', pagePolicy(request.url))
       .header('x-content-type-options', 'nosniff')
       .header('referrer-policy', 'no-referrer')
       .header('cache-control', 'no-store');
@@ -214,7 +220,7 @@ export async function createServer(
     const rate = prior && prior.at > Date.now() - 60000 ? prior : { at: Date.now(), count: 0 };
     rates.set(rateKey, rate);
     if (++rate.count > (request.url.startsWith('/api/pair') ? 10 : 240))
-      throw new ConveroomError('rate_limited', 'Retry after one minute', 429);
+      throw new ConveroomError('rate_limited', 'Too many requests. Try again in one minute.', 429);
     if (rates.size > 1000)
       for (const [key, value] of rates) if (value.at < Date.now() - 60000) rates.delete(key);
   });
@@ -241,7 +247,7 @@ export async function createServer(
           message: known
             ? error.message
             : status === 500
-              ? 'The operation failed. Check local runtime status.'
+              ? 'Something went wrong inside Converoom. Try again, and if it comes back, run converoom doctor.'
               : 'Invalid request',
           committed: error.committed ?? (known && UNCOMMITTED.includes(error.code) ? false : null),
           retrySafe: error.retrySafe ?? (status === 413 || (known && UNCOMMITTED.includes(error.code))),
@@ -257,7 +263,7 @@ export async function createServer(
       typeof request.body?.code !== 'string' ||
       !equal(request.body.code, pairing)
     )
-      throw new ConveroomError('invalid_pairing', 'Pairing code is invalid or expired', 401);
+      throw new ConveroomError('invalid_pairing', 'This pairing code is wrong or has expired', 401);
     pairingUsed = true;
     const cookie = secret();
     const csrf = secret();

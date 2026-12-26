@@ -1,4 +1,4 @@
-import { useEffect, useId, useState, type KeyboardEvent, type ReactElement, type ReactNode, type RefObject } from 'react';
+import { useEffect, useId, useRef, useState, type KeyboardEvent, type ReactElement, type ReactNode, type RefObject } from 'react';
 
 // V2: the one place an explanation lives. A tip's trigger is a button or a control outside any label, tied to its tip with
 // aria-describedby. It opens on hover, keyboard focus and tap, closes on Escape, a second tap or a tap elsewhere, and stays inside the window.
@@ -51,6 +51,12 @@ export function useRoving(start: number) {
   return { at: (count: number) => Math.min(at, Math.max(0, count - 1)), group: { 'data-roving': '', onKeyDown } };
 }
 
+// A screen's root with the handlers of its tips, for a screen that is not on the page from the start.
+export function TipRoot({ className, children }: { className: string; children: ReactNode }) {
+  const root = useRef<HTMLDivElement>(null);
+  useTips(root);
+  return <div className={className} ref={root}>{children}</div>;
+}
 // One tip is open at a time. The handlers sit on the screens' root, so every trigger under it works without wiring of its own.
 export function useTips(root: RefObject<HTMLElement | null>) {
   useEffect(() => {
@@ -121,7 +127,9 @@ export function useTips(root: RefObject<HTMLElement | null>) {
       show(t);
     };
     const focusOut = (e: FocusEvent) => {
-      if (shown && trigger(e.target) === shown && shown !== pinned) hide();
+      // One that was tapped leaves when the focus goes on to something else, not when its own text is pressed or the window is left.
+      const on = e.relatedTarget instanceof Node && !e.relatedTarget.contains(shown);
+      if (shown && trigger(e.target) === shown && (shown !== pinned || on)) hide();
       if (e.target === quiet) quiet = null;
     };
     const click = (e: MouseEvent) => {
@@ -148,7 +156,10 @@ export function useTips(root: RefObject<HTMLElement | null>) {
       if (e.key === 'Tab') tabbed = true;
       // Escape closes a tip and leaves the focus where it is; an open tip takes the key before a menu or a dialog does.
       if (e.key === 'Escape' && shown) {
+        // A trigger that has left the page took its tip along, so the key is meant for something else.
+        const gone = !shown.isConnected;
         hide();
+        if (gone) return;
         e.stopPropagation();
         e.preventDefault();
       }

@@ -69,6 +69,14 @@ function visit(name, from) {
   for (const n of Object.keys(pkg.dependencies ?? {})) visit(n, dir);
 }
 for (const name of Object.keys(meta.dependencies)) visit(name, root);
+// What the build packed into the interface. These are development dependencies, so an install does not bring their own licence files.
+const packed = JSON.parse(readFileSync('dist/ui/licences.json', 'utf8')).filter((p) => !seen.has(p.name + '@' + p.version))
+  // Some name their licence only in its text.
+  .map((p) => ({ ...p, identifier: p.identifier ?? (/^The MIT License|^MIT License/.test(p.text) ? 'MIT' : undefined) }));
+for (const { name, version, identifier, text } of packed) {
+  if (!identifier) throw new Error('Licence metadata missing: ' + name + '@' + version);
+  notices.push('## ' + name + '@' + version + '\n\nLicence: ' + identifier + '. Packed into the interface.' + (text ? '\n\n```text\n' + text.replaceAll('\r\n', '\n').split('\n').map((line) => line.trimEnd()).join('\n').trim() + '\n```' : ''));
+}
 const binary = 'native/bin/win32-x64/converoom-supervisor.exe';
 const assets = [];
 function asset(path) {
@@ -109,6 +117,7 @@ writeFileSync(
         },
       ],
       dependencies: dependencies.sort((a, b) => a.name.localeCompare(b.name)),
+      packedIntoInterface: packed.map(({ name, version, identifier }) => ({ name, version, license: identifier })),
     },
     null,
     2,
@@ -116,10 +125,10 @@ writeFileSync(
 );
 writeFileSync(
   'THIRD_PARTY_NOTICES.md',
-  '# Third-party notices\n\nGenerated from the installed production dependency closure. Proprietary agent binaries are not included.\n\n' +
+  '# Third-party notices\n\nGenerated from the installed production dependency closure and from what the interface was built with. Proprietary agent binaries are not included.\n\n' +
     notices.join('\n\n') +
     '\n',
 );
 console.log(
-  'Recorded ' + dependencies.length + ' production dependency versions and licence notices.',
+  'Recorded ' + dependencies.length + ' production dependency versions and ' + packed.length + ' packages of the interface, with their licence notices.',
 );

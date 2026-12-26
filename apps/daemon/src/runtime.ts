@@ -535,7 +535,7 @@ export async function createRuntime(
         store.put('turn', t.id, {
           ...current,
           status: 'uncertain',
-          error: 'Managed process stop not confirmed',
+          error: 'Converoom could not confirm that its agent has stopped',
         });
         if (attempt) {
           store.put('attempt', attempt.id, {

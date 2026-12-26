@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { PRODUCT_PROFILES, isProduct } from '../../shared/src/products.js';
+import { titleFromGoal } from '../../shared/src/title.js';
 import { mountSharedArtefacts } from './shared-artefacts.js';
 import {
   ConveroomError as E,
@@ -73,17 +74,6 @@ export const RESULT_RETENTION_MS = 7 * 86400000;
 export const RESULT_EXPIRY_BATCH = 1000;
 // A draft's clock starts when it is started.
 export const roomStart = (r: Room) => r.startedAt ?? r.createdAt;
-export const TITLE_MAX = 80;
-// R38, R39: the title and the commit subject made from it are the goal's first line of text without the Markdown marks that open
-// it, cut at a word. The room page shows the whole goal under the title.
-export function titleFromGoal(goal: string): string {
-  const plain = (line: string) => line.replace(/^\s*(?:(?:#{1,6}(?=\s|$)|>|[-*+](?=\s)|\d{1,9}[.)](?=\s)|\[[ xX]\](?=\s))\s*)+/, '')
-    .replace(/\s+#+\s*$/, (end) => /^\s*#/.test(line) ? '' : end).replace(/\s+/g, ' ').trim().replace(/^(\*\*|__)(.+)\1$/, '$2').trim();
-  const line = goal.split('\n').map(plain).find(Boolean) ?? goal.replace(/\s+/g, ' ').trim();
-  if (line.length <= TITLE_MAX) return line;
-  const space = line.slice(0, TITLE_MAX).lastIndexOf(' ');
-  return (space > TITLE_MAX / 2 ? line.slice(0, space) : line.slice(0, TITLE_MAX - 1)).replace(/[\s,;:(-]+$/, '') + '…';
-}
 // A remote connection's local room is bounded by its turn budget and per-turn time, not discussion duration.
 export function roomTimeExhausted(r: Room, now = Date.now()): boolean {
   return r.lifecycle !== 'draft' && !r.remoteConnectionId && typeof r.policy.maxDurationMs === 'number' && now - roomStart(r) > r.policy.maxDurationMs;
@@ -1051,14 +1041,14 @@ export function createCore(store: Store): Core {
     requireHumanParticipant(c, a, p.roomId);
     if (p.ownerId !== a.ownerId) throw new E('permission_owner', 'Permission owner required', 403);
     if (p.status !== 'pending' || p.expiresAt <= Date.now())
-      throw new E('permission', 'Request expired or resolved', 409);
+      throw new E('permission', 'This request was already answered, or it has expired', 409);
     if (p.action === 'vendor_tool') {
       const turn = store.get<Turn>('turn', String(p.scope.turnId));
       const target = turn ? store.get<Seat>('seat', turn.seatId) : undefined;
       if (!turn || turn.roomId !== p.roomId || turn.status !== 'running' ||
         !target?.consent || target.status === 'left' || target.product !== p.scope.product ||
         room(p.roomId).lifecycle !== 'active')
-        throw new E('permission', 'Native approval is no longer active', 409);
+        throw new E('permission', 'The agent no longer waits for this answer', 409);
     }
     if (
       (x.scopeDigest && x.scopeDigest !== p.scopeDigest) ||
@@ -1096,7 +1086,7 @@ export function createCore(store: Store): Core {
     requireHumanParticipant(c, a, p.roomId);
     if (p.ownerId !== a.ownerId) throw new E('permission_owner', 'Permission owner required', 403);
     if (p.status !== 'pending' || p.expiresAt <= Date.now())
-      throw new E('permission', 'Request expired or resolved', 409);
+      throw new E('permission', 'This request was already answered, or it has expired', 409);
     store.put('permission', p.id, { ...p, status: 'denied' });
     const denied = authority(store, a, room(p.roomId), 'permission.denied', { requestId: p.id, action: p.action, scopeDigest: p.scopeDigest, expiresAt: p.expiresAt });
     if (p.action === 'turn_execute') advanceTurnPolicies(store, p.roomId);

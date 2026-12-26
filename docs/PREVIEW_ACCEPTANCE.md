@@ -1,6 +1,25 @@
 # Windows preview acceptance
 
-25/12/2026. Converoom 0.7.2 is a Windows preview. Since 0.5.0 a room runs itself from a goal, and the owner approves its plan; 0.6.0 made its results more honest and passed a live gate with real agents, and 0.7.0 lets the owner choose how much discussion comes before the plan. 0.7.1 changes only dependencies. 0.7.2 updates the Node in the Windows installer and moves connections to it on an upgrade. It is not full V1, V1.1 or V1.2 certification. The public [requirement matrix](REQUIREMENT_MATRIX.md) preserves all 97 requirements and the remaining gates, with a note on which of them 0.5.0 replaces or changes. The full implementation specification is local-only. The next two sections are about 0.8.0, which is not released yet. Sections from earlier previews are kept below as history.
+25/12/2026. Converoom 0.7.2 is a Windows preview. Since 0.5.0 a room runs itself from a goal, and the owner approves its plan; 0.6.0 made its results more honest and passed a live gate with real agents, and 0.7.0 lets the owner choose how much discussion comes before the plan. 0.7.1 changes only dependencies. 0.7.2 updates the Node in the Windows installer and moves connections to it on an upgrade. It is not full V1, V1.1 or V1.2 certification. The public [requirement matrix](REQUIREMENT_MATRIX.md) preserves all 97 requirements and the remaining gates, with a note on which of them 0.5.0 replaces or changes. The full implementation specification is local-only. The next three sections are about 0.8.0, which is not released yet. Sections from earlier previews are kept below as history.
+
+## 0.8.0 interface polish and agents' text, 26/12/2026
+
+On 26/12/2026 the pages were polished, and what an agent writes in Markdown is now shown as it is meant, with tables, formulas and diagrams. The build was the working tree of 0.8.0, which still reported version 0.7.2. The pages showed stand-in rooms and copies of rooms from earlier tests.
+
+| Check | Result |
+|---|---|
+| What is shown in an agent's text | Headings, tables, task lists, quotes, notes, footnotes, lists in lists, code with its language, LaTeX formulas, and Mermaid diagrams and charts. A formula or a diagram with a mistake in it shows its source. |
+| The page's own security policy | A table, a formula and a diagram are drawn under it, at both widths. |
+| Time to read 179 messages of real rooms | 518 ms in all, and 43 ms for the slowest. |
+| Text written to break the reader | It is shown as plain code. One pattern, `[a](` repeated up to the longest message there can be, keeps the page busy for about 4 seconds. |
+| Touch areas, at 360 and 768 pixels | 44 by 44 pixels or more for every control but one: the link that skips to the page, which only a keyboard shows, is 37 pixels high. Apart from an open menu, two touch areas overlap by 2 pixels at most. |
+| Size of the interface | 5.3 MB, from about 1 MB. Most of it is for formulas and diagrams, and is loaded only when a message has one. |
+| Browser flows, at 1280 and 360 pixels | 102 passed and 2 were skipped, which are for a wide window only |
+| Unit tests | 854 passed and 1 was skipped, in 90 files |
+
+Not covered:
+- No real phone or tablet was used. The touch screen was the test browser's, and no other browser was tried.
+- Nobody has heard a formula, a diagram or a chart in a screen reader. What it is told was read from the page.
 
 ## 0.8.0 accessibility review, 25/12/2026
 

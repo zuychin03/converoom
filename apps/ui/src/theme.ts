@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useState, useSyncExternalStore } from 'react';
 
 export type ThemeChoice = 'dark' | 'light' | 'system';
 const KEY = 'converoom.theme';
@@ -23,6 +23,19 @@ export function applyTheme(choice: ThemeChoice) {
 }
 
 export const initTheme = () => applyTheme(stored());
+
+// For what the style sheet cannot colour: a diagram is drawn again when the theme changes.
+const isDark = () => {
+  const choice = document.documentElement.dataset.theme;
+  return choice === 'dark' || (choice !== 'light' && window.matchMedia('(prefers-color-scheme: dark)').matches);
+};
+const onTheme = (changed: () => void) => {
+  const seen = new MutationObserver(changed), media = window.matchMedia('(prefers-color-scheme: dark)');
+  seen.observe(document.documentElement, { attributes: true, attributeFilter: ['data-theme'] });
+  media.addEventListener('change', changed);
+  return () => { seen.disconnect(); media.removeEventListener('change', changed); };
+};
+export const useDark = () => useSyncExternalStore(onTheme, isDark, () => true);
 
 export function useTheme() {
   const [choice, setChoice] = useState<ThemeChoice>(stored);

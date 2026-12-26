@@ -2,9 +2,10 @@ import { isRecord, list, objects, string, type RecordData, type Snapshot } from 
 import { OPEN_TURN, agentWaitEnds, data, discoveredModels, fmtBytes, num, pendingPermissions, roomEnded, roomEvents, roomSeats, type Kind } from './model.js';
 import { connectedTool, reviewKindOf, type DiscussionRounds, type PartStatus, type ReviewKind } from '../../../packages/shared/src/contracts.js';
 import { PRODUCT_PROFILES, isProduct, type Product } from '../../../packages/shared/src/products.js';
+import { shownTitle } from '../../../packages/shared/src/title.js';
 
 // V2: what the new screens show, worked out from a snapshot. Nothing here touches the page, so it is unit tested (tests/ui-conducted.test.ts).
-// `idle` is for someone else's room: what waits there waits for its owner, not for the reader.
+// `idle` is for a closed room, and for someone else's: what waits there waits for its owner, not for the reader.
 export type StageKind = 'live' | 'needs' | 'paused' | 'idle';
 export const STAGES: readonly (readonly [string, string])[] = [
   ['Discuss', 'Every agent writes its view, then answers the others once.'],
@@ -36,7 +37,7 @@ const asType = (type: RoomType | boolean): RoomType => (type === true ? 'answer'
 export const stageName = (index: number, guest = false, type: RoomType = 'build') =>
   (guest && index === 2 && type !== 'debate' ? 'Owner\'s OK' : stagesOf(type)[index]![0]);
 // The first two stages say how many rounds of discussion the room was started with.
-const ROUNDS_ABOUT: Record<number, [string, string]> = { 0: ['Skipped: this room was started with no discussion.', 'The lead reads the project and writes the plan on its own.'],
+const ROUNDS_ABOUT: Record<number, [string, string]> = { 0: ['Skipped: this room was started with no discussion.', 'The lead writes the plan on its own.'],
   1: ['Every agent writes its view once.', STAGES[1]![1]] };
 export const stageAbout = (index: number, kind: RoomType | boolean, guest = false, rounds = 2) => {
   const type = asType(kind);
@@ -75,7 +76,7 @@ export const pendingContexts = (state: Snapshot, now: number, roomId: string) =>
 export interface RoomState {
   kind: Kind;
   label: string;
-  // Pending requests shown beside a working stage; a room that already needs the owner says so once.
+  // What else waits for the owner, shown beside the room's state.
   requests: number;
   // 0 to 5 on the stage strip, 6 when all six are done. A debate room has five stages, so 5 is done there.
   stage: number;
@@ -90,6 +91,14 @@ export interface RoomState {
   running: boolean;
   needs: boolean;
 }
+// Someone who used an invitation waits until the owner confirms them, also while the room is paused or its result is ready.
+const atTheDoor = (member: RecordData, now: number) => member.status === 'pending' && (num(member, 'pendingExpiresAt') ?? 0) > now;
+// A turn whose agent was asked to stop ten seconds ago and gave no answer (`slow`), or that ended with its stop unproven: it still runs
+// (`alive`), Converoom is finding out (`checking`) or cannot tell (`unknown`). All but `checking` wait for the owner.
+const stopOf = (state: Snapshot, turn: RecordData) => (turn.status === 'uncertain' ? string(turn, 'stopState')
+  : turn.status === 'cancelling' && state.seats.find((s) => s.id === turn.seatId)?.status === 'degraded' ? 'slow' : '');
+const stopWaits = (state: Snapshot, turn: RecordData) => ['slow', 'alive', 'unknown'].includes(stopOf(state, turn));
+const turnsOf = (part: unknown) => [record(part).turnId, record(part).reviewTurnId];
 // 0 to 5 on the stage strip, 6 when all six are done. Building becomes checking once no part is still being built.
 // A debate room: discussion, positions (and a follow-up round), summary, sign-off, revision, then 5 when it is done.
 // An answer room: discussion, plan, approval, the parts being written, the lead writing the answer, then 5 when it is done.
@@ -115,47 +124,63 @@ export function roomState(state: Snapshot, room: RecordData, now: number): RoomS
   const blocked = isRecord(con?.blocked), held = isRecord(con?.hold);
   const waits = blocked || held || (type !== 'debate' && name === 'approval' && (!plan || plan.status === 'proposed')) || parts.includes('waiting');
   const [kind, label] = ended ? ['closed', 'Closed'] as const : paused ? ['paused', 'Paused'] as const : waits ? WORDS[2]! : WORDS_OF[type][stage]!;
-  const requests = ended || paused ? 0 : pendingPermissions(state, now, id).length + pendingContexts(state, now, id).length;
-  return { kind, label, stage, count, type, rounds, ended, requests: kind === 'live' ? requests : 0, stageKind: paused ? 'paused' : waits ? 'needs' : 'live',
-    running: !ended && !paused && !blocked && !held && stage < count && (type === 'debate' || stage !== 2), needs: kind === 'needs' || (kind === 'live' && requests > 0) };
+  // An agent can still run after its room was closed. In an open room, the stop of a part that waits is told as the room's own state.
+  const told = new Set(ended ? [] : Object.values(record(con?.parts)).filter((p) => record(p).status === 'waiting').flatMap(turnsOf));
+  const stops = state.turns.filter((t) => t.roomId === id && !told.has(t.id) && stopWaits(state, t)).length;
+  const people = state.members.filter((m) => m.roomId === id && m.ownerId !== room.ownerId && atTheDoor(m, now)).length;
+  // A paused room reads Paused, so a step of it that waits is one of the requests.
+  const step = paused && (blocked || held || parts.includes('waiting')) ? 1 : 0;
+  const requests = stops + (ended ? 0 : step + people + pendingPermissions(state, now, id).length + pendingContexts(state, now, id).length);
+  return { kind, label, stage, count, type, rounds, ended, requests, stageKind: ended ? 'idle' : paused ? 'paused' : waits ? 'needs' : 'live',
+    running: !ended && !paused && !blocked && !held && stage < count && (type === 'debate' || stage !== 2), needs: kind === 'needs' || requests > 0 };
 }
 export const requestsLabel = (n: number) => plural(n, 'request');
-// One phrase for the rooms list: a working room with requests reads "Building · 1 request" in the needs colour.
+// One phrase for the rooms list: a room with requests reads "Building · 1 request" in the needs colour.
 export const listState = (s: RoomState): { kind: Kind; label: string } =>
   s.requests ? { kind: 'needs', label: `${s.label} · ${requestsLabel(s.requests)}` } : { kind: s.kind, label: s.label };
 export const needingRooms = (state: Snapshot, now: number) => conductedRooms(state).filter((r) => roomState(state, r, now).needs).map((r) => string(r, 'id'));
 export const needsCount = (state: Snapshot, now: number, except = '') => needingRooms(state, now).filter((id) => id !== except).length;
 export const needsLine = (count: number, inRoom: boolean) =>
   `${count} ${inRoom ? (count === 1 ? 'other room needs' : 'other rooms need') : count === 1 ? 'room needs' : 'rooms need'} you`;
-export const backLabel = (count: number, inRoom: boolean) => (count ? `All rooms. ${needsLine(count, inRoom)}` : 'All rooms');
+// A turn asked of one of the owner's agents in someone else's room waits in Settings.
+export const asksLine = (asks: number) => `${requestsLabel(asks)} from other people's rooms ${asks === 1 ? 'needs' : 'need'} you`;
+export const backLabel = (count: number, inRoom: boolean, asks = 0) =>
+  ['All rooms', ...(count ? [needsLine(count, inRoom)] : []), ...(asks ? [asksLine(asks)] : [])].join('. ');
 export function closeQuestion(s: RoomState, plan: RecordData | undefined, result: RecordData | undefined) {
   const lead = s.running ? 'Stop the agents and close this room?' : 'Close this room?';
-  if (s.type === 'debate') return s.stage < s.count ? lead + ' No summary is written.' : lead;
-  const after = s.stage < 2 ? 'No plan is made.' : s.stage === 2 ? 'Nothing has been built.'
-    : s.stage < s.count ? (plan?.kind === 'answer' ? 'No answer is written.' : 'No branch is made.') : result && string(result, 'branch') ? 'The branch stays in your project.' : '';
+  const branch = result ? string(result, 'branch') : '', stays = branch ? `The branch ${branch} stays in your project.` : 'The last result stays in this room.';
+  if (result && s.stage < s.count) return `${lead} No new ${s.type === 'debate' ? 'summary will be written' : s.type === 'answer' ? 'answer will be written' : 'branch will be made'}. ${stays}`;
+  if (s.type === 'debate') return s.stage < s.count ? lead + ' No summary will be written.' : lead;
+  const after = s.stage < 2 ? 'No plan will be made.' : s.stage < s.count && plan?.kind === 'answer' ? 'No answer will be written.'
+    : s.stage === 2 ? 'Nothing has been built.' : s.stage < s.count ? 'No branch will be made.' : branch ? 'The branch stays in your project.' : '';
   return after ? lead + ' ' + after : lead;
 }
 
 // `guest` names the other person a seat belongs to; `mine` marks the reader's own agent in someone else's room.
 export interface Mate { id: string; name: string; lead: boolean; about: string; mark?: 'live' | 'needs'; guest?: string; mine?: boolean }
+export const leadDoes = (type: RoomType) => (type === 'debate' ? 'writes the summary' : `writes the plan and the ${type === 'answer' ? 'answer' : 'result summary'}`);
 // What a guest's agent does: in a room that ends with a written answer it takes part only in the discussion.
 const guestDoes = (type: RoomType) => (type === 'answer' ? 'It takes part in the discussion only. It never writes a part.'
-  : 'It takes part in the discussion and may review a part. It never builds.');
+  : type === 'debate' ? 'It takes part in the discussion and checks the summary.' : 'It takes part in the discussion and may review a part. It never builds.');
+// A paused room starts no turn that waits.
+const atWork = (room: RecordData, turn: RecordData) => OPEN_TURN.includes(string(turn, 'status')) && !(turn.status === 'queued' && string(room, 'lifecycle').startsWith('paus'));
 export function teamOf(state: Snapshot, room: RecordData, now: number): Mate[] {
-  const id = string(room, 'id'), con = conductorOf(state, id), plan = planOf(state, con), states = record(con?.parts);
+  const id = string(room, 'id'), con = conductorOf(state, id), plan = planOf(state, con), states = record(con?.parts), type = roomType(room, plan);
   const asking = new Set(pendingPermissions(state, now, id).map((p) => string(state.turns.find((t) => t.id === record(p.scope).turnId) ?? {}, 'seatId')));
   for (const request of pendingContexts(state, now, id)) asking.add(string(request, 'seatId'));
-  for (const part of plan ? objects(plan, 'parts') : []) {
+  for (const turn of state.turns) if (turn.roomId === id && stopWaits(state, turn)) asking.add(string(turn, 'seatId'));
+  // In a stopped room the room itself asks, not the agent of a part that waits.
+  for (const part of plan && !isRecord(con?.blocked) ? objects(plan, 'parts') : []) {
     const s = record(states[string(part, 'id')]);
     if (s.status === 'waiting') asking.add(string(s, 'seatId', string(part, 'ownerSeatId')));
   }
-  const busy = new Set(state.turns.filter((t) => t.roomId === id && OPEN_TURN.includes(string(t, 'status'))).map((t) => string(t, 'seatId')));
+  const busy = new Set(state.turns.filter((t) => t.roomId === id && atWork(room, t)).map((t) => string(t, 'seatId')));
   return roomSeats(state, id).filter((s) => s.role !== 'observer').map((s) => {
     const profile = record(s.profile), model = string(profile, 'model'), effort = string(profile, 'effort'), lead = s.id === room.hostSeatId;
     const about = model && effort ? `Model ${model}, effort ${effort}.` : model ? `Model ${model}, default effort.`
       : effort ? `Default model, effort ${effort}.` : 'Default model and effort.';
     const seatId = string(s, 'id'), guest = guestOf(state, room, seatId);
-    return { id: seatId, name: string(s, 'name'), lead, about: guest ? `${guest}'s agent, a guest in this room. ${guestDoes(roomType(room, plan))}` : lead ? about + ' Leads: writes the plan and the result summary.' : about,
+    return { id: seatId, name: string(s, 'name'), lead, about: guest ? `${guest}'s agent, a guest in this room. ${guestDoes(type)}` : lead ? `${about} Leads: ${leadDoes(type)}.` : about,
       ...(guest ? { guest } : {}),
       ...(roomEnded(room) ? {} : asking.has(seatId) ? { mark: 'needs' as const } : busy.has(seatId) ? { mark: 'live' as const } : {}) };
   });
@@ -206,22 +231,22 @@ export function discussion(state: Snapshot, roomId: string): { entries: TalkEntr
 export const talkMeta = (talk: { entries: TalkEntry[]; rounds: number }) => `${plural(talk.entries.length, 'message')} · ${plural(talk.rounds, 'round')}`;
 // Who is working now: one line each, with the time its turn started once it runs.
 export function writing(state: Snapshot, roomId: string, what = 'is writing') {
-  return state.turns.filter((t) => t.roomId === roomId && OPEN_TURN.includes(string(t, 'status')) && t.status !== 'cancelling')
+  const room = state.rooms.find((r) => r.id === roomId) ?? {};
+  return state.turns.filter((t) => t.roomId === roomId && t.status !== 'cancelling' && atWork(room, t))
     .map((t) => ({ id: string(t, 'id'), label: `${seatName(state, t.seatId)} ${t.status === 'running' ? what : 'is starting'}`,
       since: t.status === 'running' ? num(t, 'startedAt') : undefined }));
 }
-// A turn outside the parts, of the discussion, the plan or the result, whose agent has not confirmed its stop: asked to stop ten
-// seconds ago with no answer, or ended with the stop unproven. The same two controls as on a part's row resolve it.
+// A turn outside the parts, of the discussion, the plan or the result, whose agent has not confirmed its stop. The same two controls
+// as on a part's row resolve it.
 export interface StopLine { id: string; name: string; label: string; stop: boolean; confirm: boolean }
 export function unstopped(state: Snapshot, roomId: string, con: RecordData | undefined): StopLine[] {
-  const parts = new Set(Object.values(record(con?.parts)).flatMap((p) => [record(p).turnId, record(p).reviewTurnId]));
+  const parts = new Set(Object.values(record(con?.parts)).flatMap(turnsOf));
   return state.turns.filter((t) => t.roomId === roomId && !parts.has(t.id)).flatMap((t) => {
-    const slow = t.status === 'cancelling' && state.seats.find((s) => s.id === t.seatId)?.status === 'degraded';
-    const stopState = t.status === 'uncertain' ? string(t, 'stopState') : '';
-    if (!slow && !stopState) return [];
-    const name = seatName(state, t.seatId);
-    return [{ id: string(t, 'id'), name, label: stopState === 'checking' ? `Converoom is checking whether ${name} has stopped` : `${name} has not confirmed its stop`,
-      stop: slow || stopState === 'alive', confirm: stopState === 'unknown' }];
+    const stop = stopOf(state, t), name = seatName(state, t.seatId);
+    if (!stop) return [];
+    return [{ id: string(t, 'id'), name, label: stop === 'checking' ? `Converoom is checking whether ${name} has stopped`
+      : stop === 'unknown' ? `Converoom cannot tell whether ${name} has stopped` : `${name} has not stopped yet`,
+      stop: stop === 'slow' || stop === 'alive', confirm: stop === 'unknown' }];
   });
 }
 export const confirmQuestion = (name: string) =>
@@ -293,10 +318,14 @@ const PART: Record<string, [Kind, string]> = { pending: ['idle', 'Waiting its tu
 const answerWord = (status: string, reopened: boolean): [Kind, string] | undefined => (status === 'working' ? ['live', reopened ? 'Writing again' : 'Writing']
   : ['submitted', 'reviewing', 'accepted'].includes(status) ? ['ok', 'Written'] : undefined);
 // R40: a pausing or paused room stands still, so a part under way reads Paused instead of the step it stopped in. A written answer part is done.
-// A stopped room takes no further step, so there it reads Stopped, unless an agent is still at work on it to the end of its turn.
-const standsStill = (room: RecordData, plan: RecordData | undefined, status: string, stopped: boolean): [Kind, string] | undefined =>
-  !(plan?.kind === 'answer' ? status === 'working' : ['working', 'submitted', 'reviewing'].includes(status)) ? undefined
-    : ['paused', 'pausing'].includes(string(room, 'lifecycle')) ? ['paused', 'Paused'] : stopped ? ['idle', 'Stopped'] : undefined;
+// A stopped room takes no further step, so there it reads Stopped, unless an agent is still at work on it to the end of its turn. So does a
+// part that waits, since the room is carried on before the part can be. A closed room goes no further at all.
+const standsStill = (room: RecordData, plan: RecordData | undefined, status: string, stopped: boolean): [Kind, string] | undefined => {
+  const under = plan?.kind === 'answer' ? status === 'working' : ['working', 'submitted', 'reviewing'].includes(status);
+  if (roomEnded(room)) return status === 'pending' ? ['idle', 'Not started'] : under || status === 'waiting' ? ['closed', 'Stopped'] : undefined;
+  return stopped && status === 'waiting' ? ['closed', 'Stopped'] : !under ? undefined
+    : ['paused', 'pausing'].includes(string(room, 'lifecycle')) ? ['paused', 'Paused'] : stopped ? ['closed', 'Stopped'] : undefined;
+};
 const KINDS: ReviewKind[] = ['diff', 'account', 'stand-in', 'none'];
 const reviewOf = (s: RecordData) => reviewKindOf({ status: string(s, 'status') as PartStatus, ...(KINDS.includes(s.review as ReviewKind) ? { review: s.review as ReviewKind } : {}),
   ...(s.unreviewed === true ? { unreviewed: true } : {}), ...(typeof s.reviewSeatId === 'string' ? { reviewSeatId: s.reviewSeatId } : {}) });
@@ -319,9 +348,12 @@ export const leaveQuestion = (n: number, followed?: boolean) => `Leave part ${n}
   (followed ? ' A part that comes after it is left out too.' : '');
 const afterParts = (numbers: number[]) => (!numbers.length ? '' : numbers.length === 1 ? `After part ${numbers[0]}`
   : `After parts ${numbers.slice(0, -1).join(', ')} and ${numbers.at(-1)}`);
+// Once the owner asks for changes, the room no longer holds how the parts of the last plan ended. They are left out until the next plan is there.
+const partsGone = (plan: RecordData, states: unknown[]) => plan.status === 'approved' && !states.some(Boolean);
 export function partViews(state: Snapshot, room: RecordData, plan: RecordData, con: RecordData | undefined, now: number): PartView[] {
   const roomId = string(room, 'id'), parts = objects(plan, 'parts'), states = record(con?.parts), max = num(record(room.policy), 'maxReworks') ?? 2;
-  const asking = pendingPermissions(state, now, roomId).map((p) => record(p.scope).turnId);
+  if (partsGone(plan, parts.map((part) => states[string(part, 'id')]))) return [];
+  const ended = roomEnded(room), asking = ended ? [] : pendingPermissions(state, now, roomId).map((p) => record(p.scope).turnId);
   const left = skipLines(state.seatSkips.filter((k) => k.roomId === roomId), parts).parts;
   return parts.map((part, i) => {
     const id = string(part, 'id'), s = record(states[id]), status = string(s, 'status', 'pending'), reworks = num(s, 'reworks') ?? 0;
@@ -337,7 +369,7 @@ export function partViews(state: Snapshot, room: RecordData, plan: RecordData, c
     const stopState = lost ? string(lost, 'stopState', 'unknown') : '';
     const stop = slow ?? (stopState === 'alive' ? lost : undefined);
     const atWork = own.some((t) => t && OPEN_TURN.includes(string(t, 'status')));
-    const rest = asks || slow ? undefined : standsStill(room, plan, status, isRecord(con?.blocked) && !atWork);
+    const rest = asks || slow ? undefined : ended && atWork ? ['live', 'Stopping'] as [Kind, string] : standsStill(room, plan, status, isRecord(con?.blocked) && !atWork);
     // An agent whose stop is not confirmed may still be at work, so its part is not shown at rest.
     const still = rest && lost && !atWork ? [stopState === 'checking' ? 'idle' : 'needs', 'Stop not confirmed'] as [Kind, string] : rest;
     const written = plan.kind === 'answer' && !asks && !slow && !still ? answerWord(status, s.reopened === true) : undefined;
@@ -415,6 +447,8 @@ export interface RequestView {
   // The connected tool this request names, which the owner can allow for the rest of the room.
   remember?: string;
 }
+// A connected tool's exact name says its server and itself, as in mcp__docs__search.
+const toolWords = (tool: string) => tool.replace(/^mcp__(.+?)__(.+)$/, (_, server: string, name: string) => `${server}: ${name.replaceAll('_', ' ')}`);
 // `agent` names whose request it is where the room's seats are not at hand.
 export function requestView(state: Snapshot, room: RecordData, p: RecordData, parts: PartView[], con: RecordData | undefined, agent = ''): RequestView {
   const scope = record(p.scope), request = record(scope.request), call = record(request.toolCall), states = record(con?.parts);
@@ -429,9 +463,9 @@ export function requestView(state: Snapshot, room: RecordData, p: RecordData, pa
   // A chat that sits in the room asks to be woken when the room has news for it: the request names its session, not a file or a command.
   const vendor = p.action === 'vendor_tool', wake = p.action === 'seat_attach';
   const title = wake ? `${seat} asks to be woken` : !vendor ? string(p, 'summary') || string(p, 'action').replaceAll('_', ' ')
-    : `${seat} asks to ${VERBS[kind] ?? (command ? VERBS.execute! : tool ? 'use ' + tool : 'use a tool')}${outside ? ' outside the project' : ''}`;
+    : `${seat} asks to ${VERBS[kind] ?? (command ? VERBS.execute! : tool ? 'use ' + toolWords(tool) : 'use a tool')}${outside ? ' outside the project' : ''}`;
   const exact = wake ? [productLabel(string(scope, 'bridge')), 'session', string(scope, 'sessionId')].filter(Boolean).join(' ')
-    : (kind === 'execute' ? command || paths.join('\n') : paths.join('\n') || command) || named || tool || JSON.stringify(vendor ? request : scope, null, 2);
+    : (kind === 'execute' ? command || paths.join('\n') : paths.join('\n') || command) || tool || named || JSON.stringify(vendor ? request : scope, null, 2);
   const who = part ? `part ${part.n}` : seat;
   // The engine keeps such an allowance only for a room on this computer, and only for a tool that names itself.
   const allowed = vendor && typeof room.remoteConnectionId !== 'string' ? connectedTool(scope) : undefined;
@@ -454,19 +488,21 @@ export function roomLimits(room: RecordData) {
   const policy = record(room.policy), minutes = (key: 'maxTurnMs' | 'maxRequestMs') => Math.round((num(policy, key) ?? LIMIT_DEFAULTS[key]) / 60000);
   return { turn: minutes('maxTurnMs'), request: minutes('maxRequestMs'), maxDurationMs: num(policy, 'maxDurationMs') ?? null };
 }
-export const limitsPolicy = (minutes: { turn: number; request: number }, maxDurationMs: number | null): RecordData =>
-  ({ maxTurnMs: minutes.turn * 60000, maxRequestMs: minutes.request * 60000, maxDurationMs });
+export const limitsPolicy = ({ turn, request, maxDurationMs }: { turn?: number; request?: number; maxDurationMs?: number | null }): RecordData =>
+  ({ ...(turn ? { maxTurnMs: turn * 60000 } : {}), ...(request ? { maxRequestMs: request * 60000 } : {}), ...(maxDurationMs !== undefined ? { maxDurationMs } : {}) });
 
 export interface ResultView { at: number; branch: string; kind: string; summary: string[]; text: string; leadId: string; tested: boolean;
   checks: { command: string; passed: boolean; time: string }[]; manifestIds: string[] }
+const wasTested = (result: RecordData) => result.tested === true && (!!string(result, 'branch') || objects(result, 'checks').length > 0);
 export function resultView(state: Snapshot, room: RecordData, result: RecordData, plan: RecordData | undefined, con: RecordData | undefined): ResultView {
   const turn = state.turns.find((t) => t.id === result.turnId), answer = state.events.find((e) => e.id === turn?.responseEventId);
+  const text = string(data(answer ?? {}), 'text') || string(result, 'text');
   const states = record(con?.parts), carried = list(con ?? {}, 'carried');
   const tasks = [...carried, ...(plan ? objects(plan, 'parts').filter((p) => record(states[string(p, 'id')]).status === 'accepted')
     .map((p) => `v${String(plan.version)}-${string(p, 'id')}`) : [])];
-  return { at: num(result, 'createdAt') ?? 0, branch: string(result, 'branch'), kind: string(result, 'kind'), tested: result.tested === true,
+  return { at: num(result, 'createdAt') ?? 0, branch: string(result, 'branch'), kind: string(result, 'kind'), tested: wasTested(result),
     leadId: string(turn ?? {}, 'seatId', string(room, 'hostSeatId')),
-    summary: string(data(answer ?? {}), 'text').split(/\n\s*\n/).map((p) => p.trim()).filter(Boolean), text: string(data(answer ?? {}), 'text'),
+    summary: text.split(/\n\s*\n/).map((p) => p.trim()).filter(Boolean), text,
     checks: objects(result, 'checks').map((c) => ({ command: string(c, 'command'), passed: c.status === 'passed',
       time: num(c, 'durationMs') === undefined ? '' : `${Math.max(1, Math.round(num(c, 'durationMs')! / 1000))} s` })),
     manifestIds: result.kind === 'build' ? tasks.map((id) => string(state.tasks.find((t) => t.roomId === room.id && t.id === id) ?? {}, 'manifestId')).filter(Boolean) : [] };
@@ -483,8 +519,8 @@ export function debateView(result: RecordData, text: string, leadId: string, sea
     const via = p.via === 'tool' || p.via === 'message' ? p.via : '';
     return { seatId: id, name: name(id), lead: id === leadId, via, recommendation: string(p, 'recommendation'), reasons: string(p, 'reasons'),
       checked: string(p, 'checked'), assumed: string(p, 'assumed'),
-      mark: id === leadId ? { kind: 'idle', label: 'Wrote the summary', note: '' } : !m ? MARK_NONE
-        : m.fair === true ? { kind: 'ok', label: 'Fair', note: '' } : { kind: 'warn', label: 'Correction', note: string(m, 'note') } };
+      mark: id === leadId ? { kind: 'ok', label: 'Wrote the summary', note: '' } : !m ? MARK_NONE
+        : m.fair === true ? { kind: 'ok', label: 'Accurate summary', note: '' } : { kind: 'warn', label: 'Correction', note: string(m, 'note') } };
   });
   const round = Math.max(0, ...Object.values(positions).map((p) => num(record(p), 'round') ?? 0));
   return { at: num(result, 'createdAt') ?? 0, text, leadId, revised: result.revised === true, round, rows };
@@ -512,11 +548,15 @@ export function mergeDiffs(diffs: RecordData[]): { files: RecordData[]; omitted:
 // New room: a team row, and what discovery lets the owner pick.
 export interface TeamSeat { product: string; model: string; effort: string }
 export interface Draft { goal: string; folder: string; team: TeamSeat[]; lead: number; models: boolean; timerMs: number; preset: string; changed: boolean; result: RoomType;
-  rounds: DiscussionRounds }
+  rounds: DiscussionRounds;
+  // The name a team is being saved under, while it is asked for.
+  teamName?: string | undefined }
+// What was entered and chosen, which tells a form that was filled in from one that was only opened.
+export const chosen = (d: Draft) => JSON.stringify([d.goal.trim(), d.folder.trim(), d.result, d.rounds, d.timerMs, d.team, d.lead, (d.teamName ?? '').trim()]);
 export const RESULTS: [RoomType, string, string][] = [
-  ['debate', 'Debate summary', 'The agents discuss, give their positions and check the lead\'s summary. No plan, nothing built.'],
-  ['answer', 'Written answer', 'The agents discuss, the lead plans the answer for your approval, each part is written, and the lead combines them into the answer.'],
-  ['build', 'Code change', 'Needs a Git project. The work is planned for your approval and arrives as a new local branch.']];
+  ['debate', 'Debate summary', 'The agents discuss, and the lead sums up their positions. Nothing is built.'],
+  ['answer', 'Written answer', 'You approve the plan, and the agents write the answer.'],
+  ['build', 'Code change', 'You approve the plan, and the work arrives as a new branch of your Git project.']];
 export const EFFORT_LABELS: Record<string, string> = { low: 'Low', medium: 'Medium', high: 'High', max: 'Max' };
 export const TIMERS: [number, string][] = [[0, 'Wait for me'], [300000, 'Approve itself after 5 minutes'], [900000, 'Approve itself after 15 minutes'],
   [3600000, 'Approve itself after 1 hour']];
@@ -535,14 +575,16 @@ export const readyProducts = (discovery: RecordData | null) => agentChoices(disc
 export const suggestedTeam = (discovery: RecordData | null): TeamSeat[] => readyProducts(discovery).slice(0, 4).map((product) => ({ product, model: '', effort: '' }));
 // Names as a sentence lists them.
 const listed = (all: string[]) => (all.length > 1 ? all.slice(0, -1).join(', ') + ' and ' + all.at(-1) : all[0] ?? '');
-// The one line under the team: which installed agents cannot be picked yet, and that Settings puts it right.
-export function teamNote(discovery: RecordData | null) {
+// The line under the team, for what keeps this team from starting: an agent in it that is not ready, or too few that are.
+export function teamNote(discovery: RecordData | null, team: TeamSeat[]) {
   if (!discovery) return 'Agents are not checked yet';
-  const names = (status: string) => objects(discovery, 'harnesses').filter((h) => h.status === status).map((h) => productLabel(string(h, 'product')));
+  const short = readyProducts(discovery).length < 2;
+  const names = (status: string) => objects(discovery, 'harnesses').filter((h) => h.status === status && (short || team.some((s) => s.product === h.product)))
+    .map((h) => productLabel(string(h, 'product')));
   const signIn = names('needs_login'), unconnected = names('needs_mcp_registration');
   if (signIn.length) return `${listed(signIn)} ${signIn.length > 1 ? 'need' : 'needs'} a sign-in`;
   if (unconnected.length) return `${listed(unconnected)} ${unconnected.length > 1 ? 'are' : 'is'} not connected`;
-  return readyProducts(discovery).length < 2 ? 'A room needs two ready agents' : '';
+  return short ? 'A room needs two ready agents' : '';
 }
 export const modelChoices = (discovery: RecordData | null, seat: TeamSeat) => [...new Set([...discoveredModels(discovery, seat.product), ...(seat.model ? [seat.model] : [])])];
 export const seatSummary = (seat: TeamSeat) => (seat.model || seat.effort ? [seat.model || 'Default', EFFORT_LABELS[seat.effort] ?? 'Default'].join(' · ') : '');
@@ -581,7 +623,7 @@ export function agentRows(discovery: RecordData | null) {
   return objects(discovery ?? {}, 'harnesses').filter((h) => isProduct(string(h, 'product'))).map((h) => {
     const product = string(h, 'product') as Product, profile = PRODUCT_PROFILES[product], [kind, label] = READY[string(h, 'status')] ?? ['warn', 'Unknown'] as [Kind, string];
     // Whether the agent's own chat is connected to Converoom is said only when discovery says it.
-    return { product, name: profile.label, version: string(h, 'version'), kind, label, signIn: h.status === 'needs_login' && !!profile.signIn?.length,
+    return { product, name: profile.label, version: string(h, 'version'), kind, label, signIn: h.status === 'needs_login' && !!profile.signIn,
       update: h.installed === true && !!profile.update, ...(h.installed === true && typeof h.registered === 'boolean' ? { chat: h.registered } : {}) };
   });
 }
@@ -671,18 +713,28 @@ export interface Person {
 export interface PeopleView {
   people: Person[];
   invitations: { id: string; name: string; role: string; expiresAt: number; recovery: boolean }[];
-  artefacts: { id: string; name: string; by: string; size: string; digest: string }[];
+  artefacts: { file: RecordData; by: string }[];
   // The room has a member other than its owner, or an invitation was made for it.
   shared: boolean;
+  // How many wait to be let in.
+  waiting: number;
   meta: string;
 }
+// A code lets someone in until its time is up, it was used or withdrawn, or the room closes. A recovery code also ends with the access it was made for.
+export function codeWorks(state: Snapshot, room: RecordData, invitation: RecordData, now: number) {
+  const member = typeof invitation.recoverMemberId === 'string' ? state.members.find((m) => m.id === invitation.recoverMemberId) : undefined;
+  return !roomEnded(room) && invitation.status === 'available' && (num(invitation, 'expiresAt') ?? 0) > now && (!member || member.generation === invitation.expectedGeneration);
+}
+// A code that was just made is shown until it is used, withdrawn or too old. The page's copy of the room can be older than the code.
+export const codeShown = (state: Snapshot, room: RecordData, code: RecordData | undefined, now: number) =>
+  !!code && canShare(room) && codeWorks(state, room, state.invitations.find((i) => i.id === code.id) ?? { ...code, status: 'available' }, now);
 export function peopleOf(state: Snapshot, room: RecordData, now: number): PeopleView {
-  const id = string(room, 'id'), members = state.members.filter((m) => m.roomId === id), others = members.filter((m) => m.ownerId !== room.ownerId);
+  const id = string(room, 'id'), ended = roomEnded(room), members = state.members.filter((m) => m.roomId === id), others = members.filter((m) => m.ownerId !== room.ownerId);
   const named = (ownerId: unknown) => (ownerId === room.ownerId ? 'you' : string(members.find((m) => m.ownerId === ownerId) ?? {}, 'displayName', 'someone who left'));
   const joined = (names: string[]) => (names.length > 1 ? names.slice(0, -1).join(', ') + ' and ' + names.at(-1) : names[0] ?? '');
   const found = others.map((m): Person => {
-    const waiting = m.status === 'pending' && (num(m, 'pendingExpiresAt') ?? 0) > now;
-    const [kind, label]: [Kind, string] = waiting ? ['needs', 'Needs you'] : m.status === 'pending' ? ['idle', 'Not confirmed in time']
+    const waiting = !ended && atTheDoor(m, now);
+    const [kind, label]: [Kind, string] = waiting ? ['needs', 'Needs you'] : m.status === 'pending' ? ['idle', ended ? 'Not confirmed' : 'Not confirmed in time']
       : m.status === 'active' ? ['ok', 'Active'] : ['closed', 'Removed'];
     return { id: string(m, 'id'), name: string(m, 'displayName'), role: m.role === 'observer' ? 'Observer' : 'Participant', kind, label, ownerId: string(m, 'ownerId'),
       generation: num(m, 'generation') ?? 0, pending: waiting, lapsed: m.status === 'pending' && !waiting, removed: m.status === 'revoked',
@@ -692,20 +744,20 @@ export function peopleOf(state: Snapshot, room: RecordData, now: number): People
           ? budgetLine(num(consent, 'maxTurns') ?? 0, num(consent, 'maxTurnMs') ?? 0) + (asked.length ? ` · asked by ${joined(asked)}` : ' · asked by no one') : 'No standing consent' };
       }) };
   });
-  const invitations = state.invitations.filter((i) => i.roomId === id && i.status === 'available' && (num(i, 'expiresAt') ?? 0) > now)
+  const invitations = state.invitations.filter((i) => i.roomId === id && codeWorks(state, room, i, now))
     .map((i) => ({ id: string(i, 'id'), name: string(i, 'displayName'), role: i.role === 'observer' ? 'Observer' : 'Participant', expiresAt: num(i, 'expiresAt') ?? 0,
       recovery: typeof i.recoverMemberId === 'string' }));
-  const artefacts = state.sharedArtefacts.filter((a) => a.roomId === id).map((a) => ({ id: string(a, 'id'), name: string(a, 'name'),
-    by: a.ownerId === room.ownerId ? 'You' : string(members.find((m) => m.ownerId === a.ownerId) ?? {}, 'displayName', 'Someone who left'),
-    size: plural(num(a, 'bytes') ?? 0, 'byte'), digest: string(a, 'digest') }));
+  const artefacts = state.sharedArtefacts.filter((a) => a.roomId === id).map((file) => ({ file,
+    by: file.ownerId === room.ownerId ? 'You' : string(members.find((m) => m.ownerId === file.ownerId) ?? {}, 'displayName', 'Someone who left') }));
   const present = found.filter((p) => !p.removed).length;
-  return { people: found, invitations, artefacts, shared: others.length > 0 || state.invitations.some((i) => i.roomId === id),
-    meta: [present ? headcount(present) : '', invitations.length ? plural(invitations.length, 'invitation') : '', artefacts.length ? plural(artefacts.length, 'artefact') : '']
+  return { people: found, invitations, artefacts, shared: others.length > 0 || state.invitations.some((i) => i.roomId === id), waiting: found.filter((p) => p.pending).length,
+    meta: [present ? headcount(present) : '', invitations.length ? plural(invitations.length, 'invitation') : '', artefacts.length ? plural(artefacts.length, 'file') : '']
       .filter(Boolean).join(' · ') };
 }
 export const removeQuestion = (name: string) => `Remove ${name} from this room? Work their agents have running stays uncertain until their machine confirms it stopped.`;
 
-export interface ProposalView { id: string; digest: string; prompt: string; from: string; budget: string; deadline: number; context: string; kind: Kind; label: string; pending: boolean }
+// Who asks is said by their part in that room, and `from` is their ID there. `deadline` is 0 where no time is known.
+export interface ProposalView { id: string; digest: string; prompt: string; from: string; by: string; budget: string; deadline: number; context: string; kind: Kind; label: string; pending: boolean }
 export interface LocalRequest extends RequestView { permission: RecordData; subject: 'Turn' | 'Request' }
 export interface ConnectionView {
   id: string;
@@ -731,12 +783,18 @@ export interface ConnectionView {
   contexts: RecordData[];
 }
 const CONNECTION: Record<string, [Kind, string]> = { connected: ['ok', 'Connected'], authorizing: ['warn', 'Not approved yet'], disconnected: ['warn', 'Disconnected'],
-  uncertain: ['warn', 'Uncertain'] };
-const PROPOSAL: Record<string, [Kind, string]> = { pending: ['needs', 'Needs you'], accepted: ['live', 'Accepted'], claimed: ['live', 'Running'], uncertain: ['warn', 'Uncertain'] };
+  uncertain: ['warn', 'Interrupted'] };
+const PROPOSAL: Record<string, [Kind, string]> = { pending: ['needs', 'Needs you'], accepted: ['live', 'Approved'], claimed: ['live', 'Running'], uncertain: ['warn', 'Interrupted'] };
+// A room that Converoom runs gives a turn one minute to start, and longer only while it is paused. Once the minute is over it withdraws the turn,
+// so until that is known here no time is named.
+function proposalEnds(connection: RecordData, p: RecordData, now: number) {
+  const room = record(connection.room), start = (num(p, 'createdAt') ?? 0) + 60000;
+  return !isRecord(room.conducted) || string(room, 'lifecycle').startsWith('paus') ? num(p, 'deadline') ?? 0 : start > now ? start : 0;
+}
 // A request in the local copy of a shared room: the start of a turn its owner accepted, or what the agent asks for while that turn runs.
 function localRequest(state: Snapshot, p: RecordData, connectionId: string, agent: string): LocalRequest {
   const view = requestView(state, { remoteConnectionId: connectionId }, p, [], undefined, agent);
-  return p.action === 'turn_execute' ? { ...view, permission: p, subject: 'Turn', title: 'Run the accepted turn', scope: requestPrompt(p) } : { ...view, permission: p, subject: 'Request' };
+  return p.action === 'turn_execute' ? { ...view, permission: p, subject: 'Turn', title: `${agent} asks to run this turn`, scope: requestPrompt(p) } : { ...view, permission: p, subject: 'Request' };
 }
 // A removed connection can do nothing more, so it is not listed.
 export function connectionViews(state: Snapshot, now: number): ConnectionView[] {
@@ -748,8 +806,8 @@ export function connectionViews(state: Snapshot, now: number): ConnectionView[] 
       canEnable: status === 'connected' && !managed && isProduct(product) && PRODUCT_PROFILES[product].protocol !== 'polling',
       canRefresh: ['connected', 'disconnected'].includes(status),
       proposals: state.remoteProposals.filter((p) => p.connectionId === id && PROPOSAL[string(p, 'status')] && (p.status !== 'pending' || (num(p, 'deadline') ?? 0) > now))
-        .map((p) => ({ id: string(p, 'id'), digest: string(p, 'digest'), prompt: string(p, 'prompt'), from: string(p, 'senderOwnerId'), budget: 'up to ' + seconds(num(p, 'maxTurnMs') ?? 0),
-          deadline: num(p, 'deadline') ?? 0, context: string(p, 'publicContext'), kind: PROPOSAL[string(p, 'status')]![0], label: PROPOSAL[string(p, 'status')]![1], pending: p.status === 'pending' })),
+        .map((p) => ({ id: string(p, 'id'), digest: string(p, 'digest'), prompt: string(p, 'prompt'), from: string(p, 'senderOwnerId'), by: p.senderOwnerId === c.remoteOwnerId ? "the room's owner" : 'another participant', budget: 'up to ' + seconds(num(p, 'maxTurnMs') ?? 0),
+          deadline: proposalEnds(c, p, now), context: string(p, 'publicContext'), kind: PROPOSAL[string(p, 'status')]![0], label: PROPOSAL[string(p, 'status')]![1], pending: p.status === 'pending' })),
       requests: typeof c.localRoomId === 'string' ? pendingPermissions(state, now, c.localRoomId).map((p) => localRequest(state, p, id, productLabel(product))) : [],
       contexts: state.contextRequests.filter((r) => openContext(r, now) && r.connectionId === id) };
   });
@@ -771,10 +829,10 @@ export interface ContextView { id: string; command: 'session_context_decide' | '
 export function contextView(state: Snapshot, request: RecordData, asker?: string): ContextView {
   const remote = typeof request.connectionId === 'string';
   return { id: string(request, 'id'), command: remote ? 'remote_context_decide' : 'session_context_decide',
-    title: `${asker ?? seatName(state, request.seatId)} asks to import context`, name: string(request, 'title'), summary: string(request, 'summary'),
-    from: [`From ${productLabel(string(request, 'product'))}`, fmtBytes(num(request, 'bytes') ?? 0), `digest ${string(request, 'digest').slice(0, 16)}`].join(' · '),
-    reach: remote ? `Once approved, the other owners in the ${string(request, 'destination')} can read the excerpt and summary.`
-      : request.shared === true ? 'This room is shared: once approved, the other owners in it can read the excerpt and summary.'
+    title: `${asker ?? seatName(state, request.seatId)} asks to share an earlier conversation`, name: string(request, 'title'), summary: string(request, 'summary'),
+    from: [`From ${productLabel(string(request, 'product'))}`, fmtBytes(num(request, 'bytes') ?? 0)].join(' · '),
+    reach: remote ? `Once approved, everyone in the ${string(request, 'destination')} can read the excerpt and summary.`
+      : request.shared === true ? 'This room is shared: once approved, everyone in it can read the excerpt and summary.'
         : 'Once approved, agents in this room can read the excerpt and attach it with @.',
     until: num(request, 'expiresAt') ?? 0 };
 }
@@ -791,15 +849,17 @@ export function guestState(room: RecordData): RoomState {
   const waits = (type !== 'debate' && stage === 2) || view?.stopped === true || parts.includes('waiting');
   const [kind, label] = ended ? ['closed', 'Closed'] as const : paused ? ['paused', 'Paused'] as const : waits ? ['idle', 'Waiting for its owner'] as const
     : stage === count ? ['ok', 'Result ready'] as const : WORDS_OF[type][stage]!;
-  return { kind, label, stage, count, type, rounds, ended, requests: 0, stageKind: paused ? 'paused' : waits ? 'idle' : 'live', running: false, needs: false };
+  return { kind, label, stage, count, type, rounds, ended, requests: 0, stageKind: ended ? 'idle' : paused ? 'paused' : waits ? 'idle' : 'live', running: false, needs: false };
 }
 // The rooms other people shared with this owner: one for each connection that knows its room.
 export interface SharedRoomRow { id: string; code: string; title: string; kind: Kind; label: string }
 // A connection that is not connected says so in its own word: what its room last looked like may no longer be true.
 export const awayWord = (c: RecordData): [Kind, string] | undefined => (c.status === 'connected' ? undefined : CONNECTION[string(c, 'status')] ?? ['warn', 'Unknown']);
+export const roomGoal = (room: RecordData) => string(room, 'goal', string(room, 'objective'));
+export const roomTitle = (room: RecordData) => shownTitle(string(room, 'title') || 'Untitled room', roomGoal(room));
 export const sharedRooms = (state: Snapshot): SharedRoomRow[] => state.remoteConnections.filter((c) => c.status !== 'revoked' && isRecord(c.room)).map((c) => {
   const id = string(c, 'id'), s = guestState(record(c.room)), away = awayWord(c);
-  return { id, code: id.replace(/-/g, '').slice(0, 4).toUpperCase(), title: string(record(c.room), 'title') || 'Untitled room', kind: away ? away[0] : s.kind, label: away ? away[1] : s.label };
+  return { id, code: id.replace(/-/g, '').slice(0, 4).toUpperCase(), title: roomTitle(record(c.room)), kind: away ? away[0] : s.kind, label: away ? away[1] : s.label };
 });
 export const sharedRoomOf = (state: Snapshot, id: string) => state.remoteConnections.find((c) => c.id === id && c.status !== 'revoked' && isRecord(c.room));
 
@@ -831,14 +891,14 @@ export function guestView(room: RecordData, mine: (seat: RecordData) => boolean,
   const view = record(room.conducted), plan = isRecord(view.plan) ? view.plan : undefined, raw = plan ? objects(plan, 'parts') : [];
   const seats = objects(view, 'seats'), names = Object.fromEntries(seats.map((s) => [string(s, 'id'), string(s, 'name')]));
   const left = skipLines(objects(view, 'skipped'), raw), result = isRecord(view.result) ? view.result : undefined;
-  const does = guestDoes(roomType({ resultType: view.resultType }, plan));
+  const type = roomType({ resultType: view.resultType }, plan);
   const team = seats.filter((s) => s.role !== 'observer').map((s): Mate => {
     const own = mine(s), lead = s.role === 'host';
     const whose = own ? 'Your agent.' : s.ownerId === room.ownerId ? 'The room owner\'s agent.' : 'Another guest\'s agent.';
-    return { id: string(s, 'id'), name: string(s, 'name'), lead, about: lead ? whose + ' Leads: writes the plan and the result summary.' : s.ownerId === room.ownerId ? whose : `${whose} ${does}`,
+    return { id: string(s, 'id'), name: string(s, 'name'), lead, about: lead ? `${whose} Leads: ${leadDoes(type)}.` : s.ownerId === room.ownerId ? whose : `${whose} ${guestDoes(type)}`,
       ...(own ? { mine: true } : {}) };
   });
-  const parts = raw.map((part, i): PartView => {
+  const parts = (plan && partsGone(plan, raw.map((part) => part.status)) ? [] : raw).map((part, i): PartView => {
     const id = string(part, 'id'), status = string(part, 'status', 'pending'), reworks = num(part, 'reworks') ?? 0;
     // No check runs in a stopped room. Whether an agent is still at work there is not sent.
     const still = standsStill(room, plan, status, view.stopped === true && status === 'submitted');
@@ -851,8 +911,9 @@ export function guestView(room: RecordData, mine: (seat: RecordData) => boolean,
       ...reviewed(plan, part), ...(left.parts[id] ? { skips: left.parts[id] } : {}) };
   });
   const now = guestState(room);
-  return { state: away ? { ...now, kind: away[0], label: away[1], stageKind: 'idle' } : now, answer: plan ? plan.kind === 'answer' : false, team, names, mine: seats.filter(mine).map((s) => string(s, 'id')), ...(plan ? { plan } : {}), parts,
-    ...(result ? { result: { at: num(result, 'createdAt') ?? 0, branch: string(result, 'branch'), kind: string(result, 'kind'), tested: result.tested === true,
+  return { state: away ? { ...now, kind: away[0], label: away[1], stageKind: 'idle' } : now, answer: plan ? plan.kind === 'answer' : false, team, names, mine: seats.filter(mine).map((s) => string(s, 'id')), ...(plan ? { plan } : {}),
+    parts: away ? parts.map((part) => (part.kind === 'live' ? { ...part, kind: 'idle' } : part)) : parts,
+    ...(result ? { result: { at: num(result, 'createdAt') ?? 0, branch: string(result, 'branch'), kind: string(result, 'kind'), tested: wasTested(result),
       leadId: string(plan ?? {}, 'createdBySeatId', string(seats.find((s) => s.role === 'host') ?? {}, 'id')),
       summary: string(result, 'text').split(/\n\s*\n/).map((p) => p.trim()).filter(Boolean), text: string(result, 'text'),
       checks: objects(result, 'checks').map((c) => ({ command: string(c, 'command'), passed: c.status === 'passed',
@@ -868,9 +929,10 @@ export interface ConsentView { id: string; standing: boolean; turns: number; sec
 export function consentView(c: RecordData): ConsentView | undefined {
   if (c.mode !== 'managed' || typeof c.localRoomId !== 'string' || c.status === 'revoked') return undefined;
   const turns = num(c, 'maxTurns') ?? 0, held = isRecord(c.consent) ? c.consent : undefined, owner = string(record(c.room), 'ownerId');
-  return { id: string(c, 'id'), standing: c.standing === true, turns, seconds: Math.round((num(c, 'maxTurnMs') ?? 0) / 1000), used: `${num(c, 'used') ?? 0} of ${plural(turns, 'turn')} used`,
-    held: !held || held.status !== 'active' ? 'No consent'
-      : [budgetLine(num(held, 'maxTurns') ?? 0, num(held, 'maxTurnMs') ?? 0), `${num(held, 'used') ?? 0} used`,
+  const spent = (r: RecordData) => `${num(r, 'used') ?? 0} of ${plural(num(r, 'maxTurns') ?? 0, 'turn')} used`;
+  return { id: string(c, 'id'), standing: c.standing === true, turns, seconds: Math.round((num(c, 'maxTurnMs') ?? 0) / 1000), used: spent(c),
+    held: !held || held.status !== 'active' ? 'Not allowed to run'
+      : [spent(held), `${seconds(num(held, 'maxTurnMs') ?? 0)} each`,
         ...(owner && !list(held, 'allowedSenderOwnerIds').includes(owner) ? ['the room\'s owner may not ask'] : [])].join(' · ') };
 }
 export const consentArgs = (id: string, standing: boolean, turns: number, seconds: number): RecordData => ({ connectionId: id, standing, maxTurns: turns, maxTurnMs: seconds * 1000 });

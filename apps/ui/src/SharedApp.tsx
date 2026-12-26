@@ -1,28 +1,30 @@
-import { useEffect, useId, useMemo, useRef, useState, type ReactNode } from 'react';
+import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { RefreshCw, Wifi, WifiOff } from 'lucide-react';
-import { ApiError, createClient, isRecord, list, string, type RecordData, type Snapshot } from './api.js';
+import { ApiError, createClient, isRecord, list, objects, string, type RecordData, type Snapshot } from './api.js';
 import { Brand } from './App.js';
-import { ErrorNotice, State, Status, Who, useConfirm, useNews, useTold, useWide, type Run } from './components.js';
-import { budgetLine, guestNews, guestState, publicMessages } from './conduct.js';
+import { BudgetFields, CopyButton, ErrorNotice, FileFields, FileWait, PageBar, SeatCodes, State, Status, Who, budgetFits, failure, fileFits, useAllowance, useAway, useConfirm, useForget, useNews, useOwnError, usePageError, useTold, useWide, type Run } from './components.js';
+import { budgetLine, guestNews, guestState, publicMessages, roomGoal, roomTitle } from './conduct.js';
 import { press } from './focus.js';
 import { ConductedRead } from './Guest.js';
-import { num } from './model.js';
+import { useKept } from './kept.js';
+import { Goal, Markdown } from './Markdown.js';
+import { fmtBytes, num, roomEnded, seatCodes } from './model.js';
+import { SharedFile } from './People.js';
 import { Entries } from './RoomPage.js';
 import { useTheme, type ThemeChoice } from './theme.js';
-import { coalesce } from './refresh.js';
-import { Hint, TipBox, tipProps, useTips } from './Tip.js';
+import { coalesce, shown } from './refresh.js';
+import { Hint, TipBox, TipRoot, tipProps } from './Tip.js';
 
 // The browser of a person invited to someone else's room, at /shared. In a conducted room that person is a reader: they follow the
 // room, share text files and say whether the room may ask their own agents for turns. Its owner decides, and nothing of the project is sent.
 const client = createClient(undefined, true);
 const read: Run = (name, args) => client.command(name, args);
-const VIEWS = { room: 'Room', members: 'Members', artefacts: 'Artefacts' } as const;
+const VIEWS = { room: 'Room', people: 'People', files: 'Files' } as const;
 type View = keyof typeof VIEWS;
 const THEMES: [ThemeChoice, string][] = [['dark', 'Dark'], ['light', 'Light'], ['system', 'System']];
-const failure = (cause: unknown, fallback = 'That did not work. Try again.') => (cause instanceof Error ? cause.message : fallback);
 
 function RoomView({ room, state, ownerId, me, wide }: { room: RecordData; state: Snapshot; ownerId: string; me: string; wide: boolean }) {
-  const roomId = string(room, 'id'), s = guestState(room), title = string(room, 'title') || 'Untitled room', goal = string(room, 'objective');
+  const roomId = string(room, 'id'), s = guestState(room), title = roomTitle(room), goal = roomGoal(room);
   const entries = publicMessages(state, roomId, me), { tell, element: toldLine } = useTold();
   useNews(() => guestNews(room), tell);
   return (
@@ -33,7 +35,7 @@ function RoomView({ room, state, ownerId, me, wide }: { room: RecordData; state:
             <h1 className="rp-title" tabIndex={-1}>{title}</h1>
             <div className="rp-actions"><Status kind={s.kind}>{s.label}</Status>{toldLine}</div>
           </div>
-          {goal && goal !== title && <p className="rp-goal">{goal}</p>}
+          <Goal title={title} goal={goal} />
         </header>
         {isRecord(room.conducted) && <ConductedRead room={room} mine={(seat) => !!ownerId && seat.ownerId === ownerId} wide={wide} />}
         {entries.length > 0 && (
@@ -53,73 +55,76 @@ function RoomView({ room, state, ownerId, me, wide }: { room: RecordData; state:
 function ConsentEditor({ seat, consent, roomOwnerId, run }: { seat: RecordData; consent?: RecordData; roomOwnerId: string; run: Run }) {
   // A consent that names no one lets no one ask, so it reads as none.
   const given = consent?.status === 'active' && list(consent, 'allowedSenderOwnerIds').includes(roomOwnerId);
-  const [allowed, setAllowed] = useState(given);
-  const [turns, setTurns] = useState(String(num(consent ?? {}, 'maxTurns') ?? 3)), [seconds, setSeconds] = useState(String(Math.round((num(consent ?? {}, 'maxTurnMs') ?? 60000) / 1000)));
-  const [error, setError] = useState(''), [saved, setSaved] = useState(false), [busy, setBusy] = useState(false), id = useId();
-  const whole = (text: string, max: number) => Number.isInteger(Number(text)) && Number(text) >= 1 && Number(text) <= max;
+  // What is saved can change in another browser, and the fields follow it while nothing is changed here.
+  const held = { on: given, turns: String(num(consent ?? {}, 'maxTurns') ?? 3), seconds: String(Math.round((num(consent ?? {}, 'maxTurnMs') ?? 60000) / 1000)) };
+  const { on: allowed, turns, seconds, changed, set } = useAllowance('consent-edit:' + string(seat, 'id'), held);
+  const label = 'Room consent for ' + string(seat, 'name');
+  const [error, setError] = useOwnError(label), [saved, setSaved] = useState(''), [busy, setBusy] = useKept('consent:' + string(seat, 'id'), false), id = useId();
+  const edit = (part: Partial<typeof held>) => {
+    setSaved('');
+    set(part);
+  };
+  // Saved belongs to the values that were sent, so it leaves when another window saves others.
+  const ready = !busy && changed && budgetFits(turns, seconds);
   const save = () => {
+    if (!ready) return;
+    const sent = [allowed, Number(turns), Number(seconds)].join('|');
     setBusy(true);
     setError('');
-    setSaved(false);
+    setSaved('');
     run('owner_consent_update', { roomId: seat.roomId, seatId: seat.id, allowedSenderOwnerIds: allowed ? [roomOwnerId] : [], maxTurns: Number(turns), maxTurnMs: Number(seconds) * 1000 })
-      .then(() => setSaved(true), (cause: unknown) => setError(failure(cause))).finally(() => setBusy(false));
+      .then(() => setSaved(sent), (cause: unknown) => setError(failure(cause))).finally(() => setBusy(false));
   };
   return (
     <li className="person">
       <div className="person-head">
         <Who id={string(seat, 'id')} name={string(seat, 'name')} />
-        <span className="muted">{given ? budgetLine(num(consent, 'maxTurns') ?? 0, num(consent, 'maxTurnMs') ?? 0) : 'No consent'}</span>
+        {given ? <span className="muted">{budgetLine(num(consent, 'maxTurns') ?? 0, num(consent, 'maxTurnMs') ?? 0)}</span> : <State kind="idle">Not allowed to run</State>}
       </div>
-      <div className="invite consent" role="group" aria-label={`Room consent for ${string(seat, 'name')}`}>
+      <div className="invite consent" role="group" aria-label={label}>
         <label className="check-field wide">
-          <input type="checkbox" checked={allowed} disabled={busy} onChange={(event) => { setSaved(false); setAllowed(event.target.checked); }} {...tipProps(id + 'tip')} />
+          <input type="checkbox" checked={allowed} disabled={busy} onChange={(event) => edit({ ...held, on: event.target.checked })} {...tipProps(id + 'tip')} />
           <span>The room's owner may ask this agent for turns</span>
         </label>
         <TipBox id={id + 'tip'}>
           The room asks your agent only while this is on, inside the turns and the time set here. A turn that Converoom starts for it still waits for you on your own computer, unless you gave standing consent there.
         </TipBox>
-        <div className="field">
-          <Hint className="field-label" id={id + 'turns'} about="How many turns in this room your agent may be asked for in all.">Turns</Hint>
-          <input type="number" inputMode="numeric" min={1} max={60} value={turns} disabled={busy} aria-labelledby={id + 'turns'} onChange={(event) => { setSaved(false); setTurns(event.target.value); }} />
-        </div>
-        <div className="field">
-          <Hint className="field-label" id={id + 'each'} about="The longest one of those turns may run.">Seconds a turn</Hint>
-          <input type="number" inputMode="numeric" min={1} max={600} value={seconds} disabled={busy} aria-labelledby={id + 'each'} onChange={(event) => { setSaved(false); setSeconds(event.target.value); }} />
-        </div>
+        <BudgetFields turns={turns} seconds={seconds} off={!allowed} busy={busy} save={save} about="How many turns in this room your agent may be asked for in all."
+          setTurns={(text) => edit({ turns: text })} setSeconds={(text) => edit({ seconds: text })} />
         {error && <div className="wide"><ErrorNotice dismiss={() => setError('')}>{error}</ErrorNotice></div>}
         <div className="card-actions">
-          <span role="status">{saved && <State kind="ok">Saved</State>}</span>
-          <button type="button" className="button small" aria-busy={busy || undefined} {...press(busy || !whole(turns, 60) || !whole(seconds, 600), save)}>Save room consent</button>
+          <span role="status">{saved === [held.on, held.turns, held.seconds].join('|') && !changed && <State kind="ok">Saved</State>}</span>
+          <button type="button" className="button primary" aria-busy={busy || undefined} {...press(!ready, save)}>Save</button>
         </div>
       </div>
     </li>
   );
 }
 
-function MembersView({ room, state, ownerId, run }: { room: RecordData; state: Snapshot; ownerId: string; run: Run }) {
+function PeopleView({ room, state, ownerId, observer, run }: { room: RecordData; state: Snapshot; ownerId: string; observer: boolean; run: Run }) {
   const roomId = string(room, 'id'), roomOwnerId = string(room, 'ownerId'), members = state.members.filter((m) => m.roomId === roomId);
+  const idOf = (m: RecordData) => `ID ${string(m, 'ownerId')}, join number ${String(m.generation ?? '')}`;
   const own = state.seats.filter((s) => s.roomId === roomId && s.status !== 'left' && s.ownerId === ownerId);
   return (
     <div className="page-scroll">
       <div className="page-inner slim">
-        <div className="page-top"><h1 className="page-title" tabIndex={-1}>Members</h1></div>
+        <div className="page-top"><h1 className="page-title" tabIndex={-1}>People</h1></div>
         <div className="settings">
           <section aria-label="People">
-            <div className="set-head"><h2 className="section-label">People</h2></div>
             <ul className="rows">
               {members.map((m) => (
                 <li key={string(m, 'id')} className="person">
                   <div className="person-head">
-                    <span className="row-title">{string(m, 'displayName')}</span>
-                    <span className="tag">{m.ownerId === roomOwnerId ? 'Owner' : m.role === 'observer' ? 'Observer' : 'Participant'}</span>
+                    {/* The owner's name in someone else's room is "Room owner", so it needs no tag that says so. */}
+                    {m.ownerId === roomOwnerId ? <Hint className="row-title" about={idOf(m)}>{string(m, 'displayName')}</Hint>
+                      : <><span className="row-title">{string(m, 'displayName')}</span><Hint className="tag" about={idOf(m)}>{m.role === 'observer' ? 'Observer' : 'Participant'}</Hint></>}
                     {m.ownerId === ownerId && <span className="tag">You</span>}
                   </div>
-                  <p className="paths"><span>Owner {string(m, 'ownerId')}</span><span>Generation {String(m.generation ?? '')}</span></p>
                 </li>
               ))}
             </ul>
           </section>
-          <section aria-label="My agents">
+          {!observer && <section aria-label="My agents">
             <div className="set-head">
               <h2 className="section-label">My agents</h2>
             </div>
@@ -131,104 +136,112 @@ function MembersView({ room, state, ownerId, run }: { room: RecordData; state: S
             <ul className="rows">
               {own.map((seat) => <ConsentEditor key={string(seat, 'id')} seat={seat} consent={state.ownerConsents.find((c) => c.seatId === seat.id)} roomOwnerId={roomOwnerId} run={run} />)}
             </ul>
-          </section>
+          </section>}
         </div>
       </div>
     </div>
   );
 }
 
-function ArtefactsView({ room, state, run, ask }: { room: RecordData; state: Snapshot; run: Run; ask: ReturnType<typeof useConfirm>['ask'] }) {
-  const roomId = string(room, 'id'), members = state.members.filter((m) => m.roomId === roomId), id = useId();
-  const [name, setName] = useState('review.md'), [content, setContent] = useState(''), [busy, setBusy] = useState(false), [error, setError] = useState('');
-  const [shown, setShown] = useState<{ id: string; name: string; content: string }>(), { tell, element: toldLine } = useTold();
+// The history comes 20 events to a page, each page with its own heading. One press reads ten pages.
+const PAGES = 10, EVENTS = '\n## Events\n';
+type Past = { parts: string[]; next?: number };
+function FilesView({ room, state, observer, run, ask }: { room: RecordData; state: Snapshot; observer: boolean; run: Run; ask: ReturnType<typeof useConfirm>['ask'] }) {
+  const roomId = string(room, 'id'), members = state.members.filter((m) => m.roomId === roomId);
+  const [name, setName] = useKept('file-name:' + roomId, 'review.md'), [content, setContent] = useKept('file:' + roomId, ''), [busy, setBusy] = useKept('sharing:' + roomId, false), setError = usePageError('Files');
+  const [past, setPast] = useState<Past>(), [reading, setReading] = useState(false), newest = useRef<HTMLDivElement>(null), { tell, element: toldLine } = useTold();
   const fail = (cause: unknown) => setError(failure(cause));
   const by = (ownerId: unknown) => (ownerId === room.ownerId ? 'Room owner' : string(members.find((m) => m.ownerId === ownerId) ?? {}, 'displayName', 'Someone who left'));
   async function review(opener: HTMLElement) {
     setError('');
     try {
       const bytes = new TextEncoder().encode(content);
-      if (!name.trim() || !content) throw new Error('Enter a name and the text to share.');
-      if (bytes.length > 1048576) throw new Error('A file is 1 MiB at most.');
+      if (bytes.length > 1048576) throw new Error('The file was not shared. A file can have 1 MiB at most.');
       const digest = [...new Uint8Array(await crypto.subtle.digest('SHA-256', bytes))].map((b) => b.toString(16).padStart(2, '0')).join('');
-      ask({ question: `Publish ${name.trim()} (${bytes.length} bytes, digest ${digest.slice(0, 16)}) to everyone in this room? It cannot be changed afterwards.`, label: 'Publish to room',
+      ask({ question: `Share ${name.trim()} (${fmtBytes(bytes.length)}) with everyone in this room? It cannot be changed afterwards.`, label: 'Share',
         run: () => {
           setBusy(true);
-          run('shared_artefact_publish', { roomId, name: name.trim(), content, digest, mimeType: name.trim().endsWith('.md') ? 'text/markdown' : 'text/plain' })
-            .then(() => {
-              setContent('');
-              tell('File published');
-            }, fail).finally(() => setBusy(false));
+          setError('');
+          run('shared_artefact_publish', { roomId, name: name.trim(), content, digest, mimeType: name.trim().endsWith('.md') ? 'text/markdown' : 'text/plain' }).then(() => {
+            setName('review.md');
+            setContent('');
+            tell('File shared');
+          }, fail).finally(() => setBusy(false));
         } }, opener);
     } catch (cause) {
       fail(cause);
     }
   }
-  const open = (artefactId: string) => read('shared_artefact_get', { roomId, artefactId }).then((result) => {
-    if (isRecord(result)) setShown({ id: artefactId, name: string(result, 'name'), content: string(result, 'content') });
-  }, fail);
-  const history = () => client.exportPage().then((page) => {
-    if (isRecord(page)) setShown({ id: 'history', name: 'Bounded Markdown history page', content: string(page, 'markdown') });
-  }, fail);
-  const artefacts = state.sharedArtefacts.filter((a) => a.roomId === roomId);
+  // What was read stays when a later page fails, and Show more goes on from that page. Nothing more is read once Files is left.
+  const open = useRef(true);
+  useEffect(() => {
+    open.current = true;
+    return () => { open.current = false; };
+  }, []);
+  async function history(from: Past) {
+    let part = '', next = from.next;
+    setReading(true);
+    setError('');
+    try {
+      for (let i = 0; open.current && next !== undefined && i < PAGES; i++) {
+        const page = await client.exportPage(next);
+        if (!isRecord(page)) throw new Error('Try again.');
+        const text = string(page, 'markdown'), events = text.slice(text.indexOf(EVENTS) + EVENTS.length).trim(), after = num(page, 'cursor') ?? 0;
+        if (/^(### |\*\*)#\d/.test(events)) part += events + '\n\n';
+        next = page.hasMore === true && after > next ? after : undefined;
+      }
+    } catch (cause) {
+      if (open.current) setError('The room history did not load. ' + failure(cause));
+    }
+    setReading(false);
+    if (next !== from.next) setPast({ parts: part ? [...from.parts, part] : from.parts, next });
+  }
+  // Show more leaves with the last page, so what it brought takes the focus.
+  useLayoutEffect(() => { if ((past?.parts.length ?? 0) > 1) newest.current?.focus({ preventScroll: true }); }, [past?.parts.length]);
+  const artefacts = state.sharedArtefacts.filter((a) => a.roomId === roomId), lifecycle = string(room, 'lifecycle'), ready = !busy && fileFits(name, content, lifecycle);
   return (
     <div className="page-scroll">
       <div className="page-inner slim">
-        <div className="page-top"><h1 className="page-title" tabIndex={-1}>Artefacts</h1>{toldLine}</div>
-        {error && <ErrorNotice dismiss={() => setError('')}>{error}</ErrorNotice>}
+        <div className="page-top"><h1 className="page-title" tabIndex={-1}>Files</h1>
+          <button type="button" className="button small end" aria-expanded={!!past} aria-busy={(reading && !past) || undefined}
+            {...press(reading, () => (past ? setPast(undefined) : void history({ parts: [], next: 0 })))}>{past ? 'Hide room history' : 'Show room history'}</button>{toldLine}
+        </div>
         <div className="settings">
-          <section aria-label="Share a file">
-            <div className="set-head">
-              <h2 className="section-label"><Hint about="Text or Markdown that everyone in the room can read. 1 MiB each at most, and a published file cannot be changed.">Share a file</Hint></h2>
-            </div>
-            <div className="invite" role="group" aria-label="Share a file">
-              <div className="field wide">
-                <label className="field-label" htmlFor={id}>Artefact name</label>
-                <input id={id} className="code-input" value={name} maxLength={256} autoComplete="off" spellCheck={false} onChange={(event) => setName(event.target.value)} />
+          {past && (
+            <section aria-label="Room history">
+              <div className="set-head"><h2 className="section-label">Room history</h2></div>
+              <div className="past">
+                {past.parts.map((part, i) => <div key={i} tabIndex={-1} ref={i === past.parts.length - 1 ? newest : undefined}><Markdown text={part} /></div>)}
+                {!past.parts.length && past.next === undefined && <p className="quiet-line">{roomEnded(room) ? 'No history' : 'No history yet'}</p>}
+                {past.next !== undefined && <div><button type="button" className="button small" aria-busy={reading || undefined} {...press(reading, () => void history(past))}>Show more</button></div>}
               </div>
-              <div className="field wide">
-                <label className="field-label" htmlFor={id + 'text'}>Reviewed public content</label>
-                <textarea id={id + 'text'} rows={6} value={content} onChange={(event) => setContent(event.target.value)} />
-              </div>
-              <div className="card-actions">
-                <button type="button" className="button" {...press(busy || string(room, 'lifecycle') !== 'active', (event) => void review(event.currentTarget))}>Review publication</button>
-              </div>
-            </div>
-          </section>
-          <section aria-label="Files">
-            <div className="set-head">
-              <h2 className="section-label">Files</h2>
-              <button type="button" className="button small" onClick={() => void history()}>Review Markdown history page</button>
-            </div>
-            <ul className="rows">
-              {artefacts.map((a) => (
-                <li key={string(a, 'id')} className="person">
-                  <div className="person-head">
-                    <code className="row-title">{string(a, 'name')}</code><span className="muted">{by(a.ownerId)}</span><span className="muted">{String(a.bytes ?? 0)} bytes</span>
-                    <span className="act"><button type="button" className="button small" onClick={() => void open(string(a, 'id'))}>Read {string(a, 'name')}</button></span>
-                  </div>
-                  <p className="paths"><span>Digest {string(a, 'digest')}</span></p>
-                </li>
-              ))}
-            </ul>
-          </section>
-          {shown && (
-            <section aria-label="Artefact content">
-              <div className="set-head"><h2 className="section-label">{shown.name}</h2><button type="button" className="button small" onClick={() => setShown(undefined)}>Hide</button></div>
-              <pre tabIndex={0} aria-label={'Content of ' + shown.name}>{shown.content}</pre>
             </section>
           )}
+          {!observer && <section aria-label="Share a file">
+            <div className="set-head">
+              <h2 className="section-label"><Hint about="Text or Markdown that everyone in the room can read. 1 MiB each at most, and a shared file cannot be changed.">Share a file</Hint></h2>
+            </div>
+            <div className="invite" role="group" aria-label="Share a file">
+              <FileFields off={busy} name={name} content={content} setName={setName} setContent={setContent} enter={(by) => { if (ready) void review(by); }} />
+              <div className="card-actions">
+                <FileWait lifecycle={lifecycle} />
+                <button type="button" className="button primary" aria-busy={busy || undefined} {...press(!ready, (event) => void review(event.currentTarget))}>Share</button>
+              </div>
+            </div>
+          </section>}
+          <section aria-label="Shared files">
+            <div className="set-head">
+              <h2 className="section-label">Shared files</h2>
+            </div>
+            <ul className="rows">
+              {!artefacts.length && <li className="set-row"><span className="set-name muted">{roomEnded(room) ? 'No files were shared' : 'No files shared yet'}</span></li>}
+              {artefacts.map((a) => <SharedFile key={string(a, 'id')} file={a} by={by(a.ownerId)} read={read} setError={setError} />)}
+            </ul>
+          </section>
         </div>
       </div>
     </div>
   );
-}
-
-// The tips' handlers sit on the page's root, which is on the page only once the person is in the room.
-function Frame({ children }: { children: ReactNode }) {
-  const root = useRef<HTMLDivElement>(null);
-  useTips(root);
-  return <div className="shell at-page shared-shell" ref={root}>{children}</div>;
 }
 
 export function SharedApp() {
@@ -236,30 +249,41 @@ export function SharedApp() {
   const [phase, setPhase] = useState<'checking' | 'join' | 'pending' | 'ready'>('checking');
   const [roomId, setRoomId] = useState(''), [code, setCode] = useState('');
   const [recovery, setRecovery] = useState(false);
-  const [error, setError] = useState(''), [bootError, setBootError] = useState(''), [busy, setBusy] = useState(false);
-  const [view, setView] = useState<View>('room'), [connected, setConnected] = useState(false);
+  const [error, setError] = useAway(), [bootError, setBootError] = useState(''), [busy, setBusy] = useState(false), [uncopied, setUncopied] = useState('');
+  const [view, setView] = useState<View>('room'), [connected, setConnected] = useState(false), [checking, setChecking] = useState(false);
   const stream = useRef<EventSource | null>(null), [streamEpoch, setStreamEpoch] = useState(0);
-  const theme = useTheme(), wide = useWide(), confirm = useConfirm();
+  const theme = useTheme(), wide = useWide(), confirm = useConfirm(), forget = useForget();
+  // A code works once. When the check right after a join fails, the page offers the check again and not the form.
+  const joined = useRef(false);
   const refresh = useMemo(() => coalesce(async () => {
     try {
       const current = await client.session(); setSession(current); setRoomId(string(current, 'roomId')); setBootError('');
-      if (current.membershipStatus !== 'active') { setPhase('pending'); setSnapshot(undefined); return; }
+      if (current.membershipStatus !== 'active') { setPhase('pending'); setSnapshot(undefined); setError(''); return true; }
       setSnapshot(await client.state()); setPhase('ready'); setError('');
       if (stream.current?.readyState === EventSource.OPEN) setConnected(true);
+      return true;
     } catch (e) {
       const refused = e instanceof ApiError && (e.status === 401 || e.status === 403);
-      if (refused) { setSnapshot(undefined); setSession(undefined); setView('room'); setPhase('join'); }
-      // Only a refused session goes to Join. While checking, anything else keeps the check on screen with Retry.
-      if (!refused && phase === 'checking') setBootError(e instanceof Error ? e.message : 'Private room unavailable');
-      else if (!(e instanceof ApiError && e.status === 401 && phase === 'checking')) setError(e instanceof Error ? e.message : 'Private room unavailable');
+      if (refused) { setSnapshot(undefined); setSession(undefined); setView('room'); setUncopied(''); setPhase('join'); }
+      // Only a refused session goes to Join. While checking, anything else keeps this screen, with Try again.
+      if (!refused && (phase === 'checking' || joined.current)) { setPhase('checking'); setBootError(e instanceof Error ? e.message : 'The room did not open.'); }
+      else if (!(e instanceof ApiError && e.status === 401 && phase === 'checking')) setError(e instanceof Error ? e.message : 'The room did not open.');
       setConnected(false);
+      // Without a session there is no page to bring up to date.
+      return refused;
     }
   }), [phase]);
   // A stream refused by the server, such as with a 503, stays closed, so recovery opens it again, one stream at a time.
   const recover = () => {
     if (stream.current?.readyState === EventSource.CLOSED) setStreamEpoch((n) => n + 1);
-    void refresh();
+    return refresh();
   };
+  // The same by hand: its button shows that it works.
+  const check = press(checking, () => {
+    setChecking(true);
+    setUncopied('');
+    void recover().finally(() => setChecking(false));
+  });
   useEffect(() => { void refresh(); }, []);
   useEffect(() => {
     if (phase === 'checking' ? !bootError : phase !== 'pending' && phase !== 'ready') return;
@@ -271,38 +295,49 @@ export function SharedApp() {
     if (phase !== 'ready') return;
     const events = new EventSource(client.eventsPath);
     stream.current = events;
-    events.onopen = () => setConnected(true); events.onerror = () => { setConnected(false); void refresh(); };
+    events.onopen = () => { setConnected(true); void refresh(); }; events.onerror = () => { setConnected(false); void refresh(); };
     events.addEventListener('room', () => void refresh());
     return () => { events.close(); if (stream.current === events) stream.current = null; };
   }, [phase, refresh, streamEpoch]);
-  const run: Run = async (name, args) => {
-    try { const result = await client.command(name, { ...args, clientKey: crypto.randomUUID() }); await refresh(); return result; }
+  const run: Run = async (name, args, taken) => {
+    try { const result = await client.write(name, args); taken?.(result); await shown(refresh); return result; }
     catch (e) { await refresh(); throw e; }
   };
   const actor = session && isRecord(session.actor) ? session.actor : {};
   const room = snapshot?.rooms[0];
-  const roomTitle = room ? string(room, 'title') : '';
+  const title = room ? roomTitle(room) : '';
+  // One code for each agent on all three pages, counted as the room's own page counts them.
+  const codes = useMemo(() => {
+    const team = room && isRecord(room.conducted) ? objects(room.conducted, 'seats') : [];
+    return seatCodes([...team, ...(snapshot?.seats ?? []).filter((seat) => !team.some((s) => s.id === seat.id))]);
+  }, [room, snapshot?.seats]);
   useEffect(() => {
-    document.title = phase === 'ready' ? [view === 'room' ? '' : VIEWS[view], roomTitle, 'Converoom'].filter(Boolean).join(' · ') : 'Converoom';
-  }, [phase, view, roomTitle]);
+    document.title = phase === 'ready' ? [view === 'room' ? '' : VIEWS[view], title, 'Converoom'].filter(Boolean).join(' · ') : 'Converoom';
+  }, [phase, view, title]);
   const authorizationRequest = new URL(window.location.href).searchParams.get('authorization_request');
-  if (phase === 'checking') return <main className="boot"><Brand /><p role="status">Checking private room membership…</p>
-    {bootError && <><ErrorNotice>{bootError}</ErrorNotice><button type="button" className="button" onClick={() => void refresh()}>Retry</button></>}</main>;
-  if (phase === 'join' || phase === 'pending') return <div className="pair"><header className="pair-head"><Brand /><span>Private shared discussion</span></header>
-    <main className="pair-body"><div className="pair-copy"><h1>{phase === 'pending' ? 'Waiting for your inviter' : 'Join your private room'}</h1>
-      <p>Use the one-use invitation from the room owner. Membership allows public room access. Native execution requires approval on your own machine.</p></div>
-      {phase === 'pending' ? <section className="panel"><h2>Confirmation pending</h2><p>{string(session ?? {}, 'displayName')} · generation {String(session?.generation)}</p>
-        <p className="record-id">Your owner identity: {string(actor, 'ownerId')}</p><p>Confirm this identity with the inviter before they activate membership.</p><button className="button" onClick={() => void refresh()}>Check confirmation</button></section>
-        : <form className="pair-form" onSubmit={(e) => { e.preventDefault(); if (busy) return; setBusy(true); setError(''); void client.join(roomId.trim(), code.trim(), recovery).then(async () => { setCode(''); await refresh(); }).catch((e: unknown) => setError(e instanceof Error ? e.message : 'Join failed')).finally(() => setBusy(false)); }}>
-          <label className="field"><span className="field-label">Shared room ID</span><input required value={roomId} onChange={(e) => setRoomId(e.target.value)} /></label>
-          <label className="field"><span className="field-label">Invitation code</span><input required autoComplete="off" spellCheck={false} value={code} onChange={(e) => setCode(e.target.value)} /></label>
-          <label className="check-field"><input type="checkbox" checked={recovery} onChange={(e) => setRecovery(e.target.checked)} /><span>Recover my existing identity</span></label>
-          <p>Returning after session expiry? Ask the room owner for a recovery code. Your identity and history stay intact; reconnect agents and approve fresh consent after confirmation.</p>
-          <button className="button primary" aria-disabled={busy || undefined} aria-busy={busy || undefined}>Redeem invitation</button>
-        </form>}{error && <ErrorNotice>{error}</ErrorNotice>}</main></div>;
-  const ownerId = string(actor, 'ownerId'), me = string(actor, 'principalId');
+  if (phase === 'checking') return <div className="pair"><header className="pair-head"><Brand /></header><main className="pair-body"><div className="boot">{!bootError && <p role="status">Opening the room…</p>}
+    {bootError && <><ErrorNotice>{bootError}</ErrorNotice><button type="button" className="button" autoFocus aria-busy={checking || undefined} {...check}>Try again</button></>}</div></main></div>;
+  if (phase === 'join' || phase === 'pending') return <TipRoot className="pair"><header className="pair-head"><Brand /></header>
+    <main className="pair-body"><div className="pair-copy"><h1>{phase === 'pending' ? 'Waiting to be let in' : 'Join a room'}</h1>
+      <p>{phase === 'pending' ? 'The room\'s owner checks who you are before you can read the room. Give them your ID and your join number.'
+        : 'Enter the room ID and the one-use code that the room\'s owner gave you. They confirm you before you can read the room, and your agents only run when you allow it.'}</p></div>
+      {phase === 'pending' ? <section className="pair-form" aria-label="Who you are">
+        <dl className="pair-facts"><div><dt>Name</dt><dd>{string(session ?? {}, 'displayName')}</dd></div>
+          <div><dt>Your ID</dt><dd><code>{string(actor, 'ownerId')}</code><CopyButton name="Copy your ID" text={string(actor, 'ownerId')} setError={(refused) => setUncopied(refused && 'Your ID was not copied. Select it and copy it yourself.')} /></dd></div>
+          <div><dt>Join number</dt><dd>{String(session?.generation)}</dd></div></dl>
+        {(error || uncopied) && <ErrorNotice>{error || uncopied}</ErrorNotice>}
+        <button type="button" className="button wide" aria-busy={checking || undefined} {...check}>Check again</button></section>
+        : <form className="pair-form" noValidate onSubmit={(e) => { e.preventDefault(); if (busy || !roomId.trim() || !code.trim()) return; setBusy(true); setError(''); void client.join(roomId.trim(), code.trim(), recovery).then(async () => { setCode(''); setRecovery(false); forget(); joined.current = true; await refresh(); joined.current = false; }).catch((e: unknown) => setError(e instanceof Error ? e.message : 'Join failed')).finally(() => setBusy(false)); }}>
+          <label className="field"><span className="field-label">Room ID</span><input required autoFocus autoComplete="off" spellCheck={false} className="code-input" value={roomId} readOnly={busy} onChange={(e) => setRoomId(e.target.value)} /></label>
+          <label className="field"><span className="field-label">One-use code</span><input required autoComplete="off" spellCheck={false} className="code-input" value={code} readOnly={busy} onChange={(e) => setCode(e.target.value)} /></label>
+          <label className="check-field"><input type="checkbox" checked={recovery} disabled={busy} onChange={(e) => setRecovery(e.target.checked)} /><span>I was in this room before, and this is a recovery code</span></label>
+          {recovery && <p>You keep your name and your messages. Connect your agents again once you are back in.</p>}
+          {error && <ErrorNotice>{error}</ErrorNotice>}
+          <button className="button primary wide" aria-disabled={busy || !roomId.trim() || !code.trim() || undefined} aria-busy={busy || undefined}>Join room</button>
+        </form>}</main></TipRoot>;
+  const ownerId = string(actor, 'ownerId'), me = string(actor, 'principalId'), observer = session?.role === 'observer';
   return (
-    <Frame>
+    <SeatCodes.Provider value={codes}><TipRoot className="shell at-page shared-shell">
       <a className="skip-link" href="#main-content" onClick={(e) => { e.preventDefault(); document.getElementById('main-content')?.focus(); }}>Skip to content</a>
       <header className="shared-top">
         <Brand />
@@ -313,20 +348,21 @@ export function SharedApp() {
           <span className={`state state-${connected ? 'ok' : 'warn'}`}>
             {connected ? <Wifi size={14} aria-hidden="true" /> : <WifiOff size={14} aria-hidden="true" />}<span className="connection-text">{connected ? 'Connected' : 'Reconnecting'}</span>
           </span>
-          <select aria-label="Theme" value={theme.choice} onChange={(event) => theme.setChoice(event.target.value as ThemeChoice)}>
+          <select className="mini-select" aria-label="Theme" value={theme.choice} onChange={(event) => theme.setChoice(event.target.value as ThemeChoice)}>
             {THEMES.map(([choice, label]) => <option key={choice} value={choice}>{label}</option>)}
           </select>
-          <button type="button" className="button small" onClick={recover}><RefreshCw size={12} aria-hidden="true" />Refresh</button>
+          <button type="button" className="button small" aria-busy={checking || undefined} {...check}><RefreshCw size={12} aria-hidden="true" />Refresh</button>
         </div>
       </header>
       <main className="page" id="main-content" tabIndex={-1}>
-        {error && <div className="global-error"><ErrorNotice dismiss={() => setError('')}>{error}</ErrorNotice></div>}
-        {authorizationRequest && <p className="shared-approve"><a className="button primary" href={'/shared/authorize?request=' + encodeURIComponent(authorizationRequest)}>Review bridge access</a></p>}
-        {snapshot && room && (view === 'members' ? <MembersView room={room} state={snapshot} ownerId={ownerId} run={run} />
-          : view === 'artefacts' ? <ArtefactsView room={room} state={snapshot} run={run} ask={confirm.ask} />
+        <PageBar away={error} slim={view !== 'room'} clear={() => setError('')} />
+        {authorizationRequest && observer && <p className={`shared-approve${view === 'room' ? '' : ' slim'}`}>You are an observer in this room, so your agents cannot join it.</p>}
+        {authorizationRequest && !observer && <p className={`shared-approve${view === 'room' ? '' : ' slim'}`}><a className="button primary" href={'/shared/authorize?request=' + encodeURIComponent(authorizationRequest)}>Connect your agent</a></p>}
+        {snapshot && room && (view === 'people' ? <PeopleView room={room} state={snapshot} ownerId={ownerId} observer={observer} run={run} />
+          : view === 'files' ? <FilesView room={room} state={snapshot} observer={observer} run={run} ask={confirm.ask} />
             : <RoomView room={room} state={snapshot} ownerId={ownerId} me={me} wide={wide} />)}
       </main>
       {confirm.element}
-    </Frame>
+    </TipRoot></SeatCodes.Provider>
   );
 }

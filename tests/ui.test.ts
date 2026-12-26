@@ -2,8 +2,22 @@ import { describe, expect, it, vi } from 'vitest';
 import { createClient, ApiError, parseSnapshot } from '../apps/ui/src/api.js';
 import { grantAction } from '../apps/ui/src/actions.js';
 import { discoveredModels, fmtBytes, roomEvents, withEarlier } from '../apps/ui/src/model.js';
-import { coalesce } from '../apps/ui/src/refresh.js';
+import { coalesce, shown } from '../apps/ui/src/refresh.js';
 import { openExternal } from '../apps/ui/src/components.js';
+
+const lost = () => { throw new TypeError('Failed to fetch'); }, done = () => Response.json({ result: 'done' });
+const refused = (status: number, message = '') => () => Response.json(message ? { error: { code: 'fixture', message } } : {}, { status });
+// A client whose commands get these answers in turn, and the key each command was sent with.
+async function answering(...answers: Array<() => Response>) {
+  const keys: string[] = [];
+  const client = createClient(async (url, init) => {
+    if (url === '/api/session') return Response.json({ csrf: 'fixture' });
+    keys.push((JSON.parse(String(init?.body)) as { args: { clientKey: string } }).args.clientKey);
+    return answers.shift()!();
+  });
+  await client.session();
+  return { client, keys };
+}
 
 // What the browser shares between its screens: the client, the state it reads and a few helpers. What each screen shows is
 // worked out in conduct.ts and tested in ui-conducted.test.ts.
@@ -25,6 +39,57 @@ describe('browser command boundary', () => {
     void refresh();
     expect(releases).toHaveLength(3);
     releases[2]!();
+  });
+  it('gives each caller the answer of the trailing load, and asks again until the page is up to date', async () => {
+    const answers = [true, false, false, true], load = vi.fn(async () => answers.shift()!), refresh = coalesce(load);
+    expect(await Promise.all([refresh(), refresh()])).toEqual([false, false]);
+    await shown(refresh, 1);
+    expect(load).toHaveBeenCalledTimes(4);
+  });
+  it('asks again with the same key after a lost answer, and with a new one after any answer', async () => {
+    const proxy = () => new Response('Bad gateway', { status: 502 });
+    const { client, keys } = await answering(lost, proxy, done, done, refused(409, 'No'), done, lost, done);
+    const send = (text = 'Hello') => client.write('room_barge_in', { roomId: 'r', text });
+    await expect(send()).rejects.toThrow('Converoom does not answer');
+    await expect(send()).rejects.toThrow('Converoom does not answer');
+    expect(await send()).toBe('done');
+    expect(new Set(keys).size).toBe(1);
+    await send();
+    await expect(send()).rejects.toThrow('No.');
+    await send();
+    expect(new Set(keys).size).toBe(4);
+    // Another message is another command.
+    await expect(send()).rejects.toThrow('Converoom does not answer');
+    await send('Something else');
+    expect(new Set(keys).size).toBe(6);
+  });
+  it('keeps the key of a lost message through other commands and a refusal, but not the key of a switch', async () => {
+    const { client, keys } = await answering(lost, done, refused(429, 'Too many requests'), done, lost, done, done);
+    const send = () => client.write('room_barge_in', { roomId: 'r', text: 'Hello' }), pause = () => client.write('room_pause', { roomId: 'r' });
+    await expect(send()).rejects.toThrow('Converoom does not answer');
+    await pause();
+    await expect(send()).rejects.toThrow('Too many requests.');
+    await send();
+    expect(new Set([keys[0], keys[2], keys[3]]).size).toBe(1);
+    // The room was resumed in between, so another pause is not the one whose answer was lost.
+    await expect(pause()).rejects.toThrow('Converoom does not answer');
+    await client.write('room_resume', { roomId: 'r' });
+    await pause();
+    expect(keys[6]).not.toBe(keys[4]);
+  });
+  it('says what a failed command did not do, and only that it may not have, when its answer was lost', async () => {
+    // An answer that broke off is a lost one: it does not say which room was started.
+    const broken = () => new Response('{"result":{"id":"ro');
+    const { client } = await answering(refused(409, 'The room is closed'), lost, refused(500), lost, refused(409, 'No'), refused(409, 'No'), broken);
+    const said = (name: string, args = {}) => client.write(name, args).then(() => '', (cause: Error) => cause.message);
+    expect(await said('room_open')).toBe('The room was not started. The room is closed.');
+    expect(await said('room_open')).toBe('The room may not have been started. Converoom does not answer. Check that it is running.');
+    expect(await said('policy_update')).toBe('The limits were not saved. Try again.');
+    expect(await said('policy_update')).toBe('The limits may not have been saved. Converoom does not answer. Check that it is running.');
+    expect(await said('conductor_retry', { leaveOut: true })).toBe('The part was not left out. No.');
+    // The plan's card has its own words for the timer.
+    expect(await said('plan_hold')).toBe('No.');
+    expect(await said('room_open')).toBe('The room may not have been started. Converoom does not answer. Check that it is running.');
   });
   it('formats workspace sizes in binary units', () => {
     expect([0, 1023, 2048, 1572864, 5 * 1073741824].map(fmtBytes)).toEqual(['0 bytes', '1023 bytes', '2.0 KiB', '1.5 MiB', '5.0 GiB']);
@@ -92,9 +157,20 @@ describe('browser command boundary', () => {
     expect(transport).not.toHaveBeenCalled();
     await expect(client.session()).rejects.toBeInstanceOf(ApiError);
   });
+  it('says in plain words that nothing answers, to the owner and to a guest', async () => {
+    const gone = async () => { throw new TypeError('Failed to fetch'); };
+    await expect(createClient(gone).state()).rejects.toThrow('Converoom does not answer. Check that it is running.');
+    await expect(createClient(gone, true).session()).rejects.toThrow("The room does not answer. Its owner's computer may be off.");
+  });
+  it('ends what the server refuses with a full stop, except after an address', async () => {
+    const said = (message: string) => createClient(async () => new Response(JSON.stringify({ error: { code: 'refused', message } }), { status: 409 })).state();
+    await expect(said('The plan changed. Read the current one before deciding')).rejects.toThrow(/before deciding\.$/);
+    await expect(said('This name is already used.')).rejects.toThrow(/already used\.$/);
+    await expect(said('One looks like https://computer.network.ts.net')).rejects.toThrow(/ts\.net$/);
+  });
   it('never treats malformed state as an empty successful room list', () => {
-    expect(() => parseSnapshot(null)).toThrow('Invalid state');
-    expect(() => parseSnapshot({ rooms: 'unexpected' })).toThrow('Invalid rooms');
+    expect(() => parseSnapshot(null)).toThrow('(state). Reload the page.');
+    expect(() => parseSnapshot({ rooms: 'unexpected' })).toThrow('(rooms). Reload the page.');
     const state = parseSnapshot({ rooms: [{ id: 'room1' }], events: [] });
     expect(state.rooms).toEqual([{ id: 'room1' }]);
     expect(state.tasks).toEqual([]);
@@ -118,7 +194,7 @@ describe('browser command boundary', () => {
     expect(await client.earlierEvents('room one/2', 101)).toEqual([{ id: 'e1', seq: 1 }]);
     expect(urls).toEqual(['/api/state?room=room%20one%2F2', '/api/state', '/api/rooms/room%20one%2F2/events?before=101']);
     const broken = createClient(async () => new Response(JSON.stringify({ events: 'none' }), { status: 200 }));
-    await expect(broken.earlierEvents('room', 5)).rejects.toThrow('Invalid room history');
+    await expect(broken.earlierEvents('room', 5)).rejects.toThrow('(history). Reload the page.');
   });
   it('hands an external link to a desktop host when there is one, and leaves it to the browser otherwise', () => {
     const click = () => ({ preventDefault: vi.fn(), currentTarget: { href: 'https://room.example.ts.net/shared/authorize?request=one' } });

@@ -42,15 +42,71 @@ A screen reader is told what changed: the room's new state, a request that start
 
 In a Windows contrast theme you can see which room, page and theme is the current one, and the logo.
 
-Lists in an agent's text have their bullets and numbers, a numbered list that goes on after a paragraph keeps counting, and links are underlined.
+What an agent writes is now shown as it means it, in messages, plans, results, positions and shared Markdown files. Tables, task lists, quotes, footnotes and nested lists are drawn, code says its language and keeps its lines on a phone, formulas in LaTeX are set as formulas, and Mermaid diagrams and charts are drawn in the page's own colours, in both themes. Each code block and each diagram has a button that copies its source, and a diagram's source can be shown in its place. A diagram with a mistake shows its source and says what is wrong. Agents are told that you see these. Before, a table was a line of dashes and bars. Lists have their bullets and numbers, a numbered list that goes on after a paragraph keeps counting, and links are underlined. The page still loads nothing from the web: a picture on the web is shown as a link, a link to a file on your computer as the file's name, and raw HTML as text.
+
+A room is named after the first sentence of its goal, or after what comes before the first colon, and the name never ends inside a word. Before, it was cut after 80 characters. The rest of the goal is under the name, and a long one stays on one line until you open it. Rooms made with an earlier version get this too. A room that was opened with a title of its own keeps it.
 
 You can now set how long an agent waits for your answer when it asks to use a tool. Request limit, in Settings and in a room's Limits, takes 1 to 60 minutes and starts at 2 minutes, which was fixed before. Raising it in a room also gives a request that already waits more time. The wait counts towards the turn limit, so a request ends with its agent's turn at the latest, and its card says so when that comes first.
 
 In Settings, a request from your agent in someone else's room now names what the agent wants to do, such as the file it wants to read. Before, it said Run the accepted turn, which is a different request.
 
-A limit in Settings that is out of range stays in its field and says what the field takes. Before, the old number came back without a word.
+A limit in Settings that is out of range stays in its field and says what the field takes. Before, the old number came back without a word. The turns and seconds that you allow an agent say it for an empty field as well.
 
 Text boxes, lists and buttons have a stronger border, so it is easier to see where they are.
+
+The interface went through a round of polish. In every card and dialog the main button is the last one, on the right, and one thing at a time asks for your answer: a room that has stopped shows only Try again, and its waiting parts show their buttons once it goes on. When a request waits in Settings, Settings opens at it. A time that is not today comes with its date. A stop that Converoom cannot confirm now says what to do, which is to check that the agent has stopped and then confirm it, and that its files stay locked until then. Start room stays in view while you fill in a new room. A button waits until there is something to do: Start room for a goal, Send for a message, Create invitation for a name, and Save for a change. Check boxes, choices and lists look the same as the rest. A room you share shows a guest's ID and join number only for someone who waits for you to confirm them, and as a tip for the others. In New room, Discussion and Plan approval stand above the team, so a long team no longer pushes them out of sight. Titles of cards and dialogs are written in sentence case.
+
+Some words changed. Always allow in this room was Allow in this room, Let Converoom start it was Enable managed turns, Approve prompt answers a turn request that Accept answered before, and the pages at `/shared` say Files and People instead of Artefacts and Members. A guest gives the host their ID and join number, which were called owner ID and generation. A file is shared, not published. A connection that stopped part way reads Interrupted instead of Uncertain.
+
+Settings now has a Sign in button for Cursor and Antigravity too. For an agent whose sign-in Converoom cannot open, it says how to sign in. New room speaks of a sign-in only when an agent in the team needs it.
+
+The page where a guest connects their agent to a room now looks like the rest of Converoom. To connect one, you can paste the address as the room's owner copied it. Before, it was refused, because it ends in `/shared`.
+
+When Converoom does not answer, the page says so and asks you to check that it is running. Before, it showed the browser's own words, Failed to fetch.
+
+An error stays in sight. A room and Settings say it in a bar above the page, which stays while the page scrolls, and New room says it beside Start room. A message that was not sent comes back to the message box with the reason above it. Before, the reason stood at the top of a page that could be scrolled away. If you leave a page while it still saves something and that fails, the bar on the next page says so, with the name of the page you left. An error starts with what was not done, such as "The limits were not saved", and one about a connection names it. When only the answer was lost, it says that it may not have been done.
+
+What waits for you now shows as a request in the rooms list, in the room's title line and on the closed section that holds it, also while the room is paused, its result is ready or it needs you for something else. That counts someone who waits to be let in, and an agent that has not confirmed its stop, also in a room that you closed. On a phone the way back to the list counts requests from other people's rooms as well. Before, only the open section said so. The one-use code of an invitation says whose it is.
+
+Enter now saves turns and seconds and shares a file, as it already sent the other small forms. Ctrl+Enter sends a comment, shares a file from its text, and starts a room from its goal. A form you leave open is there when you come back to its page, with what you entered: a comment on a plan or a result, an invitation, a connection, the name of a team, or what your agent may do in someone else's room. Before, it was closed and empty. Start a build room asks before it replaces a new room that you entered and have not started, also when you had only chosen its rounds, its timer or a saved team.
+
+A button works until the page shows what it did, also when Converoom stops answering in between, and what you entered cannot change meanwhile. If an answer gets lost and you press the button again, your message is not sent twice and a decision is not made twice. In Settings, Saved now stands beside the setting that was saved, and Not saved beside one that was not, until you change it or press Enter to try again.
+
+When your session has ended, the page where you pair the browser again says so. Before, it opened without a reason. A command that works on something never locks a form for something else.
+
+A plan's card says Timer held only once the timer is held. A guest sees it as well when a timer is held or paused, and which parts of a result no agent reviewed. Before, it said so even when that had failed, and the plan could approve itself while you wrote.
+
+The one-use code of an invitation leaves the page once it was used or withdrawn, and so does the link Approve room connection. A guest's permission box shows what is saved, also when it was changed in another window, and says which numbers it takes.
+
+Approve plan, Wait for me and Export anyway take one press at a time, so a double click no longer ends in an error.
+
+What Converoom says when it refuses something is in plain words where a person can meet it: a code that does not work, an invitation that was already used, a request that has expired, a connection that lost its access, an address that is not a shared Converoom's. Before, these said things like Invitation unavailable. The error codes are the same.
+
+Refresh on a connection says when the room does not answer. The form that shares a file says which names it takes, and why it waits while the room is paused.
+
+An approval link that was used or is older than five minutes opens a page that says so and what to do next, and a guest who is not confirmed yet comes to the room's waiting page. Before, both showed raw error data.
+
+What does not load says so in its own place, with a Try again button: the changes of a result, the discussion of a room, the excerpt of an earlier conversation. Before, the place stayed empty.
+
+Text that you typed and have not sent stays when you look at another room and come back: a message, a comment, or a file you were about to share. Cancel clears it.
+
+When the connection breaks right after a pairing code or a join code was used, the page offers Try again. Before, it asked for the code once more, which no longer worked.
+
+A long name takes a second line: a room's title, an agent's name, what a request asks for. Before, it could run out of its column, and on a phone it made the page wider than the screen. The window no longer scrolls past the end of Settings or of a long room, into an empty area.
+
+A room that you close is at rest. Its parts say Stopped or Not started, its invitations no longer show, and nothing in it asks for you, except for an agent that has not confirmed its stop. If you had asked for changes to a result and closed the room before they were made, the last result stays on the page, for you and for your guests, and says that the changes were not made.
+
+A result for which no part was accepted no longer says that it was tested, and the lead that writes it is told that Converoom ran no checks on a combined result.
+
+A turn request from someone else's room leaves Settings once that room has gone on without your agent, and its clock shows the minute the room waits. Before, it stayed for ten minutes, and the turn could no longer start when you approved it.
+
+A guest who was invited as an observer is told that their agents cannot join, instead of being offered a button that the room refuses. A guest can read the whole history of a room. Before, only its first 20 events were shown.
+
+New room checks a refused project folder again when you press Start room, and what you type while the folder chooser is open stays.
+
+The list of rooms scrolls to the room that is open. Closed rooms are folded away under Closed, and that line is marked while one of them is open.
+
+On a touch screen every button and field is at least 44 px high, and on a phone a room's title has the full width.
 
 You can type the next message to the team while the last one is being sent. A message that could not be sent comes back into the box.
 

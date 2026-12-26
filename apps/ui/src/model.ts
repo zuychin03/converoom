@@ -18,12 +18,31 @@ export function fmtBytes(bytes: number) {
     value /= 1024;
     unit++;
   }
-  return unit < 0 ? `${bytes} bytes` : `${value.toFixed(1)} ${units[unit]}`;
+  return unit < 0 ? `${bytes} ${bytes === 1 ? 'byte' : 'bytes'}` : `${value.toFixed(1)} ${units[unit]}`;
 }
 export const fmtClock = (at: number) =>
   new Date(at).toLocaleTimeString('en-AU', { hour: '2-digit', minute: '2-digit' });
+// The time alone says when only for today.
+export function fmtWhen(at: number, now = Date.now()) {
+  const day = new Date(at), today = new Date(now);
+  if (day.toDateString() === today.toDateString()) return fmtClock(at);
+  return `${day.toLocaleDateString('en-AU', { day: 'numeric', month: 'short', ...(day.getFullYear() === today.getFullYear() ? {} : { year: 'numeric' }) })}, ${fmtClock(at)}`;
+}
 
-// FNV-1a keeps a seat's code stable across sessions without storing it.
+// An agent has the same code in every room, told apart by its pattern as well as its tones. A second seat of the same agent in a
+// room keeps the tones and starts one bar later.
+const CODES: Record<string, number[]> = { claude: [1, 1, 3, 3], codex: [2, 4, 2, 4], antigravity: [4, 4, 4, 1], cursor: [1, 2, 2, 1], opencode: [3, 2, 3, 2], kiro: [2, 2, 1, 4], qoder: [4, 1, 1, 2] };
+export function seatCodes(seats: RecordData[]): Map<string, number[]> {
+  const count = new Map<string, number>(), codes = new Map<string, number[]>();
+  for (const seat of seats) {
+    const product = string(seat, 'product'), code = CODES[product], n = count.get(product) ?? 0;
+    if (!code) continue;
+    count.set(product, n + 1);
+    codes.set(string(seat, 'id'), code.map((_, i) => code[(i + n) % code.length]!));
+  }
+  return codes;
+}
+// FNV-1a keeps the code of any other seat stable across sessions without storing it.
 export function seatCode(id: string): number[] {
   let hash = 2166136261;
   for (const char of id) {

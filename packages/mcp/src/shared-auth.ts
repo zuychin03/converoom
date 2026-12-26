@@ -13,9 +13,9 @@ import { authority } from '../../core/src/audit.js';
 const secret = () => randomBytes(32).toString('base64url');
 const hash = (v: string) => createHash('sha256').update(v).digest('hex');
 export function privateOrigin(value: string) {
-  const url = new URL(value);
-  if (url.protocol !== 'https:' || !url.hostname.endsWith('.ts.net') || url.username || url.password || value !== url.origin)
-    throw new E('private_origin', 'An exact Tailscale HTTPS origin is required');
+  const url = URL.canParse(value) ? new URL(value) : undefined;
+  if (url?.protocol !== 'https:' || !url.hostname.endsWith('.ts.net') || url.username || url.password || value !== url.origin)
+    throw new E('private_origin', 'This is not the address of a shared Converoom. One looks like https://computer.network.ts.net');
   return url.origin;
 }
 // R36: a native app's loopback callback may come on any port, as RFC 8252 7.3 asks of an authorisation server, because the bridge's

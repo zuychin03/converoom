@@ -8,7 +8,7 @@ interface ProductProfile {
   // The CLI's own update command, as its help lists it (codex 0.164.0, claude 2.1.319, opencode 2.1.4 and agy 1.5.22, read 03/12/2026).
   // A product without one is updated with its own installer.
   update?: readonly string[];
-  // The CLI's own sign-in command, from the same help. Antigravity has none: its CLI asks for sign-in when it is started.
+  // The CLI's own sign-in command, from the same help (Cursor's from agent 2026.12.23). Antigravity has none: its CLI asks for sign-in when it is started.
   signIn?: readonly string[];
   config: readonly string[];
   skills: readonly string[];
@@ -16,7 +16,7 @@ interface ProductProfile {
 export const PRODUCT_PROFILES: Record<Product, ProductProfile> = {
   codex: { label: 'Codex', command: 'codex', protocol: 'app-server', managedArgs: [], update: ['update'], signIn: ['login'],
     config: ['.codex', 'config.toml'], skills: ['.codex', 'skills', 'converoom-room'] },
-  cursor: { label: 'Cursor', command: 'agent', protocol: 'acp', managedArgs: ['acp'],
+  cursor: { label: 'Cursor', command: 'agent', protocol: 'acp', managedArgs: ['acp'], signIn: ['login'],
     config: ['.cursor', 'mcp.json'], skills: ['.cursor', 'skills', 'converoom-room'] },
   claude: { label: 'Claude Code', command: 'claude', protocol: 'cli', managedArgs: [], update: ['update'], signIn: ['auth', 'login'],
     config: ['.claude.json'], skills: ['.claude', 'skills', 'converoom-room'] },

@@ -12,7 +12,7 @@ export const press = (off: boolean, run: (event: MouseEvent<HTMLButtonElement>) 
 // A form that opens in place of its button takes the focus, and gives it back to the button when it closes. A layout effect,
 // so it runs before keepFocus looks.
 export function useInPlace<Field extends HTMLElement = HTMLInputElement>(open: boolean) {
-  const field = useRef<Field>(null), opener = useRef<HTMLButtonElement>(null), was = useRef(false);
+  const field = useRef<Field>(null), opener = useRef<HTMLButtonElement>(null), was = useRef(open);
   useLayoutEffect(() => {
     if (open && !was.current) field.current?.focus();
     else if (!open && was.current && document.activeElement === document.body) opener.current?.focus();

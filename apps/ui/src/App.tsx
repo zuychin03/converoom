@@ -1,11 +1,13 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { ApiError, createClient, isRecord, string, type RecordData, type Snapshot } from './api.js';
-import { ErrorNotice, useNow } from './components.js';
+import { ApiError, AWAY, createClient, isRecord, unanswered, type RecordData, type Snapshot } from './api.js';
+import { CopyButton, ErrorNotice, useAway, useForget, useNow, type Run } from './components.js';
 import { num, roomEvents, withEarlier } from './model.js';
-import { connectionViews, connectionsNeed, needsCount } from './conduct.js';
+import { connectionViews, connectionsNeed, needsCount, roomTitle } from './conduct.js';
 import { NEW_TITLES, NEW_VIEWS, Shell, type NewView } from './Shell.js';
+import { press } from './focus.js';
 import { useTheme } from './theme.js';
-import { coalesce } from './refresh.js';
+import { TipRoot } from './Tip.js';
+import { coalesce, shown } from './refresh.js';
 
 const client = createClient();
 const read = (name: string, args: RecordData) => client.command(name, args);
@@ -44,7 +46,7 @@ export function App() {
   const [earlier, setEarlier] = useState<{ roomId: string; events: RecordData[] }>();
   const snapshot = useMemo(() => fetched && withEarlier(fetched, earlier), [fetched, earlier]);
   const selected = useRef(initial.room);
-  const [error, setError] = useState('');
+  const [error, setError] = useAway(), forget = useForget();
   const [code, setCode] = useState('');
   const [pairing, setPairing] = useState(false);
   const stream = useRef<EventSource | null>(null);
@@ -65,9 +67,13 @@ export function App() {
       setError('');
       // The server answers again, so a closed event stream is opened again.
       reopen.current();
+      return true;
     } catch (cause) {
-      if (cause instanceof ApiError && cause.status === 401) resetSession();
-      setError(cause instanceof Error ? cause.message : 'Cannot reach Converoom. Check that the local server is running.');
+      const refused = cause instanceof ApiError && cause.status === 401;
+      if (refused) resetSession();
+      setError(cause instanceof Error ? cause.message : AWAY);
+      // Without a session there is no page to bring up to date.
+      return refused;
     }
   }), [resetSession]);
   const applyPlace = useCallback((next: Place) => {
@@ -81,13 +87,14 @@ export function App() {
     // Before pairing there is no session to read state with; the room is read once the browser is paired.
     if (ready.current) void refresh();
   }, [refresh]);
-  // A deliberate move adds one history entry; choosing the room to open at start replaces the current one.
+  // A deliberate move adds one history entry; choosing the room to open at start replaces the current one. False: this is where the page already is.
   const go = useCallback((to: Partial<Place>, how: 'push' | 'replace' = 'push') => {
     const next = { ...place.current, ...to };
-    if (next.room === place.current.room && next.view === place.current.view) return;
+    if (next.room === place.current.room && next.view === place.current.view) return false;
     if (how === 'push') window.history.pushState(null, '', placeUrl(next));
     else window.history.replaceState(null, '', placeUrl(next));
     applyPlace(next);
+    return true;
   }, [applyPlace]);
   useEffect(() => {
     const pop = () => applyPlace(readPlace());
@@ -99,8 +106,8 @@ export function App() {
     const events = await client.earlierEvents(id, first);
     setEarlier((current) => ({ roomId: id, events: [...events, ...(current?.roomId === id ? current.events : [])] }));
   };
-  // Only a refused session asks for pairing again. A server that is starting or briefly away keeps this screen, with Retry.
-  // The notice and Retry stay on screen while a retry runs, so keyboard focus stays on the button.
+  // Only a refused session asks for pairing again. A server that is starting or briefly away keeps this screen, with Try again.
+  // The notice and its button stay on screen while a retry runs, so keyboard focus stays on the button.
   const checkSession = useCallback(() => {
     let active = true;
     setRetrying(true);
@@ -113,7 +120,7 @@ export function App() {
         if (cause instanceof ApiError && (cause.status === 401 || cause.status === 403)) {
           setPhase('pair');
           if (cause.status !== 401) setError(cause.message);
-        } else setBootError(cause instanceof Error ? cause.message : 'Cannot reach the local server.');
+        } else setBootError(cause instanceof Error ? cause.message : AWAY);
       },
     ).finally(() => {
       if (active) setRetrying(false);
@@ -172,28 +179,43 @@ export function App() {
     };
   }, [phase, refresh]);
 
-  const run = async (name: string, args: Record<string, unknown>) => {
+  const run: Run = async (name, args, taken) => {
     try {
-      const result = await client.command(name, { ...args, clientKey: crypto.randomUUID() });
-      await refresh();
+      const result = await client.write(name, args);
+      taken?.(result);
+      await shown(refresh);
       return result;
     } catch (cause) {
-      if (cause instanceof ApiError && cause.status === 401) resetSession();
+      if (cause instanceof ApiError && cause.status === 401) {
+        resetSession();
+        setError(cause.message);
+      }
+      // The command can be done although its answer never came, so the page looks.
+      else if (unanswered(cause)) void refresh();
       throw cause;
     }
   };
   async function pair(event: React.FormEvent) {
     event.preventDefault();
-    if (pairing) return;
+    if (pairing || !code.trim()) return;
     setPairing(true);
     setError('');
+    let used = false;
     try {
       await client.pair(code.trim());
+      used = true;
       setCode('');
       await client.session();
+      setError('');
+      forget();
       setPhase('ready');
     } catch (cause) {
-      setError(cause instanceof Error ? cause.message : 'Pairing failed. Generate another code and try again.');
+      const reason = cause instanceof Error ? cause.message : 'Pairing failed. Generate another code and try again.';
+      // A code works once. When the check right after it fails, the page offers the check again and not the form.
+      if (used && !(cause instanceof ApiError && cause.status === 401)) {
+        setBootError(reason);
+        setPhase('checking');
+      } else setError(reason);
     } finally {
       setPairing(false);
     }
@@ -205,64 +227,56 @@ export function App() {
   const waiting = snapshot ? needsCount(snapshot, now) + connectionsNeed(connectionViews(snapshot, now)) : 0;
   // A room another person shared is named by its connection, which carries what their Converoom says of it.
   const sharedRoom = room ? undefined : snapshot?.remoteConnections.find((c) => c.id === roomId && isRecord(c.room))?.room;
-  const roomTitle = room ? string(room, 'title', 'Untitled room') : isRecord(sharedRoom) ? string(sharedRoom, 'title') || 'Untitled room' : '';
+  const title = room ? roomTitle(room) : isRecord(sharedRoom) ? roomTitle(sharedRoom) : '';
   // Each window names its place and waiting count, so two open windows can be told apart.
   useEffect(() => {
     const label = phase === 'ready' ? NEW_TITLES[view] : '';
-    const parts = phase === 'ready' ? [label, label ? '' : roomTitle, 'Converoom'] : ['Converoom'];
+    const parts = phase === 'ready' ? [label, label ? '' : title, 'Converoom'] : ['Converoom'];
     document.title = (phase === 'ready' && waiting > 0 ? `(${waiting}) ` : '') + parts.filter(Boolean).join(' · ');
-  }, [phase, view, roomTitle, waiting]);
+  }, [phase, view, title, waiting]);
 
   if (phase === 'checking')
-    return (
-      <div className="boot">
-        <Brand />
-        <p role="status">Checking this browser’s local session…</p>
-        {bootError && (
-          <>
-            <ErrorNotice>{bootError}</ErrorNotice>
-            <button type="button" className="button" aria-busy={retrying || undefined} onClick={() => { if (!retrying) void checkSession(); }}>
-              Retry
-            </button>
-          </>
-        )}
-      </div>
-    );
-  if (phase === 'pair')
     return (
       <div className="pair">
         <header className="pair-head">
           <Brand />
-          <span>Local agent collaboration</span>
+        </header>
+        <main className="pair-body">
+          <div className="boot">
+            {!bootError && <p role="status">Opening Converoom…</p>}
+            {bootError && (
+              <>
+                <ErrorNotice>{bootError}</ErrorNotice>
+                <button type="button" autoFocus className="button" aria-busy={retrying || undefined} {...press(retrying, () => void checkSession())}>
+                  Try again
+                </button>
+              </>
+            )}
+          </div>
+        </main>
+      </div>
+    );
+  if (phase === 'pair')
+    return (
+      <TipRoot className="pair">
+        <header className="pair-head">
+          <Brand />
         </header>
         <main className="pair-body">
           <div className="pair-copy">
-            <h1>Your agents. One numbered room.</h1>
-            <p>
-              Connect this browser to the Converoom server running on this computer. Rooms, approvals
-              and evidence stay local.
-            </p>
+            <h1 id="pair-title">Pair this browser</h1>
+            <p>Converoom only opens in a browser that you have paired with this computer.</p>
             <ol className="pair-steps">
               <li>
-                <span>Start the server in a terminal</span>
-                <code>converoom start</code>
+                <span>Run this in a terminal on this computer</span>
+                <span className="record tight"><code>converoom pair</code><CopyButton name="Copy command" text="converoom pair" setError={(refused) => setError(refused && 'The command was not copied. Type it instead.')} /></span>
               </li>
               <li>
-                <span>Generate a one-use browser code</span>
-                <code>converoom pair</code>
-              </li>
-              <li>
-                <span>Type that code here</span>
+                <span>Enter the code it prints. It works once, for five minutes.</span>
               </li>
             </ol>
-            <p className="rail-note">
-              Need the CLI? Install the local package described in the README, then run{' '}
-              <code>converoom doctor</code> to check the setup.
-            </p>
           </div>
-          <form className="pair-form" onSubmit={(event) => void pair(event)}>
-            <h2>Pair this browser</h2>
-            <p>The code is single use and expires after five minutes.</p>
+          <form className="pair-form" aria-labelledby="pair-title" noValidate onSubmit={(event) => void pair(event)}>
             <label className="field">
               <span className="field-label">Pairing code</span>
               <input
@@ -277,13 +291,12 @@ export function App() {
               />
             </label>
             {error && <ErrorNotice>{error}</ErrorNotice>}
-            <button className="button primary wide" disabled={!pairing && !code.trim()} aria-disabled={pairing || undefined} aria-busy={pairing || undefined}>
+            <button className="button primary wide" aria-disabled={pairing || !code.trim() || undefined} aria-busy={pairing || undefined}>
               {pairing ? 'Pairing…' : 'Connect to Converoom'}
             </button>
-            <p className="rail-note">The code goes straight to this local server and is never stored in the browser.</p>
           </form>
         </main>
-      </div>
+      </TipRoot>
     );
 
   return (

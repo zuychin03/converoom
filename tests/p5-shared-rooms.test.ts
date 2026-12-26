@@ -607,7 +607,11 @@ it('can be shared in the middle of a stage: the agent that joins takes part from
   await stage('done');
   const friend: Actor = { kind: 'human', principalId: 'friend-human', ownerId: 'friend' };
   const pending = await call<HumanMembership>('membership_redeem', { roomId: room.id, code: (await invite()).code }, friend);
+  // The rooms list shows who waits to be let in, also while another room or none is open.
+  const atDoors = () => (snapshot(host, undefined, owner.ownerId).members as HumanMembership[]).map((m) => [m.roomId, m.id, m.status]);
+  expect(atDoors()).toEqual([[room.id, pending.id, 'pending']]);
   expect(await call('membership_confirm', { roomId: room.id, memberId: pending.id, expectedGeneration: pending.generation })).toMatchObject({ status: 'active', role: 'observer' });
+  expect(atDoors()).toEqual([]);
   expect((sharedProjection(host.core, friend, room.id).room as { conducted: ConductedView }).conducted.stage).toBe('done');
   await call('membership_revoke', { roomId: room.id, memberId: pending.id, expectedGeneration: pending.generation });
   await expect(async () => sharedProjection(host.core, friend, room.id)).rejects.toMatchObject({ code: 'membership' });
@@ -699,6 +703,19 @@ it('shows each kind of participant the stage, the plan, its parts and the result
   await new Promise((resolve) => setTimeout(resolve, 100));
   expect(there.get<Conductor>('conductor', copy.id)).toMatchObject({ stage: 'start', turnIds: [] });
   expect(there.list<Turn>('turn', { roomId: copy.id })).toHaveLength(before);
+  // The owner asks for changes, then closes the room before they are made. While they are under way no result is sent. Then the last one is.
+  hold = () => true;
+  await call('result_request_changes', { roomId: room.id, comment: 'Compare a third cache' });
+  await expect.poll(() => gates.size).toBe(1);
+  expect(browser()).not.toHaveProperty('result');
+  await call('room_close', { roomId: room.id, outcome: 'cancelled' });
+  expect(browser()).toMatchObject({ result: done.result });
+  expect(browser().stage).not.toBe('done');
+  // The owner's page is sent the latest 1000 events. An answer older than those comes with its result.
+  const results = () => (snapshot(host, room.id, owner.ownerId).results as Array<{ text?: string }>).at(-1)!;
+  expect(results()).not.toHaveProperty('text');
+  host.core.store.transaction(() => { for (let i = 0; i < 1000; i++) host.core.store.append(room.id, 'fixture', 'fixture', { i }); });
+  expect(results().text).toBe(done.result.text);
 });
 
 it('asks a participant\'s agent that answers from its own chat, and goes on when a turn it took never ends', async () => {

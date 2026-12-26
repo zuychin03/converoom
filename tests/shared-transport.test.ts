@@ -178,17 +178,28 @@ it('completes human confirmation, browser consent and SDK token exchange over ve
   const joined = await tlsFetch(origin + '/shared/v1/join', { method: 'POST', headers: { origin, 'content-type': 'application/json' },
     body: JSON.stringify({ roomId: room.id, code: invitation.code }) });
   const value = await joined.json(), cookie = joined.headers.get('set-cookie')!;
-  await call('membership_confirm', { roomId: room.id, memberId: value.member.id, expectedGeneration: value.member.generation });
   const started = await startAuthorization(new URL(origin), { clientInformation: client, metadata: server!.auth.metadata,
     redirectUrl: client.redirect_uris[0], scope: 'room:' + room.id, resource: origin + '/mcp', state: 's'.repeat(32) });
   const authorization = await tlsFetch(started.authorizationUrl);
   expect(authorization.status).toBe(302);
+  // Until the room's owner has confirmed them, the room's page takes over and keeps the request.
+  const early = await tlsFetch(authorization.headers.get('location')!, { headers: { cookie } });
+  expect(early.status).toBe(302);
+  expect(early.headers.get('location')).toBe('/shared?authorization_request=' + new URL(authorization.headers.get('location')!).searchParams.get('request'));
+  await call('membership_confirm', { roomId: room.id, memberId: value.member.id, expectedGeneration: value.member.generation });
   const consent = await tlsFetch(authorization.headers.get('location')!, { headers: { cookie } });
   expect(consent.status).toBe(200); const html = await consent.text();
   const requestId = /name="requestId" value="([^"]+)"/.exec(html)![1], csrf = /name="csrf" value="([^"]+)"/.exec(html)![1];
   const approved = await tlsFetch(origin + '/shared/authorize', { method: 'POST', headers: { origin, cookie, 'content-type': 'application/x-www-form-urlencoded' },
     body: new URLSearchParams({ requestId, csrf }) });
   expect(approved.status).toBe(302); const callback = new URL(approved.headers.get('location')!);
+  // The request serves one approval. Opened or sent again, it is a page that says so and not an error in code.
+  for (const again of [await tlsFetch(authorization.headers.get('location')!, { headers: { cookie } }),
+    await tlsFetch(origin + '/shared/authorize', { method: 'POST', headers: { origin, cookie, 'content-type': 'application/x-www-form-urlencoded' }, body: new URLSearchParams({ requestId, csrf }) })]) {
+    expect(again.status).toBe(410);
+    expect(again.headers.get('content-type')).toContain('text/html');
+    expect(await again.text()).toContain('This page has expired');
+  }
   expect(callback.searchParams.get('iss')).toBe(origin); expect(callback.searchParams.get('state')).toBe('s'.repeat(32));
   const result = await exchangeAuthorization(new URL(origin), { metadata: server!.auth.metadata, clientInformation: client,
     authorizationCode: callback.searchParams.get('code')!, codeVerifier: started.codeVerifier, redirectUri: client.redirect_uris[0], resource: origin + '/mcp', fetchFn: tlsFetch });

@@ -201,6 +201,31 @@ it('declines a proposal locally without granting or starting inference', async (
   expect(host.core.store.get<Turn>('turn', pending.remoteTurnId)?.status).toBe('cancelled');
   expect(started).toBe(0);
 });
+it('drops a request the room has given up, with the accepted turn that still waits for the owner', async () => {
+  const held = (id: string) => participant.core.store.get<RemoteProposal>('remote_proposal', id)?.status;
+  const refresh = () => call(participant, 'remote_refresh', { connectionId: connection.id }, localB);
+  const giveUp = (p: RemoteProposal) => call(host, 'turn_cancel', { roomId: room.id, turnId: p.remoteTurnId });
+  const first = await proposal();
+  await refresh();
+  expect(held(first.id)).toBe('pending');
+  await giveUp(first);
+  await refresh();
+  expect(held(first.id)).toBe('cancelled');
+  await expect(call(participant, 'remote_turn_accept', { proposalId: first.id, digest: first.digest }, localB)).rejects.toMatchObject({ code: 'remote_proposal' });
+  // Accepted and not allowed yet: while the room waits it stays, and then its turn and that request end here too.
+  await call(host, 'turn_request', { roomId: room.id, seatId: seat.id, prompt: 'Public review again' });
+  await refresh();
+  const second = participant.core.store.list<RemoteProposal>('remote_proposal').find((p) => p.id !== first.id)!;
+  const accepted = await call(participant, 'remote_turn_accept', { proposalId: second.id, digest: second.digest }, localB) as ToolArgs;
+  await refresh();
+  expect(held(second.id)).toBe('accepted');
+  await giveUp(second);
+  await refresh();
+  const turn = participant.core.store.get<Turn>('turn', String(accepted.localTurnId))!;
+  expect([held(second.id), turn.status]).toEqual(['cancelled', 'cancelled']);
+  await expect(call(participant, 'permission_grant', { requestId: turn.permissionRequestId }, localB)).rejects.toThrow();
+  expect(started).toBe(0);
+});
 it('disconnects locally, fences proposals and rejects later acceptance', async () => {
   const pending = await proposal();
   await call(participant, 'remote_connection_disconnect', { connectionId: connection.id }, localB);

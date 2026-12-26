@@ -103,6 +103,8 @@ export function contextPacket(store: Store, r: Room, t: Turn, directives: Direct
     `Converoom room ID: ${r.id}. Your seat ID: ${t.seatId}. Pass this room ID to the Converoom tools.`,
     // The runtime posts the turn's answer itself; an agent that also posts it leaves the room with the same message twice.
     'Converoom posts your final answer in the room when this turn ends, so do not post that answer yourself with room_post.',
+    // An agent does not know what the owner's page can draw, and most stop at bold text and lists.
+    'The owner reads it formatted: Markdown with tables, LaTeX formulas, and Mermaid diagrams and charts in ```mermaid blocks. Use one where it shows more than words would.',
     // No room tool lists the seats, and a mention needs the seat's ID (seen live: an agent had to dig one out of an old message).
     'Seats in this room: ' + store.list<Seat>('seat', { roomId: r.id }).filter((s) => s.status !== 'left')
       .map((s) => `${s.name} (${s.product}, ${s.role}${s.id === t.seatId ? ', you' : ''}) ${s.id}`).join('; ') +

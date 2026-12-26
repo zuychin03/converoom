@@ -1,21 +1,21 @@
-import Fastify, { type FastifyRequest } from 'fastify';
+import Fastify, { type FastifyReply, type FastifyRequest } from 'fastify';
 import fastifyStatic from '@fastify/static';
-import { existsSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { createHash, randomBytes, randomUUID, timingSafeEqual } from 'node:crypto';
-import { OAuthError, InvalidTokenError } from '@modelcontextprotocol/sdk/server/auth/errors.js';
+import { InvalidGrantError, OAuthError, InvalidTokenError } from '@modelcontextprotocol/sdk/server/auth/errors.js';
 import type { OAuthClientInformationFull } from '@modelcontextprotocol/sdk/shared/auth.js';
 import { SharedOAuth } from '../../../packages/mcp/src/shared-auth.js';
 import { handleSharedMcp } from '../../../packages/mcp/src/http.js';
 import { activeMembership, membershipId, sharedSeat, sharedProjection, sharedCommand, sharedExport, SHARED_READS, SHARED_WRITES } from '../../../packages/core/src/membership.js';
 import { validateToolArgs } from '../../../packages/mcp/src/tools.js';
+import { DIAGRAM_PAGE, approvalPage, expiredPage, pagePolicy, sheetOf } from './pages.js';
 import { deliver, streamWriter } from './shared-stream.js';
 import { ConveroomError as E, requiredString as str, type Actor, type Core, type HumanMembership, type Seat, type ToolArgs } from '../../../packages/shared/src/contracts.js';
 
 const secret = () => randomBytes(32).toString('base64url');
 const hash = (v: string) => createHash('sha256').update(v).digest('hex');
 const equal = (a: string, b: string) => a.length === b.length && timingSafeEqual(Buffer.from(a), Buffer.from(b));
-const escape = (v: string) => v.replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]!);
 const browserCookie = (request: FastifyRequest) => String(request.headers.cookie ?? '').split(';').map((s) => s.trim()).find((s) => s.startsWith('__Host-converoom_shared='))?.slice(24);
 const browserCsrf = (cookie: string) => hash('converoom-browser-csrf:' + cookie);
 interface BrowserSession {
@@ -65,7 +65,7 @@ export async function createSharedServer(core: Core, options: SharedServerOption
   };
   app.addHook('onRequest', async (request, reply) => {
     reply.header('cache-control', 'no-store').header('x-content-type-options', 'nosniff').header('referrer-policy', 'no-referrer')
-      .header('content-security-policy', "default-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'");
+      .header('content-security-policy', pagePolicy(request.url));
     if (request.headers.host !== host || (request.headers.origin && request.headers.origin !== auth.origin) ||
       (request.headers['x-forwarded-host'] && request.headers['x-forwarded-host'] !== host) ||
       (request.headers['x-forwarded-proto'] && request.headers['x-forwarded-proto'] !== 'https') ||
@@ -75,7 +75,7 @@ export async function createSharedServer(core: Core, options: SharedServerOption
     const group = request.method === 'POST' && request.url.split('?')[0] === '/token' ? undefined
       : /^\/(?:shared\/v1\/(?:join|login)|authorize|token|revoke)/.test(request.url) ? 'auth' : request.url.startsWith('/mcp') ? 'mcp' : 'other';
     if (rates.size > 1000) for (const [key, value] of rates) if (value.at < Date.now() - 60000) rates.delete(key);
-    if (group) limit(group + ':' + requester(request), group === 'auth' ? 60 : 240, 'Retry after one minute');
+    if (group) limit(group + ':' + requester(request), group === 'auth' ? 60 : 240, 'Too many requests. Try again in one minute.');
     if (request.url.startsWith('/shared/v1/join')) limit('join', 10, 'Invitation attempt limit reached');
   });
   app.setErrorHandler((error: Error & { statusCode?: number; committed?: boolean; retrySafe?: boolean }, _request, reply) => {
@@ -84,7 +84,7 @@ export async function createSharedServer(core: Core, options: SharedServerOption
     }
     const status = error instanceof E ? error.status : error.statusCode === 413 ? 413 : error.statusCode === 400 ? 400 : 500;
     reply.code(status).send({ error: { code: error instanceof E ? error.code : status === 413 ? 'payload_too_large' : 'internal_error',
-      message: error instanceof E ? error.message : 'Shared request failed', committed: error.committed ?? (status === 500 ? null : false),
+      message: error instanceof E ? error.message : 'Something went wrong in the room\'s Converoom. Try again', committed: error.committed ?? (status === 500 ? null : false),
       retrySafe: error.retrySafe ?? (status !== 500 && error.committed !== true) } });
   });
   const requireOrigin = (request: FastifyRequest) => {
@@ -97,19 +97,19 @@ export async function createSharedServer(core: Core, options: SharedServerOption
     if (!record || record.expiresAt <= Date.now()) throw new E('session', 'Join or sign in to the shared room', 401);
     const m = core.store.get<HumanMembership>('human_membership', membershipId(record.roomId, record.actor.ownerId));
     if (!m || m.principalId !== record.actor.principalId || m.generation !== record.generation || m.status === 'revoked' ||
-      (m.status === 'pending' && Number(m.pendingExpiresAt) <= Date.now())) throw new E('session', 'Membership is no longer available', 401);
+      (m.status === 'pending' && Number(m.pendingExpiresAt) <= Date.now())) throw new E('session', 'You are not in this room any more, or its owner did not confirm you in time. Ask them for a new code', 401);
     if (mutation) {
       requireOrigin(request);
       const body = request.body as ToolArgs | undefined;
       const csrf = String(request.headers['x-csrf-token'] ?? body?.csrf ?? '');
-      if (!equal(hash(csrf), record.csrfHash)) throw new E('csrf', 'Refresh the shared session', 403);
+      if (!equal(hash(csrf), record.csrfHash)) throw new E('csrf', 'Reload this page, then try again', 403);
     }
     return record;
   };
   const makeSession = (actor: Actor, member: HumanMembership) => {
     for (const row of core.store.list<BrowserSession>('shared_browser_session'))
       if (row.expiresAt <= Date.now()) core.store.remove('shared_browser_session', row.id);
-    if (core.store.count('shared_browser_session') >= 1000) throw new E('session_limit', 'Shared session capacity reached', 429);
+    if (core.store.count('shared_browser_session') >= 1000) throw new E('session_limit', 'Too many browsers are in this Converoom\'s rooms. Try again later', 429);
     const cookie = secret(), csrf = browserCsrf(cookie), id = hash(cookie);
     core.store.put('shared_browser_session', id, { id, actor, roomId: member.roomId, generation: member.generation,
       csrfHash: hash(csrf), expiresAt: Date.now() + 86400000 } satisfies BrowserSession);
@@ -138,6 +138,8 @@ export async function createSharedServer(core: Core, options: SharedServerOption
     const member = core.store.get<HumanMembership>('human_membership', membershipId(record.roomId, record.actor.ownerId))!;
     return { actor: record.actor, roomId: record.roomId, generation: record.generation, csrf, membershipStatus: member.status, displayName: member.displayName, role: member.role };
   });
+  const uiDir = options.roomTools && options.uiDir && existsSync(resolve(options.uiDir, 'index.html')) ? resolve(options.uiDir) : undefined;
+  const sheet = uiDir && sheetOf(readFileSync(resolve(uiDir, 'index.html'), 'utf8'));
   app.get<{ Querystring: ToolArgs }>('/authorize', async (request, reply) => {
     const x = request.query;
     if (x.response_type !== 'code' || x.code_challenge_method !== 'S256') throw new E('oauth_request', 'Code flow with S256 PKCE required');
@@ -145,29 +147,38 @@ export async function createSharedServer(core: Core, options: SharedServerOption
       codeChallenge: str(x, 'code_challenge', 256), scopes: str(x, 'scope', 512).split(' '), resource: new URL(str(x, 'resource', 2048)) });
     reply.redirect(intent.url);
   });
+  const expired = (reply: FastifyReply, e: unknown) => {
+    if (!(e instanceof InvalidGrantError)) throw e;
+    const page = expiredPage(sheet);
+    return reply.code(410).header('content-security-policy', page.policy).type('text/html').send(page.html);
+  };
   app.get<{ Querystring: ToolArgs }>('/shared/authorize', async (request, reply) => {
-    const intent = auth.request(str(request.query, 'request', 256));
+    let intent: ReturnType<typeof auth.request>;
+    try { intent = auth.request(str(request.query, 'request', 256)); } catch (e) { return expired(reply, e); }
+    // The room's page takes over: it asks for a code, or waits until the owner has confirmed this person, and then links back here.
+    const first = () => reply.redirect('/shared?authorization_request=' + encodeURIComponent(intent.id));
     let record: BrowserSession;
     try { record = session(request); } catch (e) {
-      if (e instanceof E && e.status === 401) return reply.redirect('/shared?authorization_request=' + encodeURIComponent(intent.id));
+      if (e instanceof E && e.status === 401) return first();
       throw e;
     }
-    if (!activeMembership(core.store, intent.roomId, record.actor.ownerId, record.actor.principalId))
-      throw new E('membership', 'Wait for the inviter to confirm membership', 403);
+    // An observer has no agent to approve here, and the room's page says so.
+    const m = activeMembership(core.store, intent.roomId, record.actor.ownerId, record.actor.principalId);
+    if (!m || m.role === 'observer') return first();
     const csrf = browserCsrf(browserCookie(request)!);
-    const room = core.requireRoom(record.actor, intent.roomId);
-    reply.header('referrer-policy', 'same-origin').header('content-security-policy', "default-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self' " + intent.redirectUri)
-      .type('text/html').send('<!doctype html><html lang="en"><meta name="viewport" content="width=device-width"><title>Connect Converoom</title><main><h1>Connect your Converoom bridge</h1><p>' + escape(room.title) + '</p><p>Room access does not approve spending or native execution on your machine.</p><form method="post" action="/shared/authorize"><input type="hidden" name="requestId" value="' + escape(intent.id) + '"><input type="hidden" name="csrf" value="' + escape(csrf) + '"><button>Allow room connection</button></form></main></html>');
+    const page = approvalPage(core.requireRoom(record.actor, intent.roomId).title, intent.id, csrf, intent.redirectUri, sheet);
+    reply.header('referrer-policy', 'same-origin').header('content-security-policy', page.policy).type('text/html').send(page.html);
   });
   app.post<{ Body: ToolArgs }>('/shared/authorize', async (request, reply) => {
-    const record = session(request, true); reply.redirect(auth.approve(str(request.body, 'requestId', 256), record.actor));
+    const record = session(request, true);
+    try { return reply.redirect(auth.approve(str(request.body, 'requestId', 256), record.actor)); } catch (e) { return expired(reply, e); }
   });
   app.post<{ Body: ToolArgs }>('/shared/v1/authorize', async (request) => {
     const record = session(request, true); return { redirect: auth.approve(str(request.body, 'requestId', 256), record.actor) };
   });
   app.post<{ Body: ToolArgs | undefined }>('/token', async (request) => {
     const x = request.body ?? {}, refresh = x.grant_type === 'refresh_token';
-    limit('auth:' + holder(refresh ? 'shared_oauth_refresh' : 'shared_oauth_code', refresh ? x.refresh_token : x.code), 60, 'Retry after one minute');
+    limit('auth:' + holder(refresh ? 'shared_oauth_refresh' : 'shared_oauth_code', refresh ? x.refresh_token : x.code), 60, 'Too many requests. Try again in one minute.');
     const client = await auth.clientsStore.getClient(str(x, 'client_id', 256));
     if (!client) throw new E('oauth_client', 'Registered bridge required', 401);
     const resource = new URL(str(x, 'resource', 2048));
@@ -266,11 +277,11 @@ export async function createSharedServer(core: Core, options: SharedServerOption
     await handleSharedMcp(request.raw, reply.raw, request.body, options.roomTools ? { core, actor: identity.info.extra!.actor as Actor,
       roomId: String(identity.info.extra!.roomId), generation: Number(identity.info.extra!.generation) } : undefined); reply.hijack();
   });
-  if (options.roomTools && options.uiDir && existsSync(resolve(options.uiDir, 'index.html'))) {
-    const uiDir = resolve(options.uiDir);
+  if (uiDir) {
     await app.register(fastifyStatic, { root: resolve(uiDir, 'assets'), prefix: '/assets/', index: false, dotfiles: 'deny' });
     app.get('/shared', (_request, reply) => reply.sendFile('index.html', uiDir));
     app.get('/shared/', (_request, reply) => reply.sendFile('index.html', uiDir));
+    app.get(DIAGRAM_PAGE, (_request, reply) => reply.sendFile('diagram.html', uiDir));
     app.get('/', (_request, reply) => reply.redirect('/shared'));
   }
   const url = await app.listen({ host: '127.0.0.1', port: options.port ?? 0 });

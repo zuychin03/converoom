@@ -195,9 +195,11 @@ it('opens an agent’s own sign-in for the owner, by itself when an update leave
   expect(await openSignIn('claude', dir)).toBe('claude auth login');
   expect(await openSignIn('opencode', dir)).toBe('opencode auth login');
   expect(await openSignIn('antigravity', dir)).toBe('agy');
+  expect(await openSignIn('cursor', dir)).toBe('agent login');
   expect(vendors.opened).toEqual([{ title: 'Sign in to Codex', args: ['codex', 'login'] }, { title: 'Sign in to Claude Code', args: ['claude', 'auth', 'login'] },
-    { title: 'Sign in to OpenCode', args: ['opencode', 'auth', 'login'] }, { title: 'Sign in to Antigravity', args: ['antigravity'] }]);
-  await expect(openSignIn('cursor', dir)).rejects.toMatchObject({ code: 'sign_in_unsupported' });
+    { title: 'Sign in to OpenCode', args: ['opencode', 'auth', 'login'] }, { title: 'Sign in to Antigravity', args: ['antigravity'] },
+    { title: 'Sign in to Cursor', args: ['cursor', 'login'] }]);
+  await expect(openSignIn('kiro', dir)).rejects.toMatchObject({ code: 'sign_in_unsupported' });
   vendors.missing = new Set(['codex']);
   await expect(openSignIn('codex', dir)).rejects.toMatchObject({ code: 'not_installed' });
   vendors.missing = new Set();

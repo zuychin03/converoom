@@ -60,7 +60,7 @@ const corpus: Record<string, { required: string[]; fields?: Record<string, unkno
   room_post: {
     required: ['roomId', 'text'],
     fields: {
-      text: string,
+      text: { ...string, description: 'Markdown. The owner sees tables, LaTeX formulas, and Mermaid diagrams and charts (in ```mermaid blocks) drawn.' },
       replyToId: { ...small, description: 'The interactionId from room_inbox, or the ID of the message that asked you.' },
       contextRefs: refs,
       threadId: small,

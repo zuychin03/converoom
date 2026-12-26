@@ -67,7 +67,7 @@ it('attaches a session only after the owner approves, then sends one test wake t
   expect(attachment(seat)).toBeUndefined();
   expect(plan(start)).toEqual([]);
   expect(store.get('permission', String(stale.id))).toMatchObject({ status: 'cancelled' });
-  await expect(call('permission_grant', { requestId: stale.id })).rejects.toThrow(/expired or resolved/);
+  await expect(call('permission_grant', { requestId: stale.id })).rejects.toThrow(/already answered, or it has expired/);
   await call('permission_grant', { requestId: request.id });
   expect(attachment(seat)).toMatchObject({ status: 'attached', bridge: 'claude', sessionId: 's1', requestId: request.id, tested: false });
   expect(await call<ToolArgs>('seat_attach', { roomId: room.id }, agent)).toMatchObject({ status: 'attached', sessionId: 's1' });

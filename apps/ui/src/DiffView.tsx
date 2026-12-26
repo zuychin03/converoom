@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useLayoutEffect, useRef, useState } from 'react';
 import { lineDiff, type DiffLine } from '../../../packages/shared/src/diff.js';
 import { string, type RecordData } from './api.js';
 import { num } from './model.js';
@@ -19,7 +19,9 @@ function parts(lines: DiffLine[]): Part[] {
   return out;
 }
 function FileLines({ file }: { file: RecordData }) {
-  const [open, setOpen] = useState<Set<number>>(new Set());
+  const [open, setOpen] = useState<Set<number>>(new Set()), latest = useRef(-1), first = useRef<HTMLTableRowElement>(null);
+  // The lines take the focus from the button that they replace.
+  useLayoutEffect(() => first.current?.focus({ preventScroll: true }), [open]);
   const lines = lineDiff(string(file, 'before'), string(file, 'after'));
   if (!lines.length) return <p className="diff-note">Empty file.</p>;
   return (
@@ -33,14 +35,14 @@ function FileLines({ file }: { file: RecordData }) {
           part.gap && !open.has(p) ? (
             <tr key={p} className="diff-gap">
               <td colSpan={4}>
-                <button type="button" className="diff-expand" onClick={() => setOpen(new Set(open).add(p))}>
+                <button type="button" className="text-button" onClick={() => { latest.current = p; setOpen(new Set(open).add(p)); }}>
                   Show {part.lines.length} unchanged {part.lines.length === 1 ? 'line' : 'lines'}
                 </button>
               </td>
             </tr>
           ) : (
-            part.lines.map(([line, i]) => (
-              <tr key={i} className={`diff-${line.kind}`}>
+            part.lines.map(([line, i], n) => (
+              <tr key={i} className={`diff-${line.kind}`} {...(part.gap && n === 0 ? { tabIndex: -1, ref: (row) => { if (p === latest.current) first.current = row; } } : {})}>
                 <td className="num diff-old">{line.old ?? ''}</td>
                 <td className="num diff-new">{line.new ?? ''}</td>
                 <td className="diff-mark" aria-hidden="true">{MARK[line.kind][0]}</td>

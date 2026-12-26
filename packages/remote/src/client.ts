@@ -57,7 +57,7 @@ export async function connectRoom(connection: RemoteConnection, credentials: Rem
     identity: async () => {
       const response = await fetcher(connection.origin + '/shared/v1/identity', {
         headers: { authorization: 'Bearer ' + credentials.accessToken }, signal: AbortSignal.timeout(15000) });
-      if (!response.ok) throw new E('remote_identity', 'Remote room identity check failed with HTTP ' + response.status, response.status);
+      if (!response.ok) throw new E('remote_identity', 'The room\'s Converoom did not accept this connection', response.status);
       return response.json() as Promise<RemoteIdentity>;
     },
     command: async (name, args) => {
@@ -65,7 +65,7 @@ export async function connectRoom(connection: RemoteConnection, credentials: Rem
         throw new E('remote_tool', 'Only shared discussion tools are available', 403);
       const result = await sdk.callTool({ name, arguments: args });
       const envelope = result.structuredContent as { result?: unknown; error?: { message?: string } } | undefined;
-      if (result.isError || !envelope) throw new E('remote_command', envelope?.error?.message ?? 'Remote command failed');
+      if (result.isError || !envelope) throw new E('remote_command', envelope?.error?.message ?? 'The room\'s Converoom refused the request');
       return name === 'runtime_capabilities' ? envelope : envelope.result;
     }, close: () => sdk.close(),
   };
@@ -136,31 +136,31 @@ export function mountParticipant(core: Core, dataDir: string, factory: RemoteTra
     return { localRoomId: room.id, localSeatId: seat.id };
   };
   const client = async (c: RemoteConnection) => {
-    if (stopped || ['revoked', 'uncertain', 'authorizing'].includes(connection(c.id).status)) throw new E('remote_offline', 'Connection requires local review', 409);
+    if (stopped || ['revoked', 'uncertain', 'authorizing'].includes(connection(c.id).status)) throw new E('remote_offline', 'This connection has ended or was not confirmed. Disconnect it, then connect to the room again', 409);
     const pending = opening.get(c.id); if (pending) return pending;
     const operation = (async () => {
       let credentials = await readCredential<RemoteCredentials>(path(c.id));
-      if (credentials.refreshPending) throw new E('remote_refresh_uncertain', 'Credential renewal requires reauthorisation', 409);
+      if (credentials.refreshPending) throw new E('remote_refresh_uncertain', 'This connection could not renew its access. Disconnect it, then connect to the room again', 409);
       if (credentials.accessExpiresAt !== undefined && credentials.accessExpiresAt <= Date.now() + 60000) {
         const previous = clients.get(c.id); clients.delete(c.id); await previous?.close();
         const refreshToken = credentials.refreshToken;
         await saveRemote(c.id, { ...credentials, refreshToken: undefined, refreshPending: true, connection: c });
         try {
-          if (!refreshToken) throw new E('remote_refresh', 'A current refresh credential is required', 401);
+          if (!refreshToken) throw new E('remote_refresh', 'This connection could not renew its access. Disconnect it, then connect to the room again', 401);
           const response = await pinnedFetch(c.origin, fetchImpl)(c.origin + '/token', { method: 'POST', headers: { 'content-type': 'application/x-www-form-urlencoded' },
             body: new URLSearchParams({ grant_type: 'refresh_token', refresh_token: refreshToken, client_id: c.clientId,
               resource: c.origin + '/mcp', scope: 'room:' + c.remoteRoomId }) });
           if (response.status === 429) {
             if (connection(c.id).status !== 'revoked') await saveRemote(c.id, { ...credentials, connection: c });
-            throw new E('remote_refresh', 'Credential renewal rate limited; retrying', 429);
+            throw new E('remote_refresh', 'The room\'s Converoom is busy. This connection tries again by itself', 429);
           }
-          if (!response.ok) throw new E('remote_refresh', 'Credential renewal rejected', 401);
+          if (!response.ok) throw new E('remote_refresh', 'The room\'s Converoom did not renew this connection\'s access. Disconnect it, then connect to the room again', 401);
           const token = await response.json() as { access_token?: string; refresh_token?: string; token_type?: string; expires_in?: number; scope?: string };
           if (token.token_type !== 'Bearer' || !token.access_token || !token.refresh_token || token.scope !== 'room:' + c.remoteRoomId ||
             !Number.isSafeInteger(token.expires_in) || token.expires_in! < 1 || token.expires_in! > 900)
             throw new E('remote_refresh', 'Bounded room credential required');
           credentials = { accessToken: token.access_token, refreshToken: token.refresh_token, accessExpiresAt: Date.now() + token.expires_in! * 1000 };
-          if (connection(c.id).status === 'revoked' || stopped) throw new E('remote_offline', 'Connection ended during renewal');
+          if (connection(c.id).status === 'revoked' || stopped) throw new E('remote_offline', 'This connection has ended');
           await saveRemote(c.id, { ...credentials, connection: connection(c.id) });
         } catch (error) {
           if (connection(c.id).status !== 'revoked' && !rejectedBeforeHandling(error))
@@ -171,7 +171,7 @@ export function mountParticipant(core: Core, dataDir: string, factory: RemoteTra
       let existing = clients.get(c.id);
       if (!existing) {
         existing = await transportFactory(c, credentials);
-        if (stopped || connection(c.id).status === 'revoked') { await existing.close(); throw new E('remote_offline', 'Connection ended while connecting'); }
+        if (stopped || connection(c.id).status === 'revoked') { await existing.close(); throw new E('remote_offline', 'This connection has ended'); }
         clients.set(c.id, existing);
       }
       return existing;
@@ -238,12 +238,21 @@ export function mountParticipant(core: Core, dataDir: string, factory: RemoteTra
       const remote = await client(c), identity = await remote.identity();
       if (identity.roomId !== c.remoteRoomId || identity.actor.ownerId !== c.remoteOwnerId || identity.generation !== c.generation ||
         identity.actor.kind !== 'agent' || identity.actor.seatId !== c.remoteSeatId)
-        throw new E('remote_scope', 'Connection identity or generation changed', 403);
-      const inbox = await remote.command('room_inbox', { roomId: c.remoteRoomId }) as { turns: Turn[]; room: SharedRoom; generation: number; consents?: HeldConsent[] };
+        throw new E('remote_scope', 'Your access to this room changed. Disconnect this connection, then connect to the room again', 403);
+      const inbox = await remote.command('room_inbox', { roomId: c.remoteRoomId }) as { turns: Turn[]; room: SharedRoom; generation: number; consents?: HeldConsent[]; omitted?: { turns?: number } };
       if (!Array.isArray(inbox.turns) || inbox.turns.length > 100 || inbox.generation !== c.generation)
         throw new E('remote_inbox', 'Bounded current remote inbox required');
       for (const p of store.list<RemoteProposal>('remote_proposal').filter((p) => p.connectionId === c.id && p.status === 'claimed'))
         await settle(remote, c, p, inbox.turns.find((t) => t.id === p.remoteTurnId));
+      // The room gives up a turn that did not start within its minute, and its owner can cancel one. Then nothing is left to answer here.
+      // A turn that is missing from a full or shortened inbox may still be waiting.
+      const whole = inbox.turns.length < 100 && !inbox.omitted?.turns;
+      const waits = (p: RemoteProposal) => { const turn = inbox.turns.find((t) => t.id === p.remoteTurnId); return turn ? turn.status === 'queued' : !whole; };
+      for (const p of store.list<RemoteProposal>('remote_proposal').filter((p) => p.connectionId === c.id && ['pending', 'accepted'].includes(p.status) && !waits(p))) {
+        store.put('remote_proposal', p.id, { ...p, status: 'cancelled' });
+        const turn = store.get<Turn>('turn', p.localTurnId ?? ''), owner = store.get<Actor>('identity', 'human');
+        if (owner && turn?.status === 'queued') await core.dispatch(owner, 'turn_cancel', { roomId: turn.roomId, turnId: turn.id });
+      }
       const fresh = inbox.turns.filter((turn) => turn.status === 'queued' && turn.seatId === c.remoteSeatId &&
         !store.get('remote_proposal', scopeDigest([c.id, c.generation, turn.id])));
       const publicContext = fresh.length ? await sharedContext(remote, c, inbox.room) : '';
@@ -317,8 +326,8 @@ export function mountParticipant(core: Core, dataDir: string, factory: RemoteTra
   core.register('remote_connection_prepare', async (a, x) => {
     human(a);
     const origin = privateOrigin(str(x, 'origin', 2048)), roomId = str(x, 'remoteRoomId', 256), product = str(x, 'product', 256);
-    if (!isProduct(product) || store.count('remote_connection') >= 20)
-      throw new E('remote_setup', 'Supported product and available connection capacity required');
+    if (!isProduct(product)) throw new E('remote_setup', 'Choose an agent that Converoom supports');
+    if (store.count('remote_connection') >= 20) throw new E('remote_setup', 'This Converoom has had 20 connections to other people\'s rooms, which is the most it takes', 409);
     const id = randomUUID(), clientId = 'participant-bridge';
     if (!callback) {
       const listener = callbackServer((request, response) => {
@@ -385,7 +394,7 @@ export function mountParticipant(core: Core, dataDir: string, factory: RemoteTra
     if (c.localOwnerId !== a.ownerId || c.status !== 'connected' || c.mode !== 'polling' || !isManagedProduct(c.product) ||
       !Number.isSafeInteger(x.maxTurns) || Number(x.maxTurns) < 1 || Number(x.maxTurns) > 60 ||
       !Number.isSafeInteger(x.maxTurnMs) || Number(x.maxTurnMs) < 1000 || Number(x.maxTurnMs) > 600000)
-      throw new E('remote_profile', 'Own connected native product and bounded profile required', 403);
+      throw new E('remote_profile', 'Converoom cannot start this agent for the room now. Check that its connection still says Connected', 403);
     store.put('remote_connection', c.id, { ...c, status: 'uncertain' });
     const next: RemoteConnection = { ...c, mode: 'managed', status: 'connected', ...await proxyRoom(a, c.id, c.product, Number(x.maxTurns), Number(x.maxTurnMs)),
       maxTurns: Number(x.maxTurns), maxTurnMs: Number(x.maxTurnMs), updatedAt: Date.now() };
@@ -396,7 +405,7 @@ export function mountParticipant(core: Core, dataDir: string, factory: RemoteTra
   core.register('remote_turn_decline', async (a, x) => {
     human(a); const p = store.get<RemoteProposal>('remote_proposal', str(x, 'proposalId', 256));
     if (!p || p.status !== 'pending' || p.digest !== x.digest || connection(p.connectionId).localOwnerId !== a.ownerId)
-      throw new E('remote_proposal', 'Own exact pending proposal required', 409);
+      throw new E('remote_proposal', 'This request was already answered, or it has expired', 409);
     const c = connection(p.connectionId);
     store.put('remote_proposal', p.id, { ...p, status: 'uncertain' });
     await (await client(c)).command('turn_cancel', { ...versioned(c, p), turnId: p.remoteTurnId, clientKey: 'participant-decline:' + p.id });
@@ -485,7 +494,7 @@ export function mountParticipant(core: Core, dataDir: string, factory: RemoteTra
   });
   core.register('remote_turn_accept', async (a, x) => {
     human(a); const p = store.get<RemoteProposal>('remote_proposal', str(x, 'proposalId', 256));
-    if (!p || p.digest !== x.digest) throw new E('remote_proposal', 'Exact current proposal required', 409);
+    if (!p || p.digest !== x.digest) throw new E('remote_proposal', 'This request was already answered, or it has expired', 409);
     return accept(a, p);
   });
   // P5: the owner's standing consent for one room, given on this computer. It is separate from the consent the room owner's Converoom
@@ -508,23 +517,26 @@ export function mountParticipant(core: Core, dataDir: string, factory: RemoteTra
     return next;
   });
   const accept = async (a: Actor, p: RemoteProposal, standing = false) => {
-    if (store.get<RemoteProposal>('remote_proposal', p.id)?.status !== 'pending' || p.deadline <= Date.now()) throw new E('remote_proposal', 'Exact current proposal required', 409);
+    if (store.get<RemoteProposal>('remote_proposal', p.id)?.status !== 'pending' || p.deadline <= Date.now()) throw new E('remote_proposal', 'This request was already answered, or it has expired', 409);
     const c = connection(p.connectionId);
     if (c.localOwnerId !== a.ownerId || c.mode !== 'managed' || !c.localRoomId || !c.localSeatId || c.status !== 'connected' || c.generation !== p.generation ||
-      store.count('turn', { roomId: c.localRoomId }) >= c.maxTurns) throw new E('remote_budget', 'Local owner, connection or budget unavailable', 409);
+      store.count('turn', { roomId: c.localRoomId }) >= c.maxTurns) throw new E('remote_budget', 'This connection is not connected, or all its turns are used', 409);
     store.put('remote_proposal', p.id, { ...p, status: 'accepted' });
     try {
       const turn = await core.dispatch(a, 'turn_request', { roomId: c.localRoomId, seatId: c.localSeatId, prompt: publicPrompt(p), remoteProposalId: p.id }) as Turn;
       if (connection(c.id).status !== 'connected' || store.get<RemoteProposal>('remote_proposal', p.id)?.status !== 'accepted') {
         await core.dispatch(a, 'turn_cancel', { roomId: turn.roomId, turnId: turn.id });
-        throw new E('remote_offline', 'Connection changed while accepting the proposal', 409);
+        throw new E('remote_offline', 'The connection changed while you answered, so the turn was not started', 409);
       }
       store.put('remote_proposal', p.id, { ...p, status: 'accepted', localTurnId: turn.id });
       audit(a, c, 'remote.proposal_accepted', { proposalId: p.id, connectionId: c.id, digest: p.digest, remoteTurnId: p.remoteTurnId,
         senderOwnerId: p.senderOwnerId, maxTurnMs: p.maxTurnMs, localTurnId: turn.id, expiresAt: p.deadline, ...(standing ? { standing: true } : {}) });
       return { proposalId: p.id, localTurnId: turn.id, permissionRequestId: turn.permissionRequestId,
         localApprovalRequired: store.get<{ status: string }>('permission', String(turn.permissionRequestId))?.status !== 'granted' };
-    } catch (error) { store.put('remote_proposal', p.id, { ...p, status: 'uncertain' }); throw error; }
+    } catch (error) {
+      if (store.get<RemoteProposal>('remote_proposal', p.id)?.status !== 'cancelled') store.put('remote_proposal', p.id, { ...p, status: 'uncertain' });
+      throw error;
+    }
   };
   const admit = async (turn: Turn) => {
     const p = store.get<RemoteProposal>('remote_proposal', turn.remoteProposalId ?? '');

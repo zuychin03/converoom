@@ -172,7 +172,7 @@ it('builds a code change with no discussion, the lead planning from the project,
 it('names the branch and its commit from a long Markdown goal by whole words', async () => {
   plan = onePart;
   await open({}, { goal: '## Add two independent helpers to wordtools, as two parts, each in its own files: countSentences(text) and more\n\nThe rest.' });
-  expect(room.title).toBe('Add two independent helpers to wordtools, as two parts, each in its own files…');
+  expect(room.title).toBe('Add two independent helpers to wordtools, as two parts, each in its own files');
   await finished();
   const delivered = result();
   expect(delivered.branch).toBe('converoom/' + room.id.slice(0, 4) + '-add-two-independent-helpers-to');
@@ -213,9 +213,11 @@ it('sends a rejected part and a part with failing checks back to its builder in 
   await finished();
   expect(conductor().parts.p1).toMatchObject({ status: 'unresolved', reworks: 2 });
   expect(conductor().parts.p1!.note).toMatch(/Still not accepted after 2 rework rounds/);
-  expect(result()).toMatchObject({ unresolved: ['p1'] });
+  // With no accepted part there is nothing to test, and the lead is told so.
+  expect(result()).toMatchObject({ unresolved: ['p1'], tested: false });
   expect(result().branch).toBeUndefined();
   expect(asked('codex', 'These parts were not finished, so say so plainly: Alpha.')).toHaveLength(1);
+  expect(asked('codex', 'No part was accepted, so there is no branch and Converoom ran no checks on a combined result.')).toHaveLength(1);
 }, 240000);
 
 it('repeats no build step when Converoom restarts after a command and before the room recorded it, and makes one branch', async () => {

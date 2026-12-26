@@ -3,11 +3,11 @@
   "assets": [
     {
       "path": "dist/cli.js",
-      "sha256": "0590f671954266455de5c608a2a892c46370b9959bb165fdf531a5c76fa17258"
+      "sha256": "487650fc462b0b3148c827fa8854564de15ea6f5558a8bb1a83973e5731306c1"
     },
     {
       "path": "dist/cli.js.map",
-      "sha256": "ef071856eb7dd0ad45f3ca7e0112c5df2c058891198011a688b8b254a4925377"
+      "sha256": "55b2977d2db38588c12da41bed1bd7908248d95f84fb1e74a346c8b39b6b29cb"
     },
     {
       "path": "dist/cursor-hook.js",
@@ -19,11 +19,239 @@
     },
     {
       "path": "dist/server.js",
-      "sha256": "eb33b399ee3317a88345c8f62461125a1dbe63ca3638c1816868c1a7df31396d"
+      "sha256": "04f4595a1e859df40c482a9a8985cf2cb66c88f02eb2ab98b823966272c17043"
     },
     {
       "path": "dist/server.js.map",
-      "sha256": "e6404495497693dac51daa1de6bd081436892c3e44563bb30136889aa4c66146"
+      "sha256": "2753eeb8ed4073b40e94096d28874eba62fcf8fdadef02d86204fab3e43f3f5e"
+    },
+    {
+      "path": "dist/ui/assets/abnfDiagram-XWFEHMT6-H9MHriVx.js",
+      "sha256": "dbf3e8bdd1d2e05a36bcd474666bc1481c0ef313d0acda0d9f98543beae898b6"
+    },
+    {
+      "path": "dist/ui/assets/architecture-WOLXFQ4H-DeXtIH-3.js",
+      "sha256": "aa65a37f72c8202da055d6fc5f9d7faf7959df8ea34a2b04ad1bbc9eda305be8"
+    },
+    {
+      "path": "dist/ui/assets/architectureDiagram-CSQXQB3N-hjwgMGXY.js",
+      "sha256": "138b747c9f1119cc19fa5affac2d753c9cf9cbeeb9a6dbe3b0cb77bcfe198d25"
+    },
+    {
+      "path": "dist/ui/assets/blockDiagram-BEDRHYPZ-Cg22fOlv.js",
+      "sha256": "9aed392b4c66833b402770e75d4236877671e0aa841fd008836139bb274dbd9e"
+    },
+    {
+      "path": "dist/ui/assets/bpmnIcons-APHXDYXF-C0jbCElo.js",
+      "sha256": "ee1b4edc7596a902c85ed89d5c7ae72eeb0939150ac15a0311352eadf921b4b9"
+    },
+    {
+      "path": "dist/ui/assets/c4Diagram-M2UUVUY5-Ciqr8kky.js",
+      "sha256": "75b30585a0a8f148502aba1aef13284db9839d05179772410700c9e4b028723a"
+    },
+    {
+      "path": "dist/ui/assets/chevron-CGD_awws.svg",
+      "sha256": "58a8465be1cb3b458643d175a42f7de3335976cb5c275e0ac15944c2763a787d"
+    },
+    {
+      "path": "dist/ui/assets/chunk-2Q5K7J3B-C1jixKkw.js",
+      "sha256": "675dd6cbaeea3bf091ba6afb397cf4c3debf6b66cc7bee6d115d87fa831e05fc"
+    },
+    {
+      "path": "dist/ui/assets/chunk-3BJB4PZV-8aCtXT6l.js",
+      "sha256": "3ed89a41ea7211bb5206cf6ca9b4fd904a738277a71f176e2fb57ae1a578ecfa"
+    },
+    {
+      "path": "dist/ui/assets/chunk-3GCGMST5-CmbOSVqm.js",
+      "sha256": "3d5711a8cfc771173de5d3add417adb62e6e3bbc32c84feda2116c8797d812b9"
+    },
+    {
+      "path": "dist/ui/assets/chunk-5VM5RSS4-ZNzvKenW.js",
+      "sha256": "cee7c98f98440b1fbf0548b756d421097642c784547b835515f1124b9cdd4351"
+    },
+    {
+      "path": "dist/ui/assets/chunk-7U7NFRK5-Cy98mw1g.js",
+      "sha256": "05469491f4de10fd97af445cfd177d7a34dcba5dd681a964a503ea7298526605"
+    },
+    {
+      "path": "dist/ui/assets/chunk-CNRTWJTD-YqJfOPiz.js",
+      "sha256": "53da549698bfb23fe664ff0451801240d569177be28683a9be68cfcc77b43d38"
+    },
+    {
+      "path": "dist/ui/assets/chunk-D5HYT7QG-C8hkr57I.js",
+      "sha256": "bf1cc48d31877edb316f930f2827f4f7d17048cb3bec96582605f83115963804"
+    },
+    {
+      "path": "dist/ui/assets/chunk-DZSZGQHW-BRCSMBep.js",
+      "sha256": "dfafafbbd9a26321e6dc06f0b7b46fa095da71f3808d0f56842a1cea86d60767"
+    },
+    {
+      "path": "dist/ui/assets/chunk-EBZ3SEQC-DZK-PE-Z.js",
+      "sha256": "f6d7112a1ad131d62718a2e148d25b20eb170e9c19cfdb82d68de0beef55b1e3"
+    },
+    {
+      "path": "dist/ui/assets/chunk-GZTWQ64R-2NH8Mhff.js",
+      "sha256": "87d74ba4d18a06e99f5ec2381bff9a232a14cdc1501a83a39e5cb9c38e0181bc"
+    },
+    {
+      "path": "dist/ui/assets/chunk-J5ZVWO5B-oDCd-gWO.js",
+      "sha256": "9ef2dc3eac1cfcec79acc9e2d21b546b3007482f6f67953492e76710abb2ba71"
+    },
+    {
+      "path": "dist/ui/assets/chunk-JWPE2WC7-DVXcaiue.js",
+      "sha256": "11e56beaf2526e7304036d27b4e083ed68ced60066faded0e683115da3dfa099"
+    },
+    {
+      "path": "dist/ui/assets/chunk-KTR4FSNJ-DSr3q0Xy.js",
+      "sha256": "368b4eb3bad6a2b93850516807dbd0b6bbd4abcaba952be36092c0d850819e05"
+    },
+    {
+      "path": "dist/ui/assets/chunk-MPYPSXSE-BZDe0ZfC.js",
+      "sha256": "2784ac4cbbaa152479f523eba15e13e71324317ec21c0de297e462bd5158d634"
+    },
+    {
+      "path": "dist/ui/assets/chunk-ND7LMLKX-9cV3oNos.js",
+      "sha256": "f3c1773eda23eeea5169f942c7e90623b0b580a28b1f56178bc144c0e9de503d"
+    },
+    {
+      "path": "dist/ui/assets/chunk-NGNAAXSQ-DI_UYJZ4.js",
+      "sha256": "a03384044fc63eb1ca03df46c07cb14a1c17c6ffca7d7f7ded05576ead9ae280"
+    },
+    {
+      "path": "dist/ui/assets/chunk-OWCVCYLK-CZb6bAhq.js",
+      "sha256": "e10e2b9d47c4bc554666a6aba42cf0ee4f5e5b0486d67597d784d0a1895262eb"
+    },
+    {
+      "path": "dist/ui/assets/chunk-QDWOWVBQ-D0KK8Wul.js",
+      "sha256": "4cde857055cf969f336ced6da241c14819f85cf240132dbdb9a6cf5f5b3b3ad0"
+    },
+    {
+      "path": "dist/ui/assets/chunk-T47YP6PS-DcGHxNPd.js",
+      "sha256": "d2cd8415ddb1a78a915a4688a739e6ae6cecfe0adb9729e605bff53e6e2720f3"
+    },
+    {
+      "path": "dist/ui/assets/chunk-VN5WK6U6-CDAkflYt.js",
+      "sha256": "126b77a5b9b44c700bd234cad366f73f204fe290e00e85783f58d5954f464d33"
+    },
+    {
+      "path": "dist/ui/assets/chunk-XXDRQBXY-B_Z3Nfhf.js",
+      "sha256": "0f8d2c566a07e4d83f4b952c3c5126601da9a464a2f71e0ca0f30b8099108600"
+    },
+    {
+      "path": "dist/ui/assets/chunk-Y2CYZVJY-DsF7k-Jl.js",
+      "sha256": "a74e3669f356ad0d67cc5232f1e0f62ff4544fdb8e7057cf9a5001a0ea6fc2cc"
+    },
+    {
+      "path": "dist/ui/assets/classDiagram-v2-IZLYA2OM-D1bxwmvP.js",
+      "sha256": "d1738b957957a93397623642b9a9ce114349deac441c4e6ad1bb80597e82978e"
+    },
+    {
+      "path": "dist/ui/assets/cose-bilkent-JH36ORCC-BgCoH_XC.js",
+      "sha256": "57858cfc8859cf736cd5c077810f6db910c5a6e3e29d41b888758061b6bc9530"
+    },
+    {
+      "path": "dist/ui/assets/cynefin-EF2NZ3EQ-CELFItVt.js",
+      "sha256": "04c5c51b2214ca844d07796a4a252cd7c1ca4738ef8ef817e7c23b8076539c88"
+    },
+    {
+      "path": "dist/ui/assets/cynefinDiagram-NJNITYFG-DezgWDXj.js",
+      "sha256": "de01edc22681b4250f16b26f9dac1757a6524de348cb7f0f32a452f43bae8524"
+    },
+    {
+      "path": "dist/ui/assets/cytoscape.esm-BzO774AZ.js",
+      "sha256": "f44a572100102f8b8d41a2dc150eda5dd9c0a03ff1fa30192a0d5c920d7144ca"
+    },
+    {
+      "path": "dist/ui/assets/d3-scale-CElPUUud.js",
+      "sha256": "dbda6b69aa983d3d0e2297c998a61a9472109043b60a4136e41be8bbaac1201d"
+    },
+    {
+      "path": "dist/ui/assets/d3-selection-CQOeqU2O.js",
+      "sha256": "e296c88ec20437024fbe186905b9dd0a5765d53bc4d5e76a509a7b0d7bee47cf"
+    },
+    {
+      "path": "dist/ui/assets/dagre-KIHZ2IZ3-BjXqPcN3.js",
+      "sha256": "bfcc33a945ce678f727288d62bac5f2f6ea1b75799a3dda1c89b5d4f63ee9753"
+    },
+    {
+      "path": "dist/ui/assets/diagram-7YQZDPLS-RSZUXRFn.js",
+      "sha256": "14bdefa87d42d493da4d8ed8a54d1d36cd31ad51a65962e62c3e3bcb39c517ef"
+    },
+    {
+      "path": "dist/ui/assets/diagram-DlP-NJKM.js",
+      "sha256": "c27a29a26b3c2195fe459d253b897a8a6cbed86d62d62a7bd192bbe27748816f"
+    },
+    {
+      "path": "dist/ui/assets/diagram-QBROCOUO-D6cMjqXf.js",
+      "sha256": "0a1c37151779b39ee520feded4faf1de4eb612fd7d59ee5737b58377aa679f04"
+    },
+    {
+      "path": "dist/ui/assets/diagram-RJJCUUZO-BvvimPxW.js",
+      "sha256": "99ef60c976121dfa633b704650eac652c0ac2ea5ad72d6c1912f796b8aee0d92"
+    },
+    {
+      "path": "dist/ui/assets/diagram-WERXNKYE-D9WCWret.js",
+      "sha256": "d9ee801b9fc0fe0f1b57a6a7f88e4ede0cb4cc212d76bb4edb08d3ea9b0429c2"
+    },
+    {
+      "path": "dist/ui/assets/diagram-YHHI257C-BoY3QPyv.js",
+      "sha256": "2fa68ea925f3eb2930b5b29de389e02dc6de6f6006ee55179656a5b44dc7161e"
+    },
+    {
+      "path": "dist/ui/assets/diagram-YR4HJLHV-D20Ob0VL.js",
+      "sha256": "e23a990e46619eae3176149d2cc7be29ab6601362222521769c6c934f1e585f7"
+    },
+    {
+      "path": "dist/ui/assets/dist-CjvHN74u.js",
+      "sha256": "0214cc349d974392f06d77dfbf6b4fa04c60cecad60c17d6c54a4bf05af32dab"
+    },
+    {
+      "path": "dist/ui/assets/ebnfDiagram-N527522P-CNSH38qc.js",
+      "sha256": "0bb0c92a6bcb2437f6a7abc4b7307291db039e361b1c43e7a11a55aaf2a60d91"
+    },
+    {
+      "path": "dist/ui/assets/elk-O5DQBFGD-CJn-ILhQ.js",
+      "sha256": "fe63d5fae67faf427989ae7d24fd2dfc43a8e373f60fa798728f33c52389c164"
+    },
+    {
+      "path": "dist/ui/assets/erDiagram-GT5GOJPG-BacKJ0ij.js",
+      "sha256": "6f93a70e6082eec4131f27d9d68809628853d82aabe2517190689d60421c2975"
+    },
+    {
+      "path": "dist/ui/assets/eventmodeling-K75KTNOO-e3tnDltV.js",
+      "sha256": "2f7cda17d234e46973db3fda87f98f5ae5df3105c9bf1ec1a4654c16df63c639"
+    },
+    {
+      "path": "dist/ui/assets/flowDiagram-JAYNFW54-ClrUGoSC.js",
+      "sha256": "ff79c32fbb60f665b156d76b85413c937394793831384f905d8211c7444d312a"
+    },
+    {
+      "path": "dist/ui/assets/Formula-CV-AOVSX.js",
+      "sha256": "871edc411a6d0b0790e54955a0a630cc657265f207526f7273a1f23457a62234"
+    },
+    {
+      "path": "dist/ui/assets/Formula-CZ_XtOMq.css",
+      "sha256": "20eba52acc977af1e74a3304405c3bff2a6b62e5613b83b8a00464af1bac6969"
+    },
+    {
+      "path": "dist/ui/assets/ganttDiagram-3PRQTZWP-6aXRfaNC.js",
+      "sha256": "1c9af7a6d605b2cd660b0c6ba9e100b3e1f2d2cba71162b6ff9f3e764a63ed27"
+    },
+    {
+      "path": "dist/ui/assets/gitGraph-VSP46ZUC-Q87cUJZY.js",
+      "sha256": "c0bab3443acda7b54d3c8dd97814ecc907b0d219d64baa643e745944b8c773ce"
+    },
+    {
+      "path": "dist/ui/assets/gitGraphDiagram-VXDFKS5L-D2UaGHxF.js",
+      "sha256": "14fa1a356c94667101cbab8b5303492a2da0704a174f131f713260a0e1c2aa1f"
+    },
+    {
+      "path": "dist/ui/assets/graphlib-DS17s2tU.js",
+      "sha256": "6afce81d54f184820fad5ed0c9fa2dc42acc6e0cd0fd8fbcb0568dafc2cc7ab7"
+    },
+    {
+      "path": "dist/ui/assets/grid-E2QIVN74-BY1dbOgO.js",
+      "sha256": "59cc9cdde26f22f90ca5f9fe6a84218e87c58f3752602358c8997896f9761c8b"
     },
     {
       "path": "dist/ui/assets/hubot-sans-latin-ext-wdth-normal-BuZvgPRv.woff2",
@@ -38,12 +266,36 @@
       "sha256": "809306f8444febde9c633c98531c6db7d3505735545b2369881e8cce511a31f9"
     },
     {
-      "path": "dist/ui/assets/index-BKuT57Sk.css",
-      "sha256": "e9eb3aae5f2294887c2831961530518afdb04221c784bc929df71c05a5651ca3"
+      "path": "dist/ui/assets/index-BitHm4d8.css",
+      "sha256": "231a67e9ad353f4973f930d2f246b07c5be3f69787b444b3a93326e94d7c54f2"
     },
     {
-      "path": "dist/ui/assets/index-D6atI00e.js",
-      "sha256": "f2159bfda7bd1badeddbb1df010cb7285f502106f27fd1de247d55f33c459abe"
+      "path": "dist/ui/assets/index-DmDDSs1o.js",
+      "sha256": "d39ab6454f02f72dd9607d16fc12c83f6f0c73cb8fb5017427cebb95b989cb60"
+    },
+    {
+      "path": "dist/ui/assets/info-OHQRW6UA-C6E2R6Qs.js",
+      "sha256": "dcaf452ccbf78ec7e5e9fdf1831325ed80fa9a70f7a11f10cd9b0e8b9f9764ee"
+    },
+    {
+      "path": "dist/ui/assets/infoDiagram-ATMJ4U3S-02fVVEH1.js",
+      "sha256": "a9ebb94bfa5454c2613d63e6b2c3a864a4043ff0b5ef4dde849abd64797a3225"
+    },
+    {
+      "path": "dist/ui/assets/ishikawaDiagram-S3EKX5GW-D3r9GdEh.js",
+      "sha256": "591e64f166718ee6c92be57e56650101f21cefa386fa80edc8a064063bbcb4b0"
+    },
+    {
+      "path": "dist/ui/assets/journeyDiagram-POQNLL5X-oO6ZVvFX.js",
+      "sha256": "c9d1b21362278e4dcc10d16af2b2e32b6c3e5c00fb74dc334a7f6ed7725b9db8"
+    },
+    {
+      "path": "dist/ui/assets/kanban-definition-BH5XI6FM-3Aq-lnyq.js",
+      "sha256": "81794e8926911cecebccf1ba168988ecd95ca3084f05ab417b7ee8169382e4b8"
+    },
+    {
+      "path": "dist/ui/assets/katex-MEuSR36T.js",
+      "sha256": "da82c2c584f52352d0e9fc5ca255483ac8ddf12968c1321bb6245b74a32d32b3"
     },
     {
       "path": "dist/ui/assets/martian-mono-cyrillic-ext-wght-normal-DAknEryR.woff2",
@@ -62,6 +314,14 @@
       "sha256": "d0be3a78a854bcea53a9dc26b6620ba322eaa515ccbd92bb4b6ec20a3c91b291"
     },
     {
+      "path": "dist/ui/assets/mermaid-parser.core-DrugLr_9.js",
+      "sha256": "766280ab4262a82980dd2b9ee0729a22040d1f6c391aecda4c8a0104f609caab"
+    },
+    {
+      "path": "dist/ui/assets/mindmap-definition-WVAN44T4-D6MjaZa9.js",
+      "sha256": "7df3916586ad4035bf8fe08c09672f0371af1917da37043365c01696c837d258"
+    },
+    {
       "path": "dist/ui/assets/mona-sans-latin-ext-wght-normal-BqSk0Z3x.woff2",
       "sha256": "5adec652263260d219807b036bca9fe94ab6dc2ba6d30c0d45dc6a955dac270e"
     },
@@ -74,8 +334,140 @@
       "sha256": "933a526b6c42ba27afe0de46e25be7170c25768bfbf833448e730e9de90f5fc7"
     },
     {
+      "path": "dist/ui/assets/packet-JDAUHWVQ-CyQ8975X.js",
+      "sha256": "1c8abe5483c0aeb6564fa53e4ee010ea9762eccb717a54b5fa0593df658b35fc"
+    },
+    {
+      "path": "dist/ui/assets/pegDiagram-D4NLKWP3-A3t-4oXu.js",
+      "sha256": "0ba7ca818295a46c6c1f5761a0b850cfdf66eba12ffbc1ee64cf50d93951cc32"
+    },
+    {
+      "path": "dist/ui/assets/pie-XZMESJXO-QCMCaGdj.js",
+      "sha256": "cc6a6372f793ed92eae4788c4f405a5e886d30e8f23eb0ede390d6b10883a0fb"
+    },
+    {
+      "path": "dist/ui/assets/pieDiagram-36ENHN4W-DX8OFX1x.js",
+      "sha256": "9c825168eebab3913b6d9b71e08b72bcba545eee89240237c475cbbb49b3c260"
+    },
+    {
+      "path": "dist/ui/assets/preload-helper-BzputcT5.js",
+      "sha256": "ef2450d5b57ed4d1a88f09106178d146a67696de1dfeb5ed9435e77e9c45b279"
+    },
+    {
+      "path": "dist/ui/assets/quadrantDiagram-ZQUDMS73-Dhn51Y4P.js",
+      "sha256": "8bb2a83765ab77aa35e32c3dd04f59548cb01cf8fd941b3f59d6cb405c639f21"
+    },
+    {
+      "path": "dist/ui/assets/radar-ABXABTNO-3WIVyV84.js",
+      "sha256": "23d74e6ea88e7cd23ac9f3aa8e3e417a795bd54727e4fb2977ecba0fe150d5dd"
+    },
+    {
+      "path": "dist/ui/assets/railroad-abnf-LNEFI6M7-dT-LvwlG.js",
+      "sha256": "3d39f72e8491b6cb7fccda5163d7900e2c444a31a772bb8cfc498703d888fa28"
+    },
+    {
+      "path": "dist/ui/assets/railroad-ebnf-DWYD2UWJ-Vkeh1Jpv.js",
+      "sha256": "7e36c575c040329ae68f05814981f06e63816e974e0621bcb46970f1eb367ae7"
+    },
+    {
+      "path": "dist/ui/assets/railroad-I3PHUGI6-D07A7Tax.js",
+      "sha256": "4fdc3e91074b215293480e635bc6cbc9b98a645712884bad2b70ab5fef742836"
+    },
+    {
+      "path": "dist/ui/assets/railroad-peg-JR7BVNR7-G8FA5P7R.js",
+      "sha256": "d1e32b5b9928dccfabed70e1d814d5c38a234f33d500ad703d323d2571b32a9f"
+    },
+    {
+      "path": "dist/ui/assets/railroadDiagram-JIZHGYPL-BX7R1f7a.js",
+      "sha256": "4cc4234325289c72cb717a5ae1d6309ad9955ecd4e4ae7cb9ea98a681493d31f"
+    },
+    {
+      "path": "dist/ui/assets/render-VIF2ZAQL-CUuMkvw6.js",
+      "sha256": "72569eabe85f8cbf6086e9de5e3e7e1563285dd46e3bf27577713980b2316275"
+    },
+    {
+      "path": "dist/ui/assets/requirementDiagram-AXW2TVFA-CmLq9Mhz.js",
+      "sha256": "da94bded9f1353d3ba108585d4b9d4864bcb854eda4eaff30f4126a6042eae68"
+    },
+    {
+      "path": "dist/ui/assets/rolldown-runtime-XKyaHtl9.js",
+      "sha256": "548d1dbf321e7d2ae804fcc158b588706a7c52f8ca175de1490c6ccb4dbe55b7"
+    },
+    {
+      "path": "dist/ui/assets/rough.esm-Dy-Kn_BL.js",
+      "sha256": "ef405c5eaa3316c75428f63ec698e39993bdcc2da358dbc7ebd355d18901f63f"
+    },
+    {
+      "path": "dist/ui/assets/sankeyDiagram-FBCJTAIF-eTv0zIRq.js",
+      "sha256": "f0ae945f45586e6acfac76158434df65842ddbba3c5420d2dceab1db63c129a5"
+    },
+    {
+      "path": "dist/ui/assets/sequenceDiagram-3LA2ROMG-CWX0efXL.js",
+      "sha256": "5efdb3d2a8cd049a62d10a68724c923c6e45607bc4840e6d456bf515702f7ea8"
+    },
+    {
+      "path": "dist/ui/assets/sizeCapture-2Q2CQKSF-DSY_W0YL.js",
+      "sha256": "28a2a51b3e858265a3714b50f855870e5f36341ec07428ed9b9fae3d1779c446"
+    },
+    {
+      "path": "dist/ui/assets/stateDiagram-v2-XZFR63ZJ-UQPukNBe.js",
+      "sha256": "752c5249717e23764039c58953b1e702699c90c59661eea62a15466eecf63dfa"
+    },
+    {
+      "path": "dist/ui/assets/swimlanes-YQL5WMAO-CUeIaEuU.js",
+      "sha256": "903c2f1543ad33e3f4a17e6e3f656b1fb5cb63a8ad3f5e113eb50977de5e65cd"
+    },
+    {
+      "path": "dist/ui/assets/swimlanesDiagram-BA3ZWDFA-CPSHQTRH.js",
+      "sha256": "e4984f24890d9e976e99e9ef85881ec75dae41af4444b92d4be02baecc5716a4"
+    },
+    {
+      "path": "dist/ui/assets/Temml-CCjoacWt.woff2",
+      "sha256": "fc70501355ae6d38ff0b80f825af153557d5f2f474198d6b9b7dd2d3a291a0cc"
+    },
+    {
+      "path": "dist/ui/assets/timeline-definition-7Z437IG3-DqCTZfzu.js",
+      "sha256": "b69b061327dd827d12882aa4f2df8f535dc9e3a8ac172290183006e5f0acbdfb"
+    },
+    {
+      "path": "dist/ui/assets/treemap-SAJKECNS-C131uJZH.js",
+      "sha256": "5415a59e99a18e007f31b0d96a62794c8a9d37edecf760877c4778fdef732a3c"
+    },
+    {
+      "path": "dist/ui/assets/treeView-D4JQ5SDB-9Z3-yZOB.js",
+      "sha256": "8b209f3dff61f4ab8c409f810194197de9506047507b9848562475389f37846d"
+    },
+    {
+      "path": "dist/ui/assets/usecaseDiagram-RDK6N6HP-12xfV1QS.js",
+      "sha256": "d215e4e5b923b836e079f5c6856968ec512dcb90843271db699ca9cf8c3df24b"
+    },
+    {
+      "path": "dist/ui/assets/vennDiagram-SHRQU5PJ-ByDxX5jV.js",
+      "sha256": "cccabe1c27aa5c62810f4e59a29cacf0837b94f481f82adbd96f24b5008bafef"
+    },
+    {
+      "path": "dist/ui/assets/wardley-7MLQ67FV-D0kV6NeJ.js",
+      "sha256": "76430ed63254fdd5179fd91690199dafbac82787db6f1fdca7e851a33cefc64d"
+    },
+    {
+      "path": "dist/ui/assets/wardleyDiagram-F3OXNVQS-DFIOJ0bk.js",
+      "sha256": "268ce4185d24c9b158823e6ddb97a76b9a048a60510d4235691db2ab79be9817"
+    },
+    {
+      "path": "dist/ui/assets/xychartDiagram-GDYJKCDI-AQsKQNAh.js",
+      "sha256": "3c8ddc23453c827f390667fd76ff6009c197765ad39e856271311b5b0924634b"
+    },
+    {
+      "path": "dist/ui/diagram.html",
+      "sha256": "dd6e17e510729ba8417e4823ce33bae9a461dcf3b271ef99e62fc17300d62ece"
+    },
+    {
       "path": "dist/ui/index.html",
-      "sha256": "ef9621611299165228e7b7cc6b3116af2df88ab1ebbf5478847c81004b09eb75"
+      "sha256": "a6464f38b4a5b76493b1abb1324a1626746d8cb0ca6998dc163cef28a5c84dd7"
+    },
+    {
+      "path": "dist/ui/licences.json",
+      "sha256": "f89823eee2ae0b148f3e4b688b9a2f56734d6d481f6686d5c12310210f57bf42"
     },
     {
       "path": "plugins/README.md",
@@ -83,7 +475,7 @@
     },
     {
       "path": "packages/plugin-content/skills/converoom-room/SKILL.md",
-      "sha256": "8c8a0674a65e6c99da0b6e62420351ab9a62a2cb8d7a3a110b55323f889e0a15"
+      "sha256": "e7e91e8ff5f1e1a06e3fe9723fd09c88285f8cd3afdbbf0e23ec41b18f65ac8f"
     },
     {
       "path": "native/bin/win32-x64/converoom-supervisor.exe",
@@ -91,19 +483,19 @@
     },
     {
       "path": "README.md",
-      "sha256": "c38a9d517308adf27df74529d372d2497c56265fdec02edf9fd4ba54d6351045"
+      "sha256": "3a25f9706784feab99354edef95ec9c9788a06ca0329ac95adc6ccd862466e1c"
     },
     {
       "path": "docs/WINDOWS_SHARED_PILOT.md",
-      "sha256": "7c086bc7264c7cb940c260d7f9066f913407952f3aae15c254986883b48a1123"
+      "sha256": "0b98d7aaa139230a958acd6f2a35e92449ed2ebac9d1be57076e129b79481fe5"
     },
     {
       "path": "docs/PREVIEW_ACCEPTANCE.md",
-      "sha256": "0fabf86df1596905b0d6e087f0c7d2ba8ec7e96e2b5c45eabc343e1da0cdd201"
+      "sha256": "39e3799d8539d050e7a8c02c8597533c6607d52265f1466596d6a7d118d1ad02"
     },
     {
       "path": "docs/AGENT_SUPPORT.md",
-      "sha256": "5173a0bb141cf19dcceaf07176304e6c6733ed05fce1e05a4751ce84072c82c4"
+      "sha256": "f834e47f1a98446c01ffea5acef83c3ab09f6e0c426f9c3f9ddddc5fd1815554"
     },
     {
       "path": "docs/REQUIREMENT_MATRIX.md",
@@ -2058,6 +2450,443 @@
           "sha256": "80d3168ad2f70f6f5bb2ab22b23414707abf6f0a392034891481ae36a1a429d4"
         }
       ]
+    }
+  ],
+  "packedIntoInterface": [
+    {
+      "name": "@braintree/sanitize-url",
+      "version": "7.1.2",
+      "license": "MIT"
+    },
+    {
+      "name": "@chevrotain/gast",
+      "version": "13.2.0",
+      "license": "Apache-2.0"
+    },
+    {
+      "name": "@chevrotain/regexp-to-ast",
+      "version": "13.2.0",
+      "license": "Apache-2.0"
+    },
+    {
+      "name": "@chevrotain/utils",
+      "version": "13.2.0",
+      "license": "Apache-2.0"
+    },
+    {
+      "name": "@iconify/utils",
+      "version": "3.1.8",
+      "license": "MIT"
+    },
+    {
+      "name": "@mermaid-js/parser",
+      "version": "2.0.1",
+      "license": "MIT"
+    },
+    {
+      "name": "@upsetjs/venn.js",
+      "version": "2.0.0",
+      "license": "MIT"
+    },
+    {
+      "name": "ccount",
+      "version": "2.0.1",
+      "license": "MIT"
+    },
+    {
+      "name": "chevrotain",
+      "version": "13.2.0",
+      "license": "Apache-2.0"
+    },
+    {
+      "name": "cose-base",
+      "version": "1.0.3",
+      "license": "MIT"
+    },
+    {
+      "name": "cose-base",
+      "version": "2.2.0",
+      "license": "MIT"
+    },
+    {
+      "name": "cytoscape-cose-bilkent",
+      "version": "4.1.0",
+      "license": "MIT"
+    },
+    {
+      "name": "cytoscape-fcose",
+      "version": "2.2.0",
+      "license": "MIT"
+    },
+    {
+      "name": "cytoscape",
+      "version": "3.35.1",
+      "license": "MIT"
+    },
+    {
+      "name": "d3-array",
+      "version": "2.12.1",
+      "license": "BSD-3-Clause"
+    },
+    {
+      "name": "d3-array",
+      "version": "3.2.5",
+      "license": "ISC"
+    },
+    {
+      "name": "d3-axis",
+      "version": "3.0.1",
+      "license": "ISC"
+    },
+    {
+      "name": "d3-color",
+      "version": "3.1.1",
+      "license": "ISC"
+    },
+    {
+      "name": "d3-format",
+      "version": "3.1.3",
+      "license": "ISC"
+    },
+    {
+      "name": "d3-hierarchy",
+      "version": "3.1.3",
+      "license": "ISC"
+    },
+    {
+      "name": "d3-interpolate",
+      "version": "3.0.2",
+      "license": "ISC"
+    },
+    {
+      "name": "d3-path",
+      "version": "1.0.9",
+      "license": "BSD-3-Clause"
+    },
+    {
+      "name": "d3-path",
+      "version": "3.1.1",
+      "license": "ISC"
+    },
+    {
+      "name": "d3-sankey",
+      "version": "0.12.3",
+      "license": "BSD-3-Clause"
+    },
+    {
+      "name": "d3-scale-chromatic",
+      "version": "3.1.1",
+      "license": "ISC"
+    },
+    {
+      "name": "d3-scale",
+      "version": "4.0.3",
+      "license": "ISC"
+    },
+    {
+      "name": "d3-selection",
+      "version": "3.0.1",
+      "license": "ISC"
+    },
+    {
+      "name": "d3-shape",
+      "version": "1.3.7",
+      "license": "BSD-3-Clause"
+    },
+    {
+      "name": "d3-shape",
+      "version": "3.2.1",
+      "license": "ISC"
+    },
+    {
+      "name": "d3-time-format",
+      "version": "4.1.1",
+      "license": "ISC"
+    },
+    {
+      "name": "d3-time",
+      "version": "3.1.1",
+      "license": "ISC"
+    },
+    {
+      "name": "dagre-d3-es",
+      "version": "7.0.14",
+      "license": "MIT"
+    },
+    {
+      "name": "dayjs",
+      "version": "1.11.23",
+      "license": "MIT"
+    },
+    {
+      "name": "decode-named-character-reference",
+      "version": "1.3.0",
+      "license": "MIT"
+    },
+    {
+      "name": "devlop",
+      "version": "1.1.0",
+      "license": "MIT"
+    },
+    {
+      "name": "dompurify",
+      "version": "3.5.2",
+      "license": "(MPL-2.0 OR Apache-2.0)"
+    },
+    {
+      "name": "es-toolkit",
+      "version": "1.54.0",
+      "license": "MIT"
+    },
+    {
+      "name": "escape-string-regexp",
+      "version": "5.0.0",
+      "license": "MIT"
+    },
+    {
+      "name": "katex",
+      "version": "0.18.10",
+      "license": "MIT"
+    },
+    {
+      "name": "khroma",
+      "version": "2.1.0",
+      "license": "MIT"
+    },
+    {
+      "name": "layout-base",
+      "version": "1.0.2",
+      "license": "MIT"
+    },
+    {
+      "name": "layout-base",
+      "version": "2.0.1",
+      "license": "MIT"
+    },
+    {
+      "name": "lodash-es",
+      "version": "4.18.1",
+      "license": "MIT"
+    },
+    {
+      "name": "marked",
+      "version": "16.4.2",
+      "license": "MIT"
+    },
+    {
+      "name": "mdast-util-find-and-replace",
+      "version": "3.0.5",
+      "license": "MIT"
+    },
+    {
+      "name": "mdast-util-from-markdown",
+      "version": "2.1.0",
+      "license": "MIT"
+    },
+    {
+      "name": "mdast-util-gfm-autolink-literal",
+      "version": "2.1.2",
+      "license": "MIT"
+    },
+    {
+      "name": "mdast-util-gfm-footnote",
+      "version": "2.1.0",
+      "license": "MIT"
+    },
+    {
+      "name": "mdast-util-gfm-strikethrough",
+      "version": "2.0.1",
+      "license": "MIT"
+    },
+    {
+      "name": "mdast-util-gfm-table",
+      "version": "2.0.1",
+      "license": "MIT"
+    },
+    {
+      "name": "mdast-util-gfm-task-list-item",
+      "version": "2.0.1",
+      "license": "MIT"
+    },
+    {
+      "name": "mdast-util-gfm",
+      "version": "3.1.0",
+      "license": "MIT"
+    },
+    {
+      "name": "mdast-util-math",
+      "version": "3.0.0",
+      "license": "MIT"
+    },
+    {
+      "name": "mdast-util-to-string",
+      "version": "4.0.0",
+      "license": "MIT"
+    },
+    {
+      "name": "mermaid",
+      "version": "12.4.1",
+      "license": "MIT"
+    },
+    {
+      "name": "micromark-core-commonmark",
+      "version": "2.0.4",
+      "license": "MIT"
+    },
+    {
+      "name": "micromark-extension-gfm-autolink-literal",
+      "version": "2.1.0",
+      "license": "MIT"
+    },
+    {
+      "name": "micromark-extension-gfm-footnote",
+      "version": "2.1.0",
+      "license": "MIT"
+    },
+    {
+      "name": "micromark-extension-gfm-strikethrough",
+      "version": "2.1.0",
+      "license": "MIT"
+    },
+    {
+      "name": "micromark-extension-gfm-table",
+      "version": "2.1.2",
+      "license": "MIT"
+    },
+    {
+      "name": "micromark-extension-gfm-task-list-item",
+      "version": "2.1.0",
+      "license": "MIT"
+    },
+    {
+      "name": "micromark-extension-gfm",
+      "version": "3.0.0",
+      "license": "MIT"
+    },
+    {
+      "name": "micromark-extension-math",
+      "version": "3.1.0",
+      "license": "MIT"
+    },
+    {
+      "name": "micromark-factory-destination",
+      "version": "2.0.1",
+      "license": "MIT"
+    },
+    {
+      "name": "micromark-factory-label",
+      "version": "2.0.1",
+      "license": "MIT"
+    },
+    {
+      "name": "micromark-factory-space",
+      "version": "2.1.0",
+      "license": "MIT"
+    },
+    {
+      "name": "micromark-factory-title",
+      "version": "2.0.1",
+      "license": "MIT"
+    },
+    {
+      "name": "micromark-factory-whitespace",
+      "version": "2.0.1",
+      "license": "MIT"
+    },
+    {
+      "name": "micromark-util-character",
+      "version": "2.1.1",
+      "license": "MIT"
+    },
+    {
+      "name": "micromark-util-chunked",
+      "version": "2.0.1",
+      "license": "MIT"
+    },
+    {
+      "name": "micromark-util-classify-character",
+      "version": "2.0.1",
+      "license": "MIT"
+    },
+    {
+      "name": "micromark-util-combine-extensions",
+      "version": "2.0.1",
+      "license": "MIT"
+    },
+    {
+      "name": "micromark-util-decode-numeric-character-reference",
+      "version": "2.0.2",
+      "license": "MIT"
+    },
+    {
+      "name": "micromark-util-decode-string",
+      "version": "2.0.1",
+      "license": "MIT"
+    },
+    {
+      "name": "micromark-util-edit-map",
+      "version": "1.0.0",
+      "license": "MIT"
+    },
+    {
+      "name": "micromark-util-html-tag-name",
+      "version": "2.0.1",
+      "license": "MIT"
+    },
+    {
+      "name": "micromark-util-normalize-identifier",
+      "version": "2.0.1",
+      "license": "MIT"
+    },
+    {
+      "name": "micromark-util-resolve-all",
+      "version": "2.0.1",
+      "license": "MIT"
+    },
+    {
+      "name": "micromark-util-subtokenize",
+      "version": "2.1.0",
+      "license": "MIT"
+    },
+    {
+      "name": "micromark",
+      "version": "4.0.3",
+      "license": "MIT"
+    },
+    {
+      "name": "roughjs",
+      "version": "4.6.6",
+      "license": "MIT"
+    },
+    {
+      "name": "stylis",
+      "version": "4.4.0",
+      "license": "MIT"
+    },
+    {
+      "name": "temml",
+      "version": "0.14.1",
+      "license": "MIT"
+    },
+    {
+      "name": "ts-dedent",
+      "version": "2.3.0",
+      "license": "MIT"
+    },
+    {
+      "name": "unist-util-is",
+      "version": "6.0.1",
+      "license": "MIT"
+    },
+    {
+      "name": "unist-util-stringify-position",
+      "version": "4.0.0",
+      "license": "MIT"
+    },
+    {
+      "name": "unist-util-visit-parents",
+      "version": "6.1.0",
+      "license": "MIT"
     }
   ]
 }

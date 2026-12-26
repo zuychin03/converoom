@@ -4,7 +4,7 @@ import { mkdtemp, mkdir, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createRuntime } from '../apps/daemon/src/runtime.js';
-import { createServer, issueBridgeCredential } from '../apps/daemon/src/server.js';
+import { createServer, issueBridgeCredential, snapshot } from '../apps/daemon/src/server.js';
 import { launch, processGone, processStartedAt, run } from '../packages/adapters/src/process.js';
 import { STORE_FILE } from '../packages/store/src/open.js';
 import type { Attempt } from '../packages/workspace/src/index.js';
@@ -168,12 +168,12 @@ it('records by itself the stop of a turn left uncertain once its process is gone
   // The turn ends as a lost connection does, and its session cannot say that its process has stopped. It has not.
   drop();
   await expect.poll(() => turnOf().stopState, soon).toBe('alive');
-  expect(turnOf()).toMatchObject({ status: 'uncertain', error: 'Managed process stop not confirmed' });
+  expect(turnOf()).toMatchObject({ status: 'uncertain', error: 'Converoom could not confirm that its agent has stopped' });
   expect(turnOf()).not.toHaveProperty('sessionStoppedAt');
   expect(copy()).toMatchObject({ status: 'quarantined' });
   expect(copy()).not.toHaveProperty('processStoppedAt');
   await expect.poll(() => part().status, soon).toBe('waiting');
-  expect(part().note).toBe('Managed process stop not confirmed');
+  expect(part().note).toBe('Converoom could not confirm that its agent has stopped');
   await expect(call('attempt_release', { roomId: room.id, attemptId, confirm: true, reason: 'Free the paths' })).rejects.toMatchObject({ code: 'release_refused' });
   // A second room on the same folder is stopped by the paths that copy still reserves.
   const first = room.id, second = await build();
@@ -354,9 +354,9 @@ it('releases the copy of a part that was left out, and of a closed and of a fini
   await expect.poll(() => part().status, soon).toBe('waiting');
   // Its agent may still write to the copy, so the part cannot go on yet, and it is not lost for asking.
   await expect(call('conductor_retry', { roomId: room.id, partId: 'p1' })).rejects.toMatchObject({ code: 'worker_active', status: 409 });
-  expect(part()).toMatchObject({ status: 'waiting', note: 'Managed process stop not confirmed' });
+  expect(part()).toMatchObject({ status: 'waiting', note: 'Converoom could not confirm that its agent has stopped' });
   await call('conductor_retry', { roomId: room.id, partId: 'p1', leaveOut: true });
-  expect(part()).toMatchObject({ status: 'unresolved', note: 'Managed process stop not confirmed. The owner left it out of the result.' });
+  expect(part()).toMatchObject({ status: 'unresolved', note: 'Converoom could not confirm that its agent has stopped. The owner left it out of the result.' });
   await sleep(300);
   expect(copy()).toMatchObject({ status: 'quarantined' });
   await call('stop_confirm', { roomId: room.id, turnId, confirm: true });
@@ -421,10 +421,17 @@ it('finishes pausing a room that a discussion turn held in pausing: by the owner
   await expect(call('stop_confirm', { roomId: room.id, turnId, confirm: true })).rejects.toMatchObject({ code: 'worker_active' });
   expect(await call('managed_stop', { roomId: room.id, turnId })).toEqual({ confirmed: false, status: 'uncertain' });
   expect(current().lifecycle).toBe('paused');
-  expect(turn(turnId)).toMatchObject({ status: 'uncertain', error: 'Managed process stop not confirmed', stopState: 'unknown' });
+  expect(turn(turnId)).toMatchObject({ status: 'uncertain', error: 'Converoom could not confirm that its agent has stopped', stopState: 'unknown' });
   expect(seatOf('cursor').status).toBe('degraded');
+  // The rooms list shows that this room waits for the owner, also while another room or none is open.
+  const unconfirmed = () => {
+    const seen = snapshot(runtime, undefined, 'owner') as { turns: Turn[]; seats: Seat[] };
+    return [seen.turns.map((t) => [t.id, t.stopState]), seen.seats.map((s) => [s.id, s.status])];
+  };
+  expect(unconfirmed()).toEqual([[[turnId, 'unknown']], [[seatOf('cursor').id, 'degraded']]]);
   expect(await call<Turn>('stop_confirm', { roomId: room.id, turnId, confirm: true })).toMatchObject({ stopConfirmed: { how: 'owner', by: 'owner' } });
   expect(seatOf('cursor').status).toBe('idle');
+  expect(unconfirmed()).toEqual([[], []]);
   // The room resumes and its discussion goes on.
   await call('room_resume', { roomId: room.id });
   await stage('approval');

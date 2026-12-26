@@ -318,6 +318,7 @@ export function mountConductor(c: Core, deps: { queueTurn: QueueTurn; cancelTurn
         // Leads reported, live, that a check had only been run by the builder, when Converoom had run it on the combined work.
         (ran.length ? ' Converoom itself ran the plan\'s checks on the combined parts, in its own copy: ' +
           ran.map((c) => c.command + ' ' + c.status).join('; ') + '. Say so under how it was checked.' : '') +
+        (con.branch ? '' : ' No part was accepted, so there is no branch and Converoom ran no checks on a combined result. Say so plainly.') +
         (plan.checks.length ? '' : ' The plan has no checks, so Converoom itself tested nothing. Say so plainly, and if an agent ran tests of its own, say which agent ran them.')) +
       (open.length ? ' These parts were not finished, so say so plainly: ' + open.map((p) => p.title).join('; ') + '.' : '') +
       (bare.length ? ' No agent reviewed these parts' + (plan.checks.length ? '; they were accepted on their checks alone' : '') + ', so say so plainly: ' + bare.join('; ') + '.' : '') +
@@ -342,7 +343,7 @@ export function mountConductor(c: Core, deps: { queueTurn: QueueTurn; cancelTurn
     const plan = store.get<Plan>('plan', String(con.planId))!, written = turn(con.turnIds[0])?.responseEventId;
     const answerSeq = written ? store.events(r.id, Math.max(0, room(r.id).seq - 200), 200).find((e) => e.id === written)?.seq : undefined;
     const result: RoomResult = { id: randomUUID(), roomId: r.id, planId: plan.id, kind: plan.kind, turnId: con.turnIds[0]!, createdAt: Date.now(),
-      unresolved: plan.parts.filter((p) => con.parts[p.id]?.status === 'unresolved').map((p) => p.id), tested: plan.checks.length > 0,
+      unresolved: plan.parts.filter((p) => con.parts[p.id]?.status === 'unresolved').map((p) => p.id), tested: plan.checks.length > 0 && !!extra.branch,
       ...combinedChecks(con, plan), ...(answerSeq ? { answerSeq } : {}), ...extra };
     store.put('result', result.id, result);
     put({ ...con, stage: 'done', turnIds: [] });

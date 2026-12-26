@@ -266,7 +266,7 @@ async function control(request: IncomingMessage, response: ServerResponse) {
   if (request.method === 'POST' && requestUrl.pathname === '/conducted') {
     const o = await body(request) as { stage: string; goal?: string; timerMs?: number; waiting?: boolean; blocked?: string; ask?: boolean; later?: number;
       written?: boolean; people?: boolean; chat?: boolean; wake?: boolean; paused?: boolean; context?: boolean; tool?: boolean; woken?: boolean;
-      stuck?: 'stopping' | 'unconfirmed' | 'stopped'; guest?: boolean; lost?: boolean; newChecks?: boolean; reviewing?: boolean; checking?: boolean };
+      stuck?: 'stopping' | 'unconfirmed' | 'stopped'; guest?: boolean; lost?: boolean; newChecks?: boolean; reviewing?: boolean; checking?: boolean; says?: string };
     const owner = humanIdentity(runtime), store = runtime.core.store, written = o.stage === 'answer' || o.written === true, debating = o.stage.startsWith('debate');
     const call = (name: string, args: ToolArgs, actor: Actor = owner) => runtime.core.dispatch(actor, name, { ...args, clientKey: crypto.randomUUID() }) as Promise<ToolArgs>;
     const folder = written || debating ? undefined : await project({ 'README.md': 'Gallery\n', 'notes.txt': 'Notes\n' });
@@ -349,6 +349,7 @@ async function control(request: IncomingMessage, response: ServerResponse) {
     if (chat) store.append(roomId, 'room.notice', 'runtime', { seatId: con().opener!.seatId, about: 'fixture', text: 'A notice for the chat that opened the room.' });
     store.append(roomId, 'discussion.round', 'runtime', { round: 2, turns: 3 });
     await say(lead, 'Agreed on the variables and the reused control.');
+    if (o.says) await say(codex, o.says);
     // A debate room: round two ends in positions, the lead sums up, the others mark the summary and the lead revises it once.
     // Positions and marks go through the agents' own tools, which take them only during the seat's own turn of that round.
     if (debating) {
@@ -393,7 +394,7 @@ async function control(request: IncomingMessage, response: ServerResponse) {
     }
     if (o.stage === 'discuss') {
       // With `lost`, one agent's turn ended and Converoom cannot tell whether its process has stopped.
-      const ended = o.lost ? turn(codex, 'uncertain', { dispatchBoundaryAt: Date.now() - 72000, error: 'Managed process stop not confirmed', stopState: 'unknown' }) : undefined;
+      const ended = o.lost ? turn(codex, 'uncertain', { dispatchBoundaryAt: Date.now() - 72000, error: 'Converoom could not confirm that its agent has stopped', stopState: 'unknown' }) : undefined;
       store.put('conductor', roomId, { ...con(), stage: 'discuss2', turnIds: [ended ?? turn(codex, 'running'), turn(opencode, 'running')] });
       return done({ turnId: ended });
     }
@@ -453,7 +454,7 @@ async function control(request: IncomingMessage, response: ServerResponse) {
           dependsOn: [], profileId: profile.id }] });
         const at = store.get<Attempt>('attempt', String((await call('task_claim', { roomId, taskId: 'v1-p1', seatId: codex.id })).id))!;
         attemptId = at.id;
-        const error = o.stuck === 'stopped' ? 'The agent stopped answering.' : 'Managed process stop not confirmed';
+        const error = o.stuck === 'stopped' ? 'The agent stopped answering.' : 'Converoom could not confirm that its agent has stopped';
         stuckTurn = turn(codex, o.stuck === 'stopping' ? 'cancelling' : o.stuck === 'unconfirmed' ? 'uncertain' : 'failed', { attemptId: at.id, dispatchBoundaryAt: Date.now() - 72000,
           ...(o.stuck === 'stopping' ? {} : { error }), ...(o.stuck === 'stopped' ? { failure: 'provider_error' } : {}),
           // The runtime marks a turn that ended with its stop unproved: here it cannot tell, so only the owner's word ends it.
@@ -491,6 +492,7 @@ async function control(request: IncomingMessage, response: ServerResponse) {
     store.put('turn', writing, { ...store.get<Turn>('turn', writing)!, responseEventId: posted.id });
     const branch = written ? undefined : 'converoom/' + roomId.slice(0, 4) + '-dark-mode-toggle';
     store.put('result', 'result-' + roomId, { id: 'result-' + roomId, roomId, planId: plan.id, kind: written ? 'answer' : 'build', turnId: writing, createdAt: Date.now(),
+      ...(typeof posted.seq === 'number' ? { answerSeq: posted.seq } : {}),
       unresolved: written ? [] : ['p2'], tested: !written, ...(branch ? { branch, commit: 'fixture',
         checks: [{ command: 'npm ci', status: 'passed', durationMs: 38000 }, { command: 'npm test', status: 'passed', durationMs: 24000 }] } : {}) });
     store.put('conductor', roomId, { ...con(), stage: 'done', turnIds: [], parts, ...(branch ? { branch } : {}) });

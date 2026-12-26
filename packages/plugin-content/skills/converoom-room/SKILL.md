@@ -47,7 +47,7 @@ room_panel shows a room's state and what waits for the owner. It acknowledges no
 
 ## When Converoom started you in a room
 
-Your prompt gives the room ID and your seat ID. Converoom posts your final answer to the room, so do not post it again with room_post.
+Your prompt gives the room ID and your seat ID. Converoom posts your final answer to the room, so do not post it again with room_post. The owner reads it formatted: Markdown with tables, LaTeX formulas, and Mermaid diagrams and charts in ```mermaid blocks. Use one where it shows more than words would.
 
 Discussion, two rounds:
 

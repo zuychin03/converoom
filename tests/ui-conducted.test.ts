@@ -66,15 +66,46 @@ describe('the state of a conducted room', () => {
     for (const lifecycle of ['paused', 'pausing'])
       expect(roomState(state('work', { p1: { status: 'working' } }), room({ lifecycle }), NOW)).toMatchObject({ label: 'Paused', kind: 'paused', stageKind: 'paused', running: false, needs: false });
     for (const lifecycle of ['completed', 'cancelled', 'archived'])
-      expect(roomState(state('done'), room({ lifecycle }), NOW)).toMatchObject({ label: 'Closed', kind: 'closed', ended: true, requests: 0 });
+{
+      expect(roomState(state('done'), room({ lifecycle }), NOW)).toMatchObject({ label: 'Closed', kind: 'closed', stageKind: 'idle', ended: true, requests: 0 });
+      expect(roomState(state('work', { p1: { status: 'waiting', turnId: 't1' } }, { permissions: [ask()] }), room({ lifecycle }), NOW))
+        .toMatchObject({ label: 'Closed', stage: 3, stageKind: 'idle', requests: 0, needs: false });
+    }
   });
   it('adds pending requests to a working room in the needs colour, and leaves out expired ones', () => {
     const working = { p1: { status: 'working', turnId: 't1' } };
     expect(word(state('work', working, { permissions: [ask()] }))).toEqual({ kind: 'needs', label: 'Building · 1 request' });
     expect(word(state('work', working, { permissions: [ask(), ask({ id: 'q2' })] }))).toEqual({ kind: 'needs', label: 'Building · 2 requests' });
     expect(word(state('work', working, { permissions: [ask({ expiresAt: NOW - 1 }), ask({ id: 'q3', roomId: 'other' })] }))).toEqual({ kind: 'live', label: 'Building' });
-    expect(word(state('approval', {}, { permissions: [ask()] }))).toEqual({ kind: 'needs', label: 'Needs you' });
+    // A room that needs the owner, or that they paused, counts them as well. A closed room has none.
+    expect(word(state('approval', {}, { permissions: [ask()] }))).toEqual({ kind: 'needs', label: 'Needs you · 1 request' });
+    expect(word(state('work', working, { permissions: [ask()] }), room({ lifecycle: 'paused' }))).toEqual({ kind: 'needs', label: 'Paused · 1 request' });
     expect(roomState(state('discuss1', {}, { permissions: [ask()] }), room(), NOW)).toMatchObject({ label: 'Discussing', requests: 1, needs: true });
+  });
+  it('counts a person who waits to be let in as a request, also in a room that is paused or done', () => {
+    const working = { p1: { status: 'working', turnId: 't1' } };
+    const members = (over: Record<string, unknown> = {}) => [{ id: 'm1', roomId: 'r1', ownerId: 'mira', status: 'pending', pendingExpiresAt: NOW + 1, ...over }];
+    expect(word(state('work', working, { members: members() }))).toEqual({ kind: 'needs', label: 'Building · 1 request' });
+    expect(word(state('work', working, { members: members(), permissions: [ask()] }))).toEqual({ kind: 'needs', label: 'Building · 2 requests' });
+    expect(word(state('work', working, { members: members() }), room({ lifecycle: 'paused' }))).toEqual({ kind: 'needs', label: 'Paused · 1 request' });
+    expect(word(state('done', {}, { members: members() }))).toEqual({ kind: 'needs', label: 'Ready to review · 1 request' });
+    expect(word(state('approval', {}, { members: members() }))).toEqual({ kind: 'needs', label: 'Needs you · 1 request' });
+    // Nobody joins a closed room.
+    expect(roomState(state('work', working, { members: members() }), room({ lifecycle: 'completed' }), NOW)).toMatchObject({ label: 'Closed', requests: 0, needs: false });
+    for (const over of [{ pendingExpiresAt: NOW }, { status: 'active' }, { roomId: 'other' }]) expect(word(state('work', working, { members: members(over) }))).toEqual({ kind: 'live', label: 'Building' });
+  });
+  it('counts an agent whose stop waits for the owner, also in a closed room, and a step that waits in a paused one', () => {
+    const turn = (over: Record<string, unknown>) => ({ id: 't9', roomId: 'r1', seatId: 's2', status: 'uncertain', ...over });
+    const at = (turns: unknown[], stage = 'discuss1', parts = {}, lifecycle = 'active', over = {}) => word(state(stage, parts, { turns, ...over }), room({ lifecycle })).label;
+    expect(['alive', 'unknown', 'checking', undefined].map((stopState) => at([turn({ stopState })]))).toEqual(['Discussing · 1 request', 'Discussing · 1 request', 'Discussing', 'Discussing']);
+    const slow = [turn({ status: 'cancelling' })];
+    expect([at(slow), at(slow, 'discuss1', {}, 'active', { seats: seats.map((s) => (s.id === 's2' ? { ...s, status: 'degraded' } : s)) })]).toEqual(['Discussing', 'Discussing · 1 request']);
+    // A part that waits for its agent's stop is one thing, not two. In a paused room, which reads Paused, it is the request.
+    const waits = { p1: { status: 'waiting', turnId: 't9' } }, unknown = [turn({ stopState: 'unknown' })];
+    expect([at(unknown, 'work', waits), at(unknown, 'work', waits, 'paused'), at([], 'work', waits, 'paused')]).toEqual(['Needs you', 'Paused · 1 request', 'Paused · 1 request']);
+    // The part is done and its agent is not: also once the room was closed, where nothing else waits.
+    const left = { p1: { status: 'unresolved', turnId: 't9' } };
+    expect([at(unknown, 'done', left), at(unknown, 'work', waits, 'cancelled'), at([], 'work', waits, 'cancelled')]).toEqual(['Ready to review · 1 request', 'Closed · 1 request', 'Closed']);
   });
   it('falls back to the room phase for a room whose conductor is not in the snapshot', () => {
     const phases = ['deliberation', 'decision_proposed', 'owner_review', 'execution', 'verification', 'handoff'];
@@ -91,15 +122,24 @@ describe('the state of a conducted room', () => {
     expect([needsCount(s, NOW), needsCount(s, NOW, 'r2'), needsCount(s, NOW, 'r1')]).toEqual([2, 1, 2]);
     expect([backLabel(0, true), backLabel(1, true), backLabel(2, true), backLabel(1, false), backLabel(2, false)]).toEqual([
       'All rooms', 'All rooms. 1 other room needs you', 'All rooms. 2 other rooms need you', 'All rooms. 1 room needs you', 'All rooms. 2 rooms need you']);
+    expect([backLabel(0, false, 1), backLabel(1, true, 2)]).toEqual(['All rooms. 1 request from other people\'s rooms needs you',
+      'All rooms. 1 other room needs you. 2 requests from other people\'s rooms need you']);
   });
   it('asks before closing in words that fit the stage', () => {
     const q = (stage: string, parts = {}, p = plan(), result?: Record<string, unknown>) => closeQuestion(roomState(state(stage, parts), room(), NOW), p, result);
-    expect(q('discuss1')).toBe('Stop the agents and close this room? No plan is made.');
+    expect(q('discuss1')).toBe('Stop the agents and close this room? No plan will be made.');
     expect(q('approval')).toBe('Close this room? Nothing has been built.');
-    expect(q('work', { p1: { status: 'working' } })).toBe('Stop the agents and close this room? No branch is made.');
-    expect(q('work', { p1: { status: 'working' } }, plan({ kind: 'answer' }))).toBe('Stop the agents and close this room? No answer is written.');
+    expect(q('approval', {}, plan({ kind: 'answer' }))).toBe('Close this room? No answer will be written.');
+    expect(q('work', { p1: { status: 'working' } })).toBe('Stop the agents and close this room? No branch will be made.');
+    expect(q('work', { p1: { status: 'working' } }, plan({ kind: 'answer' }))).toBe('Stop the agents and close this room? No answer will be written.');
     expect(q('done', {}, plan(), { branch: 'converoom/x' })).toBe('Close this room? The branch stays in your project.');
     expect(q('done', {}, plan({ kind: 'answer' }), {})).toBe('Close this room?');
+    // Changes asked for after a result are not made. The question says so, and that the last result stays.
+    const again = (stage: string, kind: string, result: Record<string, unknown>) =>
+      closeQuestion(roomState(state(stage, {}, { plans: [plan({ kind, status: 'approved' })] }), room(), NOW), plan({ kind }), result);
+    expect(again('work', 'build', { branch: 'converoom/x' })).toBe('Stop the agents and close this room? No new branch will be made. The branch converoom/x stays in your project.');
+    expect(again('plan', 'build', {})).toBe('Stop the agents and close this room? No new branch will be made. The last result stays in this room.');
+    expect(again('work', 'answer', {})).toBe('Stop the agents and close this room? No new answer will be written. The last result stays in this room.');
   });
   it('writes a timer as minutes and seconds, with hours once there are any', () => {
     expect([clock(-5), clock(999), clock(72000), clock(761000), clock(3600000), clock(3725000)]).toEqual(['00:00', '00:00', '01:12', '12:41', '1:00:00', '1:02:05']);
@@ -111,7 +151,7 @@ describe('the state of a conducted room', () => {
       .toEqual([[0, 'Discussing', 1], [0, 'Discussing', 2], [0, 'Discussing', 2]]);
     expect(at('discuss1', { resultType: 'debate', discussionRounds: 0 }).rounds).toBe(2);
     expect([stageAbout(0, 'build', false, 0), stageAbout(1, 'answer', false, 0), stageAbout(0, 'build', false, 1), stageAbout(1, 'build', false, 1), stageAbout(0, 'build')])
-      .toEqual(['Skipped: this room was started with no discussion.', 'The lead reads the project and writes the plan on its own.', 'Every agent writes its view once.',
+      .toEqual(['Skipped: this room was started with no discussion.', 'The lead writes the plan on its own.', 'Every agent writes its view once.',
         'The lead turns the discussion into a plan.', 'Every agent writes its view, then answers the others once.']);
     expect(stageAbout(0, 'debate', false, 0)).toBe('Every agent writes its own view first.');
     expect(emptyDraft(null).rounds).toBe(2);
@@ -134,6 +174,12 @@ describe('the room page', () => {
       { id: 's3', name: 'OpenCode', lead: false, about: 'Default model and effort.', mark: 'needs' }]);
     const asking = state('work', { p1: { status: 'working', turnId: 't1' } }, { turns: [{ id: 't1', roomId: 'r1', seatId: 's2', status: 'running' }], permissions: [ask()] });
     expect(teamOf(asking, room(), NOW)[1]).toMatchObject({ mark: 'needs' });
+    // An agent waits for the owner while its stop does. One that is queued in a paused room is not at work.
+    const marks = (turn: Record<string, unknown>, lifecycle = 'active') => teamOf(state('discuss1', {}, { turns: [{ id: 't1', roomId: 'r1', seatId: 's2', ...turn }] }), room({ lifecycle }), NOW)[1]!.mark;
+    expect([marks({ status: 'uncertain', stopState: 'unknown' }), marks({ status: 'queued' }), marks({ status: 'queued' }, 'paused'), marks({ status: 'running' }, 'paused')]).toEqual(['needs', 'live', undefined, 'live']);
+    // The lead writes what the room delivers.
+    expect(['build', 'answer', 'debate'].map((resultType) => teamOf(state('discuss1'), room({ resultType }), NOW)[0]!.about.replace('Model opus, effort high. ', '')))
+      .toEqual(['Leads: writes the plan and the result summary.', 'Leads: writes the plan and the answer.', 'Leads: writes the summary.']);
     expect(writing(s, 'r1')).toEqual([{ id: 't1', label: 'Codex is writing', since: NOW - 5000 }]);
   });
   it('reads the discussion as the agents\' messages of both rounds, up to the plan', () => {
@@ -147,6 +193,10 @@ describe('the room page', () => {
     expect(talkMeta(talk)).toBe('3 messages · 2 rounds');
     expect(discussion(snap({ events: events.slice(0, 3) }), 'r1')).toMatchObject({ rounds: 1, entries: [{ seq: 3 }] });
     expect(discussion(snap({}), 'r1')).toEqual({ entries: [], rounds: 0 });
+    // Under it, each agent at work or about to be. A paused room starts no turn that waits, so there only the one at work is named.
+    const turns = [{ id: 't1', roomId: 'r1', seatId: 's1', status: 'running', startedAt: 5 }, { id: 't2', roomId: 'r1', seatId: 's2', status: 'queued' }];
+    const named = (lifecycle: string) => writing(snap({ rooms: [room({ lifecycle })], turns }), 'r1').map((t) => t.label);
+    expect([named('active'), named('pausing'), named('paused')]).toEqual([['Claude Code is writing', 'Codex is starting'], ['Claude Code is writing'], ['Claude Code is writing']]);
   });
   it('says beside each message and on each part how long its turn ran and the tokens its vendor reported, and estimates nothing', () => {
     const event = (seq: number, type: string, data: Record<string, unknown>) => ({ id: 'e' + seq, roomId: 'r1', seq, type, at: seq * 1000, data });
@@ -191,13 +241,24 @@ describe('the room page', () => {
           ...(status === 'uncertain' && stopState ? { stopState } : {}) })) });
       return partViews(s, room({ lifecycle }), s.plans[0]!, s.conductors[0], NOW).map((v) => [v.label, v.kind]);
     };
-    expect(rows('completed', 'completed')).toEqual([['Stopped', 'idle'], ['Stopped', 'idle'], ['Stopped', 'idle']]);
-    expect(rows('running', 'running')).toEqual([['Stopped', 'idle'], ['In review', 'live'], ['Building', 'live']]);
+    expect(rows('completed', 'completed')).toEqual([['Stopped', 'closed'], ['Stopped', 'closed'], ['Stopped', 'closed']]);
+    expect(rows('running', 'running')).toEqual([['Stopped', 'closed'], ['In review', 'live'], ['Building', 'live']]);
     expect(rows('completed', 'completed', 'paused')).toEqual([['Paused', 'paused'], ['Paused', 'paused'], ['Paused', 'paused']]);
     // An agent whose stop is not confirmed may still be at work, so its part says that. While Converoom finds out, nothing is asked of the owner.
     for (const lifecycle of ['active', 'paused']) for (const [stopState, kind] of [['alive', 'needs'], ['unknown', 'needs'], ['checking', 'idle']])
       expect(rows('uncertain', 'uncertain', lifecycle, stopState).slice(1), lifecycle + ' ' + stopState).toEqual([['Stop not confirmed', kind], ['Stop not confirmed', kind]]);
-    expect(rows('uncertain', 'uncertain').slice(1)).toEqual([['Stopped', 'idle'], ['Stopped', 'idle']]);
+    expect(rows('uncertain', 'uncertain').slice(1)).toEqual([['Stopped', 'closed'], ['Stopped', 'closed']]);
+    // A closed room goes no further. A part whose agent is still ending its turn says so until it has.
+    expect(rows('completed', 'completed', 'completed')).toEqual([['Stopped', 'closed'], ['Stopped', 'closed'], ['Stopped', 'closed']]);
+    expect(rows('cancelling', 'running', 'cancelled')).toEqual([['Stopped', 'closed'], ['Stopping', 'live'], ['Stopping', 'live']]);
+    const shut = state('work', { p1: { status: 'accepted' }, p2: { status: 'waiting', turnId: 't1' }, p3: { status: 'pending' } }, { permissions: [ask()] });
+    const atRest = partViews(shut, room({ lifecycle: 'completed' }), shut.plans[0]!, shut.conductors[0], NOW);
+    expect(atRest.map((v) => [v.label, v.kind])).toEqual([['Accepted', 'ok'], ['Stopped', 'closed'], ['Not started', 'idle']]);
+    expect(partsMeta(atRest, false)).toBe('1 of 3 accepted');
+    // After a request for changes the room holds nothing about the last plan's parts. They are left out, not shown as not started.
+    const again = state('plan', {}, { plans: [plan({ status: 'approved' })] });
+    for (const lifecycle of ['active', 'cancelled']) expect(partViews(again, room({ lifecycle }), again.plans[0]!, again.conductors[0], NOW)).toEqual([]);
+    expect(partViews(again, room({ lifecycle: 'cancelled' }), plan({ status: 'proposed' }), again.conductors[0], NOW).map((v) => v.label)).toEqual(['Not started', 'Not started', 'Not started']);
     // R41: the owner may stop a review under way, once, and not while the room is paused; a part whose review was stopped says so.
     const reviewing = state('work', { p1: { status: 'reviewing', reworks: 0, reviewTurnId: 't9' }, p2: { status: 'accepted', reworks: 0, review: 'none', unreviewed: true, reviewSkipped: true } },
       { turns: [{ id: 't9', roomId: 'r1', seatId: 's2', status: 'running', startedAt: NOW - 1000 }] });
@@ -275,7 +336,7 @@ describe('the room page', () => {
     const command = ask({ scope: { turnId: 't9', product: 'codex', request: { method: 'item/commandExecution/requestApproval', command: ['git', 'push'], cwd: 'C:\\x' } } });
     expect(view(command)).toMatchObject({ title: 'An agent asks to run a command', scope: 'git push', why: '', from: '', after: 'An agent continues without it.' });
     const tool = ask({ scope: { turnId: 't1', product: 'codex', request: { toolCall: { kind: 'other', name: 'mcp_mail_send', title: 'Send the release notes' } } } });
-    expect(view(tool)).toMatchObject({ title: 'Codex asks to use mcp_mail_send', scope: 'Send the release notes', why: '' });
+    expect(view(tool)).toMatchObject({ title: 'Codex asks to use mcp_mail_send', scope: 'mcp_mail_send', why: 'Send the release notes' });
     // A chat's request to be woken names its seat and session; the sentence it carries is its reason.
     const attach = ask({ action: 'seat_attach', summary: 'Let Converoom wake the session', scope: { seatId: 's2', bridge: 'claude', sessionId: 'sess-1' } });
     expect(view(attach)).toEqual({ id: 'q1', title: 'Codex asks to be woken', scope: 'Claude Code session sess-1', why: 'Let Converoom wake the session', from: '',
@@ -298,6 +359,11 @@ describe('the room page', () => {
       checks: [{ command: 'npm ci', passed: true, time: '38 s' }, { command: 'npm test', passed: false, time: '' }] });
     expect(resultView(s, room(), { ...result, kind: 'answer', branch: undefined, checks: undefined, tested: false }, s.plans[0], s.conductors[0]))
       .toMatchObject({ branch: '', checks: [], manifestIds: [], tested: false });
+    // An answer older than the events the page is sent comes with its result.
+    expect(resultView({ ...s, events: [] }, room(), { ...result, text: 'It has a theme setting.\n\nLeft out: the grid.' }, s.plans[0], s.conductors[0]))
+      .toMatchObject({ summary: ['It has a theme setting.', 'Left out: the grid.'], text: 'It has a theme setting.\n\nLeft out: the grid.' });
+    // No part was accepted, so nothing was put together to test. An older record still says it was.
+    expect(resultView(s, room(), { ...result, branch: undefined, checks: undefined }, s.plans[0], s.conductors[0])).toMatchObject({ branch: '', checks: [], tested: false });
   });
   it('joins the parts\' changes into one list, keeping a shared file\'s first and last version', () => {
     const merged = mergeDiffs([
@@ -316,11 +382,14 @@ describe('new room and settings', () => {
       { product: 'cursor', ready: false, label: 'Cursor (sign in needed)' }, { product: 'grok', ready: false, label: 'Grok Build (not installed)' },
       { product: 'kiro', ready: false, label: 'Kiro (not connected)' }]);
     expect(suggestedTeam(discovery)).toEqual([{ product: 'claude', model: '', effort: '' }, { product: 'codex', model: '', effort: '' }]);
-    expect(teamNote(discovery)).toBe('Cursor needs a sign-in');
-    expect(teamNote({ harnesses: [harness('cursor', 'needs_login'), harness('kiro', 'needs_login'), harness('grok', 'needs_login')] })).toBe('Cursor, Kiro and Grok Build need a sign-in');
-    expect(teamNote({ harnesses: [harness('claude', 'ready_managed'), harness('codex', 'ready_managed')] })).toBe('');
-    expect(teamNote({ harnesses: [harness('claude', 'ready_managed')] })).toBe('A room needs two ready agents');
-    expect([teamNote(null), agentChoices(null), emptyDraft(null).team]).toEqual(['Agents are not checked yet', [], []]);
+    // An agent that is not ready is named when it is in the team, or when a team cannot be made without it.
+    const seat = (product: string) => ({ product, model: '', effort: '' });
+    expect(teamNote(discovery, suggestedTeam(discovery))).toBe('');
+    expect(teamNote(discovery, [seat('claude'), seat('cursor')])).toBe('Cursor needs a sign-in');
+    expect(teamNote(discovery, [seat('claude'), seat('kiro')])).toBe('Kiro is not connected');
+    expect(teamNote({ harnesses: [harness('cursor', 'needs_login'), harness('kiro', 'needs_login'), harness('grok', 'needs_login')] }, [])).toBe('Cursor, Kiro and Grok Build need a sign-in');
+    expect(teamNote({ harnesses: [harness('claude', 'ready_managed')] }, [seat('claude')])).toBe('A room needs two ready agents');
+    expect([teamNote(null, []), agentChoices(null), emptyDraft(null).team]).toEqual(['Agents are not checked yet', [], []]);
   });
   it('builds the room_open arguments from the form', () => {
     const draft = { ...emptyDraft(discovery), goal: '  Add dark mode  ', folder: ' C:\\Projects\\gallery ', lead: 1, timerMs: 900000,
@@ -343,9 +412,10 @@ describe('new room and settings', () => {
   });
   it('lists the agents with their readiness and the limits a new room starts with', () => {
     expect(agentRows(discovery).map((a) => [a.name, a.version, a.label, a.kind, a.signIn, a.update])).toEqual([
-      ['Claude Code', '2.4.1', 'Ready', 'ok', false, true], ['Codex', '', 'Ready', 'ok', false, true], ['Cursor', '3.1.0', 'Sign in needed', 'warn', false, false],
+      ['Claude Code', '2.4.1', 'Ready', 'ok', false, true], ['Codex', '', 'Ready', 'ok', false, true], ['Cursor', '3.1.0', 'Sign in needed', 'warn', true, false],
       ['Grok Build', '', 'Not installed', 'idle', false, false], ['Kiro', '', 'Not connected', 'warn', false, false]]);
-    expect(agentRows({ harnesses: [harness('codex', 'needs_login')] })[0]).toMatchObject({ signIn: true });
+    // Antigravity has no command for it: its own program asks when it starts. Converoom knows none for Kiro.
+    expect(agentRows({ harnesses: ['codex', 'antigravity', 'kiro'].map((product) => harness(product, 'needs_login')) }).map((a) => a.signIn)).toEqual([true, true, false]);
     expect(limitsOf(snap({}))).toEqual({ maxTurnMs: 3600000, maxRequestMs: 120000, maxReworks: 2, maxDurationMs: null });
     expect(limitsOf(snap({ preferences: [{ id: 'o', maxTurnMs: 1800000, maxRequestMs: 600000, maxReworks: 0, maxDurationMs: 7200000 }] })))
       .toEqual({ maxTurnMs: 1800000, maxRequestMs: 600000, maxReworks: 0, maxDurationMs: 7200000 });
@@ -396,7 +466,8 @@ describe('sharing, the owner\'s side', () => {
         { id: 'x2', seatId: 'x2', ownerId: 'o-Mira', status: 'active', maxTurns: 1, maxTurnMs: 90000, allowedSenderOwnerIds: [] },
         { id: 'x4', seatId: 'x4', ownerId: 'o-Gone', status: 'revoked', maxTurns: 3, maxTurnMs: 60000, allowedSenderOwnerIds: ['me'] }],
       invitations: [{ id: 'i1', roomId: 'r1', displayName: 'Lena', role: 'observer', status: 'available', expiresAt: NOW + 5000 },
-        { id: 'i2', roomId: 'r1', displayName: 'Mira', role: 'participant', status: 'available', expiresAt: NOW + 5000, recoverMemberId: 'Mira' },
+        { id: 'i2', roomId: 'r1', displayName: 'Mira', role: 'participant', status: 'available', expiresAt: NOW + 5000, recoverMemberId: 'Mira', expectedGeneration: 1 },
+        { id: 'i5', roomId: 'r1', displayName: 'Gone', role: 'participant', status: 'available', expiresAt: NOW + 5000, recoverMemberId: 'Gone', expectedGeneration: 2 },
         { id: 'i3', roomId: 'r1', displayName: 'Old', role: 'participant', status: 'available', expiresAt: NOW - 1 }, { id: 'i4', roomId: 'r1', displayName: 'Used', status: 'redeemed', expiresAt: NOW + 5000 }],
       sharedArtefacts: [{ id: 'a1', roomId: 'r1', ownerId: 'me', name: 'review.md', bytes: 44, digest: 'abc' }, { id: 'a2', roomId: 'r1', ownerId: 'o-Mira', name: 'notes.txt', bytes: 1, digest: 'def' }] });
     const view = peopleOf(s, shared, NOW);
@@ -408,8 +479,13 @@ describe('sharing, the owner\'s side', () => {
     expect(view.people[3]!.seats).toEqual([{ id: 'x4', name: 'Old seat', consent: 'No standing consent' }]);
     expect(view.invitations).toEqual([{ id: 'i1', name: 'Lena', role: 'Observer', expiresAt: NOW + 5000, recovery: false },
       { id: 'i2', name: 'Mira', role: 'Participant', expiresAt: NOW + 5000, recovery: true }]);
-    expect(view.artefacts).toEqual([{ id: 'a1', name: 'review.md', by: 'You', size: '44 bytes', digest: 'abc' }, { id: 'a2', name: 'notes.txt', by: 'Mira', size: '1 byte', digest: 'def' }]);
-    expect([view.shared, view.meta]).toEqual([true, '3 people · 2 invitations · 2 artefacts']);
+    expect(view.artefacts.map(({ file, by }) => [file.id, file.name, by])).toEqual([['a1', 'review.md', 'You'], ['a2', 'notes.txt', 'Mira']]);
+    expect([view.shared, view.waiting, view.meta]).toEqual([true, 1, '3 people · 2 invitations · 2 files']);
+    // Nobody joins a closed room, so none of its codes works and nobody waits to be let in.
+    const after = peopleOf(s, { ...shared, lifecycle: 'completed' }, NOW);
+    expect(after.people.map((p) => [p.name, p.kind, p.label, p.pending])).toEqual([['Mira', 'ok', 'Active', false], ['Tomas', 'idle', 'Not confirmed', false],
+      ['Late', 'idle', 'Not confirmed', false], ['Gone', 'closed', 'Removed', false]]);
+    expect([after.invitations, after.waiting, after.meta]).toEqual([[], 0, '3 people · 2 files']);
     expect(removeQuestion('Mira')).toBe('Remove Mira from this room? Work their agents have running stays uncertain until their machine confirms it stopped.');
   });
   it('counts a room as shared once it has another member or any invitation, and not before', () => {
@@ -433,20 +509,25 @@ describe('sharing, the owner\'s side', () => {
     const views = connectionViews(s, NOW);
     expect(views.map((c) => [c.code, c.agent, c.label, c.kind, c.managed, c.budget, c.canEnable, c.canRefresh])).toEqual([
       ['A1B2', 'Codex', 'Connected', 'ok', false, '', true, true], ['B2C3', 'Claude Code', 'Connected', 'ok', true, '5 turns · 120 s each', false, true],
-      ['C3D4', 'Codex', 'Uncertain', 'warn', false, '', false, false], ['D4E5', 'Codex', 'Not approved yet', 'warn', false, '', false, false],
+      ['C3D4', 'Codex', 'Interrupted', 'warn', false, '', false, false], ['D4E5', 'Codex', 'Not approved yet', 'warn', false, '', false, false],
       ['E5F6', 'word', 'Disconnected', 'warn', false, '', false, true]]);
     expect(views.map((c) => c.command)).toEqual(['converoom connect codex --remote-connection a1b2-chat', '', '', '', '']);
     expect(views[0]).toMatchObject({ origin: 'https://room.example', room: 'far-a1b2-chat', requests: [] });
     expect(views[1]!.proposals.map((p) => [p.id, p.label, p.kind, p.pending, p.budget, p.from])).toEqual([['p1', 'Needs you', 'needs', true, 'up to 45 s', 'far-owner'],
-      ['p3', 'Running', 'live', false, 'up to 45 s', 'far-owner'], ['p5', 'Uncertain', 'warn', false, 'up to 45 s', 'far-owner']]);
+      ['p3', 'Running', 'live', false, 'up to 45 s', 'far-owner'], ['p5', 'Interrupted', 'warn', false, 'up to 45 s', 'far-owner']]);
     // The start of an accepted turn, and what the agent asks for while one runs, each with what it is about.
     expect(views[1]!.requests.map((p) => [p.id, p.subject, p.title, p.scope, p.why, p.after, p.permission.id])).toEqual([
-      ['run', 'Turn', 'Run the accepted turn', 'Compare the caches', '', 'the request ends.', 'run'],
+      ['run', 'Turn', 'Claude Code asks to run this turn', 'Compare the caches', '', 'the request ends.', 'run'],
       ['tool', 'Request', 'Claude Code asks to read', 'C:\\Projects\\design-tokens\\colours.json', 'Read the colour tokens', 'Claude Code continues without this file.', 'tool']]);
     expect(views[1]!.requests[1]).not.toHaveProperty('remember');
     expect(requestPrompt({ action: 'seat_attach', summary: 'Wake the session', scope: {} })).toBe('Wake the session');
     expect([connectionsNeed(views), connectionsNeed([]), budgetLine(1, 1000)]).toEqual([4, 0, '1 turn · 1 s each']);
     expect(disconnectQuestion(views[1]!)).toMatch(/^Disconnect Claude Code from this room\? Its credentials are removed from this computer\./);
+    // A room Converoom runs waits one minute for the turn to start, and longer only while it is paused. After that no time is named.
+    const ends = (age: number, over: Record<string, unknown> = {}) => connectionViews(parseSnapshot({
+      remoteConnections: [connection('b2c3-managed', { mode: 'managed', room: { lifecycle: 'active', conducted: { stage: 'work' }, ...over } })],
+      remoteProposals: [proposal('p1', 'pending', { createdAt: NOW - age })] }), NOW)[0]!.proposals.map((p) => p.deadline - NOW);
+    expect([ends(20000), ends(70000), ends(70000, { lifecycle: 'paused' }), ends(70000, { conducted: undefined })]).toEqual([[40000], [-NOW], [9000], [9000]]);
   });
 });
 
@@ -501,13 +582,13 @@ describe('a context import that waits for the owner', () => {
   });
   it('shows who asks, what would be shared and who could read it, and is decided by the command the old Approvals view sent', () => {
     const s = snap({});
-    expect(contextView(s, request())).toEqual({ id: 'c1', command: 'session_context_decide', title: 'Codex asks to import context', name: 'Agent notes', summary: 'Cache decisions',
-      from: 'From Codex · 2.0 KiB · digest abcdef0123456789', reach: 'Once approved, agents in this room can read the excerpt and attach it with @.', until: NOW + 60000 });
-    expect(contextView(s, request({ shared: true, seatId: 'gone', bytes: 12 }))).toMatchObject({ title: 'An agent asks to import context', from: 'From Codex · 12 bytes · digest abcdef0123456789',
-      reach: 'This room is shared: once approved, the other owners in it can read the excerpt and summary.' });
+    expect(contextView(s, request())).toEqual({ id: 'c1', command: 'session_context_decide', title: 'Codex asks to share an earlier conversation', name: 'Agent notes', summary: 'Cache decisions',
+      from: 'From Codex · 2.0 KiB', reach: 'Once approved, agents in this room can read the excerpt and attach it with @.', until: NOW + 60000 });
+    expect(contextView(s, request({ shared: true, seatId: 'gone', bytes: 12 }))).toMatchObject({ title: 'An agent asks to share an earlier conversation', from: 'From Codex · 12 bytes',
+      reach: 'This room is shared: once approved, everyone in it can read the excerpt and summary.' });
     const far = request({ roomId: undefined, connectionId: 'conn', destination: 'shared room at https://room.example', shared: true });
-    expect(contextView(s, far, 'Claude Code')).toMatchObject({ command: 'remote_context_decide', title: 'Claude Code asks to import context',
-      reach: 'Once approved, the other owners in the shared room at https://room.example can read the excerpt and summary.' });
+    expect(contextView(s, far, 'Claude Code')).toMatchObject({ command: 'remote_context_decide', title: 'Claude Code asks to share an earlier conversation',
+      reach: 'Once approved, everyone in the shared room at https://room.example can read the excerpt and summary.' });
   });
   it('lists a connection\'s own context requests under it and counts them', () => {
     const s = parseSnapshot({ remoteConnections: [{ id: 'conn', product: 'codex', mode: 'polling', status: 'connected' }, { id: 'quiet', product: 'claude', mode: 'polling', status: 'connected' }],
@@ -560,10 +641,10 @@ describe('what the owner keeps when the old views go', () => {
   it('offers to release a copy only once the engine would, and says when an unconfirmed stop keeps it reserved', () => {
     const turn = (over: Record<string, unknown> = {}) => ({ id: 't1', roomId: 'r1', seatId: 's2', attemptId: 'a1', status: 'failed', dispatchBoundaryAt: 100, ...over });
     const attempt = (over: Record<string, unknown> = {}) => ({ id: 'a1', roomId: 'r1', status: 'quarantined', ...over });
-    const waits = { status: 'waiting', turnId: 't1', attemptId: 'a1', note: 'Managed process stop not confirmed' };
+    const waits = { status: 'waiting', turnId: 't1', attemptId: 'a1', note: 'Converoom could not confirm that its agent has stopped' };
     // The turn ended and the stop was never confirmed: the copy stays reserved, and only the owner's own word ends it.
     const lost = view(waits, { turns: [turn({ status: 'uncertain' })], attempts: [attempt()] });
-    expect(lost).toMatchObject({ label: 'Needs you', waiting: true, note: 'Managed process stop not confirmed', confirm: 't1', stopSeat: 's2', held: true });
+    expect(lost).toMatchObject({ label: 'Needs you', waiting: true, note: 'Converoom could not confirm that its agent has stopped', confirm: 't1', stopSeat: 's2', held: true });
     expect([lost.release, lost.stop, lost.checking]).toEqual([undefined, undefined, undefined]);
     // The stop was recorded after the agent was last started: the engine releases it.
     const stopped = view(waits, { turns: [turn()], attempts: [attempt({ processStoppedAt: 200 })] });
@@ -595,7 +676,7 @@ describe('what the owner keeps when the old views go', () => {
   });
   it('tells a stop Converoom can still make from one only the owner can confirm, by what the turn says of its stop', () => {
     const turn = (over: Record<string, unknown> = {}) => ({ id: 't1', roomId: 'r1', seatId: 's2', attemptId: 'a1', status: 'uncertain', dispatchBoundaryAt: 100, ...over });
-    const waits = { status: 'waiting', turnId: 't1', attemptId: 'a1', note: 'Managed process stop not confirmed' }, attempts = [{ id: 'a1', roomId: 'r1', status: 'quarantined' }];
+    const waits = { status: 'waiting', turnId: 't1', attemptId: 'a1', note: 'Converoom could not confirm that its agent has stopped' }, attempts = [{ id: 'a1', roomId: 'r1', status: 'quarantined' }];
     const of = (stopState: string) => { const v = view(waits, { turns: [turn({ stopState })], attempts }); return [v.stop, v.confirm, v.checking, v.stopSeat, v.held]; };
     // Converoom still holds the process, is still finding out, or cannot tell.
     expect([of('alive'), of('checking'), of('unknown')]).toEqual([['t1', undefined, undefined, 's2', true], [undefined, undefined, true, 's2', true], [undefined, 't1', undefined, 's2', true]]);
@@ -618,9 +699,9 @@ describe('what the owner keeps when the old views go', () => {
     // A turn of a part, as its builder or its reviewer, is said on that part's row.
     const conductor = con('work', { parts: { p1: { status: 'waiting', turnId: 't8', reviewTurnId: 't9' } } });
     expect(unstopped(s, 'r1', conductor)).toEqual([
-      { id: 't1', name: 'Codex', label: 'Codex has not confirmed its stop', stop: false, confirm: true },
-      { id: 't2', name: 'Claude Code', label: 'Claude Code has not confirmed its stop', stop: true, confirm: false },
-      { id: 't3', name: 'OpenCode', label: 'OpenCode has not confirmed its stop', stop: true, confirm: false },
+      { id: 't1', name: 'Codex', label: 'Converoom cannot tell whether Codex has stopped', stop: false, confirm: true },
+      { id: 't2', name: 'Claude Code', label: 'Claude Code has not stopped yet', stop: true, confirm: false },
+      { id: 't3', name: 'OpenCode', label: 'OpenCode has not stopped yet', stop: true, confirm: false },
       { id: 't4', name: 'Codex', label: 'Converoom is checking whether Codex has stopped', stop: false, confirm: false }]);
     expect(unstopped(s, 'r1', undefined).map((line) => line.id)).toEqual(['t1', 't2', 't3', 't4', 't8', 't9']);
     expect(unstopped(snap({}), 'r1', conductor)).toEqual([]);
@@ -635,8 +716,9 @@ describe('what the owner keeps when the old views go', () => {
   it('reads a running room\'s three limits and writes them as policy_update takes them', () => {
     expect(roomLimits(room({ policy: { maxTurnMs: 5400000, maxRequestMs: 600000, maxDurationMs: 7200000, maxReworks: 2 } }))).toEqual({ turn: 90, request: 10, maxDurationMs: 7200000 });
     expect(roomLimits(room())).toEqual({ turn: 60, request: 2, maxDurationMs: null });
-    expect(limitsPolicy({ turn: 90, request: 5 }, 7200000)).toEqual({ maxTurnMs: 5400000, maxRequestMs: 300000, maxDurationMs: 7200000 });
-    expect(limitsPolicy({ turn: 45, request: 2 }, null)).toEqual({ maxTurnMs: 2700000, maxRequestMs: 120000, maxDurationMs: null });
+    expect(limitsPolicy({ turn: 90, request: 5, maxDurationMs: 7200000 })).toEqual({ maxTurnMs: 5400000, maxRequestMs: 300000, maxDurationMs: 7200000 });
+    // Only what was changed is sent.
+    expect([limitsPolicy({ turn: 45 }), limitsPolicy({ maxDurationMs: null })]).toEqual([{ maxTurnMs: 2700000 }, { maxDurationMs: null }]);
   });
 });
 
@@ -687,8 +769,14 @@ describe('guests and shared rooms', () => {
     // No check runs in a stopped room. Whether an agent is still at work there is not sent, so its part keeps its word.
     const stoppedParts = guestView(theirs(conducted({ stopped: true, plan: { status: 'approved', kind: 'build', parts: [part({ status: 'submitted' }), part({ id: 'p2', status: 'working' })] } })),
       () => false).parts;
-    expect(stoppedParts.map((p) => [p.label, p.kind])).toEqual([['Stopped', 'idle'], ['Building', 'live']]);
-    expect(guestState(theirs(conducted({ stage: 'done' }), { lifecycle: 'completed' }))).toMatchObject({ label: 'Closed', kind: 'closed', ended: true });
+    expect(stoppedParts.map((p) => [p.label, p.kind])).toEqual([['Stopped', 'closed'], ['Building', 'live']]);
+    expect(guestState(theirs(conducted({ stage: 'done' }), { lifecycle: 'completed' }))).toMatchObject({ label: 'Closed', kind: 'closed', stageKind: 'idle', ended: true });
+    // The owner asked for changes: how the last plan's parts ended is no longer known, so they are not listed until the next plan is there.
+    for (const lifecycle of ['active', 'cancelled'])
+      expect(guestView(theirs(conducted({ stage: 'plan', plan: { status: 'approved', kind: 'build', parts: [part(), part({ id: 'p2' })] } }), { lifecycle }), () => false).parts).toEqual([]);
+    const closedParts = guestView(theirs(conducted({ plan: { status: 'approved', kind: 'build', parts: ['accepted', 'working', 'waiting', undefined].map((status, i) => part({ id: 'p' + i, status })) } }),
+      { lifecycle: 'cancelled' }), () => false).parts;
+    expect(closedParts.map((p) => [p.label, p.kind])).toEqual([['Accepted', 'ok'], ['Stopped', 'closed'], ['Stopped', 'closed'], ['Not started', 'idle']]);
     // A room no conductor runs is named from its phase.
     expect(word(theirs(undefined, { phase: 'deliberation' }))).toEqual(['Discussing', 'live', 0, 'live']);
     // The owner's Converoom says how many rounds the room has, so a room with none shows its first stage skipped.
@@ -710,14 +798,14 @@ describe('guests and shared rooms', () => {
     const connection = (status: string) => ({ id: status + '-0000', product: 'claude', mode: 'managed', status, origin: 'https://room.example.ts.net', remoteRoomId: 'rr',
       room: theirs(conducted({ plan: { status: 'approved', kind: 'build', parts: [part({ status: 'working' })] } })) });
     const all = ['connected', 'disconnected', 'uncertain', 'authorizing', 'odd'].map(connection);
-    expect(all.map(awayWord)).toEqual([undefined, ['warn', 'Disconnected'], ['warn', 'Uncertain'], ['warn', 'Not approved yet'], ['warn', 'Unknown']]);
-    expect(sharedRooms(parseSnapshot({ remoteConnections: all })).map((row) => [row.kind, row.label])).toEqual([['live', 'Building'], ['warn', 'Disconnected'], ['warn', 'Uncertain'],
+    expect(all.map(awayWord)).toEqual([undefined, ['warn', 'Disconnected'], ['warn', 'Interrupted'], ['warn', 'Not approved yet'], ['warn', 'Unknown']]);
+    expect(sharedRooms(parseSnapshot({ remoteConnections: all })).map((row) => [row.kind, row.label])).toEqual([['live', 'Building'], ['warn', 'Disconnected'], ['warn', 'Interrupted'],
       ['warn', 'Not approved yet'], ['warn', 'Unknown']]);
     // The page keeps what the room last looked like, with no stage marked as under way.
     const live = guestView(all[0]!.room, () => false), away = guestView(all[1]!.room, () => false, awayWord(all[1]!));
     expect([live.state.label, live.state.kind, live.state.stage, live.state.stageKind]).toEqual(['Building', 'live', 3, 'live']);
     expect([away.state.label, away.state.kind, away.state.stage, away.state.stageKind]).toEqual(['Disconnected', 'warn', 3, 'idle']);
-    expect(away.parts.map((p) => p.label)).toEqual(live.parts.map((p) => p.label));
+    expect([live.parts, away.parts].map((parts) => parts.map((p) => [p.label, p.kind]))).toEqual([[['Building', 'live']], [['Building', 'idle']]]);
   });
   it('tells a participant what is new in the room: its state, and how many parts are done while they are worked on', () => {
     const parts = [part({ status: 'accepted' }), part({ id: 'p2', status: 'working' })], built = { status: 'approved', kind: 'build', parts };
@@ -755,16 +843,18 @@ describe('guests and shared rooms', () => {
     expect(done.result).toEqual({ at: 99, branch: 'converoom/ab12-cache', kind: 'build', tested: true, leadId: 'a1', summary: ['Use the write-through cache.', 'Left out: nothing.'],
       text: 'Use the write-through cache.\n\nLeft out: nothing.',
       checks: [{ command: 'npm test', passed: true, time: '24 s' }, { command: 'npm run lint', passed: false, time: '' }] });
+    const untested = guestView(theirs(conducted({ stage: 'done', result: { id: 'r', planId: 'pl', kind: 'build', createdAt: 99, unresolved: ['p1'], tested: true, text: 'Nothing was accepted.' } })), () => false);
+    expect(untested.result).toMatchObject({ branch: '', checks: [], tested: false });
     // A room no conductor runs has nothing to show here.
     expect(guestView(theirs(), () => false)).toMatchObject({ team: [], parts: [], skips: [] });
   });
   it('reads the participant\'s standing consent and what the room\'s owner holds, and writes it as remote_consent_update takes it', () => {
     const connection = (over: Record<string, unknown> = {}) => ({ id: 'conn', mode: 'managed', status: 'connected', localRoomId: 'copy', maxTurns: 10, maxTurnMs: 60000, used: 3, room: theirs(conducted()), ...over });
     const held = { status: 'active', allowedSenderOwnerIds: ['owner'], maxTurns: 3, maxTurnMs: 60000, used: 3, updatedAt: 1 };
-    expect(consentView(connection({ standing: true, consent: held }))).toEqual({ id: 'conn', standing: true, turns: 10, seconds: 60, used: '3 of 10 turns used', held: '3 turns · 60 s each · 3 used' });
+    expect(consentView(connection({ standing: true, consent: held }))).toEqual({ id: 'conn', standing: true, turns: 10, seconds: 60, used: '3 of 10 turns used', held: '3 of 3 turns used · 60 s each' });
     expect(consentView(connection({ maxTurns: 1, used: undefined, consent: { ...held, allowedSenderOwnerIds: ['someone'] } })))
-      .toMatchObject({ standing: false, used: '0 of 1 turn used', held: '3 turns · 60 s each · 3 used · the room\'s owner may not ask' });
-    expect([consentView(connection({ consent: null }))!.held, consentView(connection({ consent: { ...held, status: 'revoked' } }))!.held, consentView(connection())!.held]).toEqual(['No consent', 'No consent', 'No consent']);
+      .toMatchObject({ standing: false, used: '0 of 1 turn used', held: '3 of 3 turns used · 60 s each · the room\'s owner may not ask' });
+    expect([consentView(connection({ consent: null }))!.held, consentView(connection({ consent: { ...held, status: 'revoked' } }))!.held, consentView(connection())!.held]).toEqual(['Not allowed to run', 'Not allowed to run', 'Not allowed to run']);
     // The engine keeps it only for an agent that Converoom starts on this computer.
     expect([consentView(connection({ mode: 'polling' })), consentView(connection({ localRoomId: undefined })), consentView(connection({ status: 'revoked' }))]).toEqual([undefined, undefined, undefined]);
     expect(consentArgs('conn', true, 5, 120)).toEqual({ connectionId: 'conn', standing: true, maxTurns: 5, maxTurnMs: 120000 });
