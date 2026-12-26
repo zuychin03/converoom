@@ -16,7 +16,8 @@ interface ProductProfile {
 export const PRODUCT_PROFILES: Record<Product, ProductProfile> = {
   codex: { label: 'Codex', command: 'codex', protocol: 'app-server', managedArgs: [], update: ['update'], signIn: ['login'],
     config: ['.codex', 'config.toml'], skills: ['.codex', 'skills', 'converoom-room'] },
-  cursor: { label: 'Cursor', command: 'agent', protocol: 'acp', managedArgs: ['acp'], signIn: ['login'],
+  // Cursor 2026.12.23 refuses a session in a folder it was not told to trust, and a room's folders are new to it.
+  cursor: { label: 'Cursor', command: 'agent', protocol: 'acp', managedArgs: ['acp', '--trust'], signIn: ['login'],
     config: ['.cursor', 'mcp.json'], skills: ['.cursor', 'skills', 'converoom-room'] },
   claude: { label: 'Claude Code', command: 'claude', protocol: 'cli', managedArgs: [], update: ['update'], signIn: ['auth', 'login'],
     config: ['.claude.json'], skills: ['.claude', 'skills', 'converoom-room'] },

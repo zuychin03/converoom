@@ -91,7 +91,15 @@ async function open(args: ToolArgs = {}) {
   room = await call<Room>('room_create', { goal: 'Decide which cache to use', seats: TEAM, ...args });
   await call('policy_update', { roomId: room.id, policy: { cooldownMs: 1 } });
 }
-const atPlan = () => expect.poll(() => conductor().stage, { timeout: 30000 }).toBe('approval');
+// Every step of a room waits until the disk has kept it: 275 times in the first test below, 65 of them in its last wait. That takes 2 to 4 ms
+// each on a laptop, but on GitHub's machine the last wait once passed 30 s (R50), which is half a second each.
+const WAIT = 120000;
+const reaches = (stage: Conductor['stage']) => expect.poll(() => {
+  const con = conductor();
+  // Says what the room was doing when the wait runs out.
+  return con.stage === stage ? stage : [con.stage, con.blocked?.reason, ...turns().slice(-3).map((t) => `${t.prompt.slice(0, 24)}: ${t.status}`)].filter(Boolean).join(' | ');
+}, { timeout: WAIT }).toBe(stage);
+const atPlan = () => reaches('approval');
 const approve = () => {
   const proposed = store().get<Plan>('plan', conductor().planId!)!;
   return call('plan_approve', { roomId: room.id, planId: proposed.id, digest: proposed.digest });
@@ -113,7 +121,7 @@ const part = () => conductor().parts.p1!;
 const inFlight = (command: string) => store().entries('command', { status: ['working'] }).some((e) => e.id.includes(':' + command + ':'));
 const pause = async () => {
   await call('room_pause', { roomId: room.id });
-  await expect.poll(() => current().lifecycle, { timeout: 30000 }).toBe('paused');
+  await expect.poll(() => current().lifecycle, { timeout: WAIT }).toBe('paused');
 };
 // What a pause must never leave behind: a stop for the owner to clear, on the room or on a part.
 const noStop = () => {
@@ -125,7 +133,7 @@ const noStop = () => {
 it('asks a paused room\'s discussion, plan and answer turns again when it resumes, and leaves a turn the owner cancelled alone', async () => {
   hold = (task) => task.startsWith('Round one');
   await open();
-  await expect.poll(() => waiting, { timeout: 30000 }).toBe(3);
+  await expect.poll(() => waiting, { timeout: WAIT }).toBe(3);
   await pause();
   expect(turns().map((t) => [t.status, t.paused])).toEqual([['cancelled', true], ['cancelled', true], ['cancelled', true]]);
   // Nothing moves while the room is paused.
@@ -135,7 +143,7 @@ it('asks a paused room\'s discussion, plan and answer turns again when it resume
   hold = (task) => task.includes('plan_submit');
   await call('room_resume', { roomId: room.id });
   // Each agent gets its first-round turn again, with the same task and the same cut-off, and the discussion goes on to the plan.
-  await expect.poll(() => waiting, { timeout: 30000 }).toBe(1);
+  await expect.poll(() => waiting, { timeout: WAIT }).toBe(1);
   const first = turns().filter((t) => t.prompt.startsWith('Round one'));
   expect(first).toHaveLength(6);
   expect(new Set(first.map((t) => t.untilSeq)).size).toBe(1);
@@ -154,11 +162,11 @@ it('asks a paused room\'s discussion, plan and answer turns again when it resume
 
   // A part's owner is writing its part of the answer.
   await approve();
-  await expect.poll(() => waiting, { timeout: 30000 }).toBe(1);
+  await expect.poll(() => waiting, { timeout: WAIT }).toBe(1);
   await pause();
   hold = () => false;
   await call('room_resume', { roomId: room.id });
-  await expect.poll(() => conductor().stage, { timeout: 30000 }).toBe('done');
+  await reaches('done');
   expect(asked('You are doing part "Measure"')).toHaveLength(2);
   expect(store().list<RoomResult>('result', { roomId: room.id })[0]).toMatchObject({ kind: 'answer', unresolved: [] });
   noStop();
@@ -166,16 +174,16 @@ it('asks a paused room\'s discussion, plan and answer turns again when it resume
   // A turn the owner cancels is not asked again: the round goes on without that agent.
   hold = (task) => task.startsWith('Round one');
   await open();
-  await expect.poll(() => waiting, { timeout: 30000 }).toBe(3);
+  await expect.poll(() => waiting, { timeout: WAIT }).toBe(3);
   const [dropped] = turns();
   await call('turn_cancel', { roomId: room.id, turnId: dropped!.id });
-  await expect.poll(() => store().get<Turn>('turn', dropped!.id)!.status, { timeout: 30000 }).toBe('cancelled');
+  await expect.poll(() => store().get<Turn>('turn', dropped!.id)!.status, { timeout: WAIT }).toBe('cancelled');
   hold = () => false;
   for (const release of gates) release();
   await atPlan();
   expect(turns().filter((t) => t.prompt.startsWith('Round one'))).toHaveLength(3);
   expect(store().get<Turn>('turn', dropped!.id)).not.toHaveProperty('paused');
-}, 120000);
+}, 300000);
 
 it('carries a paused builder on in the same clone when the room resumes, and keeps that clone open however long the pause lasts', async () => {
   let turn = 0, found = '';

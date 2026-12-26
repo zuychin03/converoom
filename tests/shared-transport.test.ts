@@ -223,6 +223,16 @@ it('bounds shared input without executing oversized JSON', async () => {
   expect(response.status).toBe(413);
   expect(core.store.list<HumanMembership>('human_membership')).toHaveLength(2);
 });
+it('refuses a hidden file and a body it cannot read as the caller\'s mistake, not as a fault of the room\'s Converoom', async () => {
+  // R49
+  await server!.close();
+  server = await createSharedServer(core, { enabled: true, origin, clients: [client], port: 0, roomTools: true, uiDir: join(process.cwd(), 'dist', 'ui') });
+  const hidden = await tlsFetch(origin + '/assets/.hidden');
+  expect([hidden.status, await hidden.json()]).toEqual([403,
+    { error: { code: 'forbidden', message: 'Converoom does not serve this file', committed: false, retrySafe: true } }]);
+  const broken = await tlsFetch(origin + '/shared/v1/join', { method: 'POST', headers: { origin, 'content-type': 'application/json' }, body: '{"roomId":' });
+  expect([broken.status, (await broken.json()).error]).toMatchObject([400, { code: 'invalid_argument', message: 'Invalid request', committed: false }]);
+});
 it('registers an owner-bound polling credential and routes only scoped shared tools', async () => {
   await server!.close(); server = await createSharedServer(core, { enabled: true, origin, clients: [client], port: 0, roomTools: true });
   const credential = await token();

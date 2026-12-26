@@ -33,7 +33,7 @@ function memoryRuntime(dataDir: string): Runtime {
     stop: async () => {},
   };
 }
-async function fixture(onPairingCode?: (code: string) => void) {
+async function fixture(onPairingCode?: (code: string) => void, uiDir?: string) {
   const dir = await mkdtemp(join(tmpdir(), 'converoom-http-'));
   cleanup.push(() => rm(dir, { recursive: true, force: true }));
   const runtime = memoryRuntime(dir);
@@ -42,6 +42,7 @@ async function fixture(onPairingCode?: (code: string) => void) {
     pairingCode: 'local-pair-code',
     controlToken: 'installation-fixture-token',
     onPairingCode,
+    uiDir,
     // The stand-in store has no transaction, so the wake timer stays off.
     wakeTickMs: 0,
   });
@@ -299,6 +300,10 @@ describe('local identity boundary', () => {
     });
     expect(response.statusCode).toBe(500);
     expect(response.body).not.toContain('secret-runtime-value');
+    // The page takes 401 for an ended session, so a library's own never reaches it.
+    runtime.core.dispatch = async () => { throw Object.assign(new Error('secret-runtime-value'), { statusCode: 401 }); };
+    const foreign = await server.app.inject({ method: 'POST', url: '/agent/commands', headers: agentHeaders, payload: { name: 'room_list', args: {} } });
+    expect([foreign.statusCode, foreign.json().error.code]).toEqual([500, 'internal_error']);
     expect(
       (
         await server.app.inject({
@@ -309,6 +314,24 @@ describe('local identity boundary', () => {
         })
       ).statusCode,
     ).toBe(413);
+  });
+  it('answers a request that the web server itself refuses with its own status, not as a fault of Converoom', async () => {
+    const ui = await mkdtemp(join(tmpdir(), 'converoom-ui-'));
+    cleanup.push(() => rm(ui, { recursive: true, force: true }));
+    await writeFile(join(ui, 'index.html'), '<title>Converoom</title>');
+    await writeFile(join(ui, '.env'), 'TOKEN=fixture');
+    const { server, headers } = await fixture(undefined, ui);
+    expect((await server.app.inject({ url: '/', headers })).statusCode).toBe(200);
+    // R49: a hidden file, whether it is there or not.
+    for (const url of ['/.env', '/assets/.hidden', '/.git/config']) {
+      const refused = await server.app.inject({ url, headers });
+      expect([url, refused.statusCode, refused.json()]).toEqual([url, 403,
+        { error: { code: 'forbidden', message: 'Converoom does not serve this file', committed: false, retrySafe: false } }]);
+    }
+    const unread = await server.app.inject({ method: 'POST', url: '/api/pair', headers: { ...headers, 'content-type': 'application/xml' }, payload: '<code/>' });
+    expect([unread.statusCode, unread.json().error]).toMatchObject([415, { code: 'invalid_argument', message: 'Invalid request', committed: false }]);
+    const past = await server.app.inject({ url: '/index.html', headers: { ...headers, range: 'bytes=9999-' } });
+    expect([past.statusCode, past.json().error.code]).toEqual([416, 'invalid_argument']);
   });
   it('limits local agent traffic per credential so one busy bridge or anonymous traffic cannot starve another', async () => {
     const { server, runtime, headers } = await fixture();

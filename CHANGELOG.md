@@ -58,6 +58,14 @@ The interface went through a round of polish. In every card and dialog the main 
 
 Some words changed. Always allow in this room was Allow in this room, Let Converoom start it was Enable managed turns, Approve prompt answers a turn request that Accept answered before, and the pages at `/shared` say Files and People instead of Artefacts and Members. A guest gives the host their ID and join number, which were called owner ID and generation. A file is shared, not published. A connection that stopped part way reads Interrupted instead of Uncertain.
 
+Cursor agents can take turns again. Cursor 2026.12.23 refuses to work in a folder that it was not told to trust, and Converoom starts it in folders of its own, so every turn failed. Converoom now starts Cursor with its `--trust` option. In a part of a code change Cursor then follows the rules that your project keeps for it in `.cursor`, so open rooms only on projects you trust. Cursor still asks before it runs a command.
+
+Model and effort in New room now offers every agent's own models. Before, Cursor and Grok Build had none to choose from, and Claude Code showed only a few short names, such as `opus`. Claude Code now lists each version by its full name. The models are read when the agents are checked, so after this upgrade choose Check again in Settings once. That check now also sees when Cursor or Grok Build is signed out, and offers Sign in where Converoom can open it.
+
+A model chosen for a Cursor agent stays in its room. Cursor keeps such a choice as your own default, so before, a room could change the model of your next Cursor chat. The agent now works with a temporary copy of Cursor's settings.
+
+An effort chosen for a Cursor agent now works. Before, New room offered one and the agent's turn then failed. Some of Cursor's models have no effort, such as Auto. With one of those the turn is refused before it starts, and the message names the model.
+
 Settings now has a Sign in button for Cursor and Antigravity too. For an agent whose sign-in Converoom cannot open, it says how to sign in. New room speaks of a sign-in only when an agent in the team needs it.
 
 The page where a guest connects their agent to a room now looks like the rest of Converoom. To connect one, you can paste the address as the room's owner copied it. Before, it was refused, because it ends in `/shared`.
@@ -124,7 +132,9 @@ An upgrade with the Windows installer takes the folders of earlier bundled Nodes
 
 The Windows installer also runs after Windows restarted with Converoom still open. That leaves a lock file behind. Before, the installer took the file for a running Converoom and asked you to stop it, and `converoom stop` found nothing to stop.
 
-For contributors: two more checks run on GitHub for every push. One follows the install guide as a new Windows user, with `scripts/clean-install.mjs`. The other upgrades the published bundles of 0.5.0, 0.6.0, 0.7.0 and 0.7.2 to the new build and rolls each back, with `scripts/upgrade-check.mjs`. The browser tests now run axe with the WCAG 2.2 AA rules too.
+A request for a hidden file, such as `/.env`, is refused in plain words. Before, Converoom answered as if something inside it had gone wrong. The file itself was never sent.
+
+For contributors: two more checks run on GitHub for every push. One follows the install guide as a new Windows user, with `scripts/clean-install.mjs`. The other upgrades the published bundles of 0.5.0, 0.6.0, 0.7.0 and 0.7.2 to the new build and rolls each back, with `scripts/upgrade-check.mjs`. The browser tests now run axe with the WCAG 2.2 AA rules too. The pause test no longer fails on a machine with a slow disk.
 
 ## 0.7.2 (Windows preview, 24/12/2026)
 

@@ -3,11 +3,11 @@
   "assets": [
     {
       "path": "dist/cli.js",
-      "sha256": "487650fc462b0b3148c827fa8854564de15ea6f5558a8bb1a83973e5731306c1"
+      "sha256": "dacc26a560de522fedd29c2092d264a52154c2c9c33a6f5f9974dba6a5aae2aa"
     },
     {
       "path": "dist/cli.js.map",
-      "sha256": "55b2977d2db38588c12da41bed1bd7908248d95f84fb1e74a346c8b39b6b29cb"
+      "sha256": "e870245c092064e790b1d81030604eb8e7e795423fd9b9b7f0dd5ef289b61f2d"
     },
     {
       "path": "dist/cursor-hook.js",
@@ -19,11 +19,11 @@
     },
     {
       "path": "dist/server.js",
-      "sha256": "04f4595a1e859df40c482a9a8985cf2cb66c88f02eb2ab98b823966272c17043"
+      "sha256": "7588db1a3411ebfc55106bf5c9676f13e5304863747171ff97fafb7f6191d0cc"
     },
     {
       "path": "dist/server.js.map",
-      "sha256": "2753eeb8ed4073b40e94096d28874eba62fcf8fdadef02d86204fab3e43f3f5e"
+      "sha256": "48b21ef8e59c04960e248091932468cbeafc540dba31066dd360017a7cbc3833"
     },
     {
       "path": "dist/ui/assets/abnfDiagram-XWFEHMT6-H9MHriVx.js",
@@ -226,12 +226,12 @@
       "sha256": "ff79c32fbb60f665b156d76b85413c937394793831384f905d8211c7444d312a"
     },
     {
-      "path": "dist/ui/assets/Formula-CV-AOVSX.js",
-      "sha256": "871edc411a6d0b0790e54955a0a630cc657265f207526f7273a1f23457a62234"
-    },
-    {
       "path": "dist/ui/assets/Formula-CZ_XtOMq.css",
       "sha256": "20eba52acc977af1e74a3304405c3bff2a6b62e5613b83b8a00464af1bac6969"
+    },
+    {
+      "path": "dist/ui/assets/Formula-Dx5dEo35.js",
+      "sha256": "146863482591e30df1612c501c63f9203b6abc1482f5473adf05e1fc213f2ac9"
     },
     {
       "path": "dist/ui/assets/ganttDiagram-3PRQTZWP-6aXRfaNC.js",
@@ -270,8 +270,8 @@
       "sha256": "231a67e9ad353f4973f930d2f246b07c5be3f69787b444b3a93326e94d7c54f2"
     },
     {
-      "path": "dist/ui/assets/index-DmDDSs1o.js",
-      "sha256": "d39ab6454f02f72dd9607d16fc12c83f6f0c73cb8fb5017427cebb95b989cb60"
+      "path": "dist/ui/assets/index-HTa3DbCg.js",
+      "sha256": "0450d839b65d998248df41ae7f82fdc4eaf87ce0516beaca2ffa7e9ef4e78a2a"
     },
     {
       "path": "dist/ui/assets/info-OHQRW6UA-C6E2R6Qs.js",
@@ -463,7 +463,7 @@
     },
     {
       "path": "dist/ui/index.html",
-      "sha256": "a6464f38b4a5b76493b1abb1324a1626746d8cb0ca6998dc163cef28a5c84dd7"
+      "sha256": "f8ad5746646942bc5c204d045f4b57f68f29d780a1af0f9d0fdeddfa60af8b93"
     },
     {
       "path": "dist/ui/licences.json",
@@ -483,7 +483,7 @@
     },
     {
       "path": "README.md",
-      "sha256": "3a25f9706784feab99354edef95ec9c9788a06ca0329ac95adc6ccd862466e1c"
+      "sha256": "125bc3e8177740504278f083a455b56b14b3b1e485b3c1757ceb637d190228ae"
     },
     {
       "path": "docs/WINDOWS_SHARED_PILOT.md",
@@ -491,11 +491,11 @@
     },
     {
       "path": "docs/PREVIEW_ACCEPTANCE.md",
-      "sha256": "39e3799d8539d050e7a8c02c8597533c6607d52265f1466596d6a7d118d1ad02"
+      "sha256": "ca5f08af9d8124c706825a223ed4cc9a7253a0a748befd8e385bee8976554651"
     },
     {
       "path": "docs/AGENT_SUPPORT.md",
-      "sha256": "f834e47f1a98446c01ffea5acef83c3ab09f6e0c426f9c3f9ddddc5fd1815554"
+      "sha256": "e35a254ef8b7e254ccf690ca74e786b0d2b204984a3d0a851f7d6b03a86fa7a0"
     },
     {
       "path": "docs/REQUIREMENT_MATRIX.md",

@@ -1,4 +1,7 @@
 import * as acp from '@agentclientprotocol/sdk';
+import { copyFile, mkdtemp, rm } from 'node:fs/promises';
+import { homedir, tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { Readable, Writable } from 'node:stream';
 import { launch } from './process.js';
 import { ConveroomError, type AppliedProfile, type Product, type SeatProfile } from '../../shared/src/contracts.js';
@@ -8,7 +11,7 @@ import { MANAGED_TOOLS, type ManagedMcp } from '../../mcp/src/managed.js';
 import type { ManagedSession, PermissionHandler } from './index.js';
 import { tokenUsage } from './usage.js';
 import { mountAcpWorkspace } from './acp-workspace.js';
-import { offers, resolveEffort, unsupported, type Offered } from './profile.js';
+import { hasLevels, offers, resolveEffort, unsupported, type Offered } from './profile.js';
 
 // Positive evidence that a prompt never began executing; any other failure after sending leaves its outcome unknown.
 export const notStarted = <T extends Error>(error: T) => Object.assign(error, { notStarted: true as const });
@@ -50,6 +53,19 @@ export const signInWait = (product: Product) => (product === 'cursor' ? 300000 :
 export const signInUnfinished = (product: Product, ms: number) => new ConveroomError('authentication',
   `${PRODUCT_PROFILES[product].label} did not finish its sign-in (authenticate) within ${ms >= 60000 ? ms / 60000 + ' minutes' : ms / 1000 + ' seconds'}. ` +
   'If a sign-in opened in your browser, finish it there, or sign in with its own CLI, then try again.');
+// Cursor saves a model or effort chosen over ACP as the owner's own default, in its settings folder (seen live with 2026.12.23). A session that is
+// given one gets a copy of the files it keeps there; the owner's MCP servers, hooks and plugins are read from their home folder either way.
+const CURSOR_SETTINGS = ['cli-config.json', 'acp-config.json', 'permissions.json'];
+export async function cursorSettings(env: NodeJS.ProcessEnv) {
+  const { CURSOR_CONFIG_DIR: named, XDG_CONFIG_HOME: xdg } = { ...process.env, ...env };
+  const own = named?.trim() || (xdg?.trim() ? join(xdg, 'cursor') : join(homedir(), '.cursor')), copy = await mkdtemp(join(tmpdir(), 'converoom-cursor-'));
+  const remove = () => rm(copy, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }).catch(() => {});
+  try {
+    // A file that is there and cannot be copied stops the session: the owner's permission rules are among them.
+    for (const name of CURSOR_SETTINGS) await copyFile(join(own, name), join(copy, name)).catch((error: NodeJS.ErrnoException) => { if (error.code !== 'ENOENT') throw error; });
+  } catch (error) { await remove(); throw stopped(notStarted(error as Error), true); }
+  return { env: { ...env, CURSOR_CONFIG_DIR: copy }, remove };
+}
 // The plan such a session reports. An API key session has no account plan to report.
 export const accountPlan = (session: { _meta?: unknown }) => {
   const plan = (session._meta as { antigravity?: { tier?: unknown } } | null | undefined)?.antigravity?.tier;
@@ -72,8 +88,9 @@ export function ownRoomTool(toolCall: unknown, server: string): boolean {
 
 const READ_ONLY_MODES = ['ask', 'plan', 'planner', 'read-only'];
 const KINDS = { model: { category: 'model', ids: ['model'] }, effort: { category: 'thought_level', ids: ['thought_level', 'reasoning_effort', 'effort'] } };
+// Some of Cursor's models have a thinking switch in the same category as the effort, so an effort must have levels.
 export const optionFor = (options: acp.SessionConfigOption[], kind: keyof typeof KINDS) =>
-  options.find((o) => o.type === 'select' && (o.category === KINDS[kind].category || KINDS[kind].ids.includes(o.id)));
+  options.find((o) => o.type === 'select' && (o.category === KINDS[kind].category || KINDS[kind].ids.includes(o.id)) && (kind === 'model' || hasLevels(choices(o))));
 export const choices = (o: acp.SessionConfigOption): Offered[] => o.type !== 'select' ? [] : (o.options as Array<acp.SessionConfigSelectOption | acp.SessionConfigSelectGroup>)
   .flatMap((v) => 'group' in v ? v.options : [v]).map((v) => ({ value: v.value, name: v.name }));
 
@@ -84,7 +101,7 @@ async function applyProfile(connection: acp.ClientConnection, sessionId: string,
   let options = initial;
   const choose = async (kind: keyof typeof KINDS, wanted: string, pick: (offered: Offered[]) => string | undefined) => {
     const option = optionFor(options, kind);
-    if (!option) throw unsupported(`${label} offers no ${kind} choice to Converoom`);
+    if (!option) throw unsupported(`${label} offers no ${kind} choice ${kind === 'effort' && profile.model ? 'for ' + profile.model : 'to Converoom'}`);
     const offered = choices(option), value = pick(offered);
     if (!value) throw unsupported(kind === 'model'
       ? `${label} does not offer the model ${wanted}. It offers: ${offers(offered.map((o) => o.value))}`
@@ -137,7 +154,8 @@ export async function startAcp(
       throw new ConveroomError('permission_denied', 'Workspace client request was denied');
     if (!current()) throw new ConveroomError('client_scope', 'Client request approval is no longer active');
   }, env);
-  const child = launch(entry.command, entry.args, cwd, env);
+  const settings = product === 'cursor' && (profile?.model || profile?.effort) ? await cursorSettings(env) : undefined;
+  const child = launch(entry.command, entry.args, cwd, settings?.env ?? env);
   child.stderr.resume();
   const stream = acp.ndJsonStream(
     Writable.toWeb(child.stdin) as WritableStream<Uint8Array>,
@@ -153,12 +171,15 @@ export async function startAcp(
       const timer = setTimeout(() => resolve(false), 5000);
       child.once('close', () => { clearTimeout(timer); resolve(true); });
     });
+    await settings?.remove();
     return await workspace.stop() && agentStopped;
   };
   try {
     const initParams: acp.InitializeRequest = {
       protocolVersion: acp.PROTOCOL_VERSION,
-      clientInfo: { name: 'converoom', version: '0.7.2' }, clientCapabilities: workspace.capabilities,
+      clientInfo: { name: 'converoom', version: '0.7.2' }, clientCapabilities: { ...workspace.capabilities,
+        // Without this Cursor offers no effort (seen live with 2026.12.23). Its documentation does not name it, so a model alone goes without.
+        ...(product === 'cursor' && profile?.effort ? { _meta: { parameterizedModelPicker: true } } : {}) },
     };
     const init = await step('initialize', connection.agent.request(acp.methods.agent.initialize, initParams), 60000);
     if (init.protocolVersion !== acp.PROTOCOL_VERSION)

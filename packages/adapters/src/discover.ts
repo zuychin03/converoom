@@ -2,9 +2,10 @@ import * as acp from '@agentclientprotocol/sdk';
 import { Readable, Writable } from 'node:stream';
 import { mkdir } from 'node:fs/promises';
 import { join } from 'node:path';
+import { createInterface } from 'node:readline';
 import { executable, launch, run } from './process.js';
 import { RpcPeer } from './rpc.js';
-import { NATIVE_AUTH, SESSION_SIGN_IN, accountPlan, bounded, choices, optionFor } from './acp.js';
+import { NATIVE_AUTH, SESSION_SIGN_IN, accountPlan, bounded, choices, cursorSettings, optionFor } from './acp.js';
 import { managedEntry } from './index.js';
 import { claudeEnv, claudeSignIn } from './claude.js';
 import { PRODUCT_IDS, PRODUCT_PROFILES, isManagedProduct, type Product } from '../../shared/src/products.js';
@@ -28,8 +29,8 @@ export interface Discovery { at: number; harnesses: Harness[] }
 type Handshake = { signIn: SignIn; models?: string[]; blocked?: string } | { failed: string };
 const CLIENT = { name: 'converoom', version: '0.7.2' };
 
-// FR-62: no prompt is sent, nothing is authenticated or refreshed, and no account detail is kept. Codex starts no thread; an ACP agent that
-// needs no sign-in call opens one empty session, which is how it says which models a seat can be given.
+// FR-62: no prompt is sent, no sign-in is opened, and no account detail is kept. Codex starts no thread; an ACP agent opens one empty session,
+// which is how it says which models a seat can be given.
 async function codexHandshake(entry: { command: string; args: string[] }, cwd: string, env: NodeJS.ProcessEnv, waitMs: number): Promise<Handshake> {
   const child = launch(entry.command, [...entry.args, 'app-server', '--stdio'], cwd, env), rpc = new RpcPeer(child);
   child.stderr.resume();
@@ -47,7 +48,9 @@ async function codexHandshake(entry: { command: string; args: string[] }, cwd: s
 
 async function acpHandshake(product: Product, entry: { command: string; args: string[] }, cwd: string, env: NodeJS.ProcessEnv,
   waitMs: number): Promise<Handshake> {
-  const child = launch(entry.command, entry.args, cwd, env);
+  // Cursor cannot delete a session, so its empty one is kept in a folder that goes with the check.
+  const settings = product === 'cursor' ? await cursorSettings(env) : undefined;
+  const child = launch(entry.command, entry.args, cwd, settings?.env ?? env);
   child.stderr.resume();
   const connection = acp.client({ name: 'converoom' }).connect(acp.ndJsonStream(
     Writable.toWeb(child.stdin) as WritableStream<Uint8Array>, Readable.toWeb(child.stdout) as ReadableStream<Uint8Array>));
@@ -59,36 +62,66 @@ async function acpHandshake(product: Product, entry: { command: string; args: st
     const method = NATIVE_AUTH[product];
     if (method && !init.authMethods?.some((m) => m.id === method && !('type' in m && m.type === 'terminal')))
       return { signIn: 'not_checked', blocked: `does not offer its native ${method} sign-in, and managed sessions do not use API keys` };
-    // Cursor and Grok would need an authenticate call first, and discovery never signs in, so their models are not listed.
-    if (method && !SESSION_SIGN_IN.has(product)) return { signIn: 'not_checked' };
     const folder = join(cwd, 'sessions', 'discovery');
     await mkdir(folder, { recursive: true });
     let session: acp.NewSessionResponse;
-    try { session = await bounded(connection.agent.request(acp.methods.agent.session.new, { cwd: folder, mcpServers: [] }), waitMs); }
-    catch (error) {
+    try {
+      // Grok wants this call before a session, and its cached_token only uses the sign-in its CLI already has. Cursor's and Antigravity's methods
+      // can open a browser, so a check never calls them: signed in, both start a session without (seen live with Cursor 2026.12.23).
+      if (product === 'grok') await bounded(connection.agent.request(acp.methods.agent.authenticate, { methodId: method!, _meta: { headless: true } }), waitMs);
+      session = await bounded(connection.agent.request(acp.methods.agent.session.new, { cwd: folder, mcpServers: [] }), waitMs);
+    } catch (error) {
       // ACP's authentication-required code: the agent has no sign-in of its own to start a session on.
-      if (SESSION_SIGN_IN.has(product) && (error as { code?: unknown }).code === -32000) return { signIn: 'signed_out' };
+      if ((error as { code?: unknown }).code === -32000) return { signIn: 'signed_out' };
       if (SESSION_SIGN_IN.has(product)) throw error;
       return { signIn: 'not_checked' };
     }
     const offered = optionFor(session.configOptions ?? [], 'model');
-    const models = offered ? choices(offered).map((o) => o.value).slice(0, 100) : [];
+    // Cursor's values carry its settings for a model, as in grok-4.5[effort=high,fast=true], and a turn takes the plain name as well.
+    const models = offered ? choices(offered).map((o) => (o.name && /\[.*\]$/.test(o.value) ? o.name : o.value)).slice(0, 100) : [];
     const sessions = init.agentCapabilities?.sessionCapabilities;
     const tidy = sessions?.delete ? acp.methods.agent.session.delete : sessions?.close ? acp.methods.agent.session.close : undefined;
     if (tidy) await bounded(connection.agent.request(tidy, { sessionId: session.sessionId }), 5000).catch(() => {});
     if (SESSION_SIGN_IN.has(product) && !accountPlan(session))
       return { signIn: 'not_checked', blocked: 'reports no Google account plan for a session, and managed sessions do not use API keys' };
-    return { signIn: SESSION_SIGN_IN.has(product) ? 'signed_in' : 'not_checked', ...(models.length ? { models } : {}) };
-  } finally { connection.close(); child.kill(); }
+    return { signIn: method ? 'signed_in' : 'not_checked', ...(models.length ? { models } : {}) };
+  } finally { connection.close(); child.kill(); await settings?.remove(); }
 }
 
-// Reads only the sign-in method Claude Code reports about itself.
+// Asked to initialise, Claude Code lists its models before any prompt (seen live with 2.1.346). The owner's settings and MCP servers are left out,
+// so none of their hooks runs for a check. The full names are taken, because an alias such as opus does not say which version it is.
+async function claudeModels(entry: { command: string; args: string[] }, cwd: string, env: NodeJS.ProcessEnv, waitMs: number): Promise<string[]> {
+  const child = launch(entry.command, [...entry.args, '-p', '--input-format', 'stream-json', '--output-format', 'stream-json', '--verbose',
+    '--no-session-persistence', '--setting-sources', '', '--strict-mcp-config'], cwd, claudeEnv(env));
+  child.stderr.resume();
+  child.stdin.on('error', () => {});
+  try {
+    const answer = await bounded(new Promise<ToolArgs>((resolve) => {
+      child.once('error', () => resolve({}));
+      child.once('close', () => resolve({}));
+      createInterface({ input: child.stdout }).on('line', (line) => {
+        try {
+          const event = JSON.parse(line) as { type?: unknown; response?: { response?: ToolArgs } };
+          if (event.type === 'control_response') resolve(event.response?.response ?? {});
+        } catch { /* Not a message. */ }
+      });
+      child.stdin.write(JSON.stringify({ type: 'control_request', request_id: 'models', request: { subtype: 'initialize' } }) + '\n');
+    }), waitMs);
+    const names = (Array.isArray(answer.models) ? answer.models as ToolArgs[] : []).filter((m) => m.value !== 'default').map((m) => m.resolvedModel ?? m.value);
+    return [...new Set(names.filter((name): name is string => typeof name === 'string'))].slice(0, 50);
+  } catch { return []; } finally { child.kill(); }
+}
+
+// Reads only the sign-in method Claude Code reports about itself, and its models.
 async function claudeHandshake(entry: { command: string; args: string[] }, cwd: string, env: NodeJS.ProcessEnv, waitMs: number): Promise<Handshake> {
   const signIn = await claudeSignIn(entry, cwd, env, waitMs);
-  // Claude Code has no model list to ask for; its help names the aliases that --model takes.
-  const help = signIn === 'plan' ? (await run(entry.command, [...entry.args, '--help'], cwd, waitMs, claudeEnv(env)).catch(() => undefined))?.output ?? '' : '';
-  const named = /alias(?:es)? for the latest model \(e\.g\.([^)]*)\)/.exec(help.replace(/\s+/g, ' '))?.[1] ?? '';
-  const models = [...named.matchAll(/'([a-z0-9][a-z0-9.-]*)'/g)].map((m) => m[1]!).slice(0, 20);
+  let models = signIn === 'plan' ? await claudeModels(entry, cwd, env, waitMs) : [];
+  if (signIn === 'plan' && !models.length) {
+    // A version that does not list them still names some of the aliases that --model takes in its help.
+    const help = (await run(entry.command, [...entry.args, '--help'], cwd, waitMs, claudeEnv(env)).catch(() => undefined))?.output ?? '';
+    const named = /alias(?:es)? for the latest model \(e\.g\.([^)]*)\)/.exec(help.replace(/\s+/g, ' '))?.[1] ?? '';
+    models = [...named.matchAll(/'([a-z0-9][a-z0-9.-]*)'/g)].map((m) => m[1]!).slice(0, 20);
+  }
   return signIn === 'plan' ? { signIn: 'signed_in', ...(models.length ? { models } : {}) } : signIn === 'signed_out' ? { signIn: 'signed_out' }
     : { signIn: 'not_checked', blocked: 'is signed in with an API key or another provider, and managed sessions use a Claude plan sign-in only' };
 }

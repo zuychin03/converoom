@@ -9,7 +9,7 @@ import { SharedOAuth } from '../../../packages/mcp/src/shared-auth.js';
 import { handleSharedMcp } from '../../../packages/mcp/src/http.js';
 import { activeMembership, membershipId, sharedSeat, sharedProjection, sharedCommand, sharedExport, SHARED_READS, SHARED_WRITES } from '../../../packages/core/src/membership.js';
 import { validateToolArgs } from '../../../packages/mcp/src/tools.js';
-import { DIAGRAM_PAGE, approvalPage, expiredPage, pagePolicy, sheetOf } from './pages.js';
+import { DIAGRAM_PAGE, approvalPage, expiredPage, pagePolicy, refusedRequest, sheetOf } from './pages.js';
 import { deliver, streamWriter } from './shared-stream.js';
 import { ConveroomError as E, requiredString as str, type Actor, type Core, type HumanMembership, type Seat, type ToolArgs } from '../../../packages/shared/src/contracts.js';
 
@@ -82,9 +82,9 @@ export async function createSharedServer(core: Core, options: SharedServerOption
     if (error instanceof OAuthError) {
       reply.code(error instanceof InvalidTokenError ? 401 : 400).send(error.toResponseObject()); return;
     }
-    const status = error instanceof E ? error.status : error.statusCode === 413 ? 413 : error.statusCode === 400 ? 400 : 500;
-    reply.code(status).send({ error: { code: error instanceof E ? error.code : status === 413 ? 'payload_too_large' : 'internal_error',
-      message: error instanceof E ? error.message : 'Something went wrong in the room\'s Converoom. Try again', committed: error.committed ?? (status === 500 ? null : false),
+    const refused = error instanceof E ? error : refusedRequest(error), status = refused?.status ?? 500;
+    reply.code(status).send({ error: { code: refused?.code ?? 'internal_error',
+      message: refused?.message ?? 'Something went wrong in the room\'s Converoom. Try again', committed: error.committed ?? (status === 500 ? null : false),
       retrySafe: error.retrySafe ?? (status !== 500 && error.committed !== true) } });
   });
   const requireOrigin = (request: FastifyRequest) => {

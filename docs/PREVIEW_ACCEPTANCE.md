@@ -1,6 +1,29 @@
 # Windows preview acceptance
 
-25/12/2026. Converoom 0.7.2 is a Windows preview. Since 0.5.0 a room runs itself from a goal, and the owner approves its plan; 0.6.0 made its results more honest and passed a live gate with real agents, and 0.7.0 lets the owner choose how much discussion comes before the plan. 0.7.1 changes only dependencies. 0.7.2 updates the Node in the Windows installer and moves connections to it on an upgrade. It is not full V1, V1.1 or V1.2 certification. The public [requirement matrix](REQUIREMENT_MATRIX.md) preserves all 97 requirements and the remaining gates, with a note on which of them 0.5.0 replaces or changes. The full implementation specification is local-only. The next three sections are about 0.8.0, which is not released yet. Sections from earlier previews are kept below as history.
+26/12/2026. Converoom 0.7.2 is a Windows preview. Since 0.5.0 a room runs itself from a goal, and the owner approves its plan; 0.6.0 made its results more honest and passed a live gate with real agents, and 0.7.0 lets the owner choose how much discussion comes before the plan. 0.7.1 changes only dependencies. 0.7.2 updates the Node in the Windows installer and moves connections to it on an upgrade. It is not full V1, V1.1 or V1.2 certification. The public [requirement matrix](REQUIREMENT_MATRIX.md) preserves all 97 requirements and the remaining gates, with a note on which of them 0.5.0 replaces or changes. The full implementation specification is local-only. The next four sections are about 0.8.0, which is not released yet. Sections from earlier previews are kept below as history.
+
+## 0.8.0 Cursor's folder trust, every agent's models and two small faults, 26/12/2026
+
+The build was the working tree of 0.8.0, which still reported version 0.7.2.
+
+| Check | Result |
+|---|---|
+| Cursor 2026.12.23, started as 0.7.2 starts it | Refused. This version of Cursor does not work in a folder that it was not told to trust, so every turn of a Cursor agent fails. |
+| Cursor 2026.12.23, started with `--trust`, live on Grok 4.5 | It answered in a new folder, as in a discussion, and in a copy of a small project, as in a part of a code change. |
+| What the trust allows | Cursor followed the rule that the project keeps in `.cursor/rules`. The hooks and the MCP server named in the project's `.cursor` did not start. Cursor still asked before it ran a command, and did not run it when the answer was no. |
+| The models that New room offers, read from the installed agents | Cursor 2026.12.23 offered 60, Claude Code 2.1.358 17, OpenCode 2.4.4 27 and Antigravity 1.6.4 8. The build before offered none for Cursor and three short names for Claude Code. The check of all agents took 11 and 15 seconds. |
+| A model chosen for Cursor, live | Two Cursor agents worked at the same time, one on Grok 4.5 and one on Grok 4.6. Both answered, and Cursor's own default model stayed as it was. Before, the choice became the default of the next Cursor chat. |
+| An effort chosen for Cursor, live | One agent on Grok 4.5 at low and one at high each answered a small question, and the settings of each session kept the chosen level. Of the 60 models that Cursor lists, 49 have effort levels. Auto and Claude Haiku 4.5 were refused before a prompt, with a message that names the model. Cursor's own defaults stayed as they were. Before, every effort failed the turn. |
+| A request for a hidden file, such as `/.env` | Refused with status 403, by the local and the shared server. Before, the answer was 500, as if Converoom had broken. The file was never sent. |
+| The pause test that sometimes failed on GitHub | Its room waits 275 times until the disk has kept a step. With a disk made slow on purpose the old test fails at the same step and with the same message as on GitHub. The new one waits longer and passes. |
+| Unit tests | 863 passed and 1 was skipped, in 90 files |
+| Browser flows, at 1280 and 360 pixels | 102 passed and 2 were skipped, which are for a wide window only |
+
+Not covered:
+- No room ran with Cursor on this build. The live checks started Cursor as Converoom does, outside a room.
+- Cursor does not report how much a turn thought. That a model works at the chosen effort is known only from Cursor's own settings.
+- No older version of Cursor was tried with `--trust`.
+- Kiro, Qoder and Grok Build are not installed on this computer, and Codex was not started. Their lists were checked only against protocol fixtures.
 
 ## 0.8.0 interface polish and agents' text, 26/12/2026
 

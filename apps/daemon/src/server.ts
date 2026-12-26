@@ -30,7 +30,7 @@ import { hash, humanIdentity, issueBridgeCredential, revokeBridgeCredential, sec
 import { latestDiscovery } from '../../cli/src/discovery.js';
 import { restoreCommand } from '../../cli/src/support.js';
 import { preferencesFor, teamsFor } from '../../../packages/core/src/preferences.js';
-import { pagePolicy } from './pages.js';
+import { pagePolicy, refusedRequest } from './pages.js';
 import { createWakeHub, SESSION_ID } from './wakes.js';
 import { createOpenCodeServer } from './opencode.js';
 import { createCursorHolds, cursorConversation } from './cursor.js';
@@ -225,32 +225,16 @@ export async function createServer(
       for (const [key, value] of rates) if (value.at < Date.now() - 60000) rates.delete(key);
   });
   app.setErrorHandler((error: Error & { statusCode?: number; committed?: boolean | null; retrySafe?: boolean }, _request, reply) => {
-    const known = error instanceof ConveroomError;
-    const status = known
-      ? error.status
-      : error.statusCode === 413
-        ? 413
-        : error.statusCode === 400
-          ? 400
-          : 500;
+    const known = error instanceof ConveroomError, refused = known ? error : refusedRequest(error);
+    const uncommitted = known ? UNCOMMITTED.includes(error.code) : !!refused;
     reply
-      .code(status)
+      .code(refused?.status ?? 500)
       .send({
         error: {
-          code: known
-            ? error.code
-            : status === 413
-              ? 'payload_too_large'
-              : status === 400
-                ? 'invalid_argument'
-                : 'internal_error',
-          message: known
-            ? error.message
-            : status === 500
-              ? 'Something went wrong inside Converoom. Try again, and if it comes back, run converoom doctor.'
-              : 'Invalid request',
-          committed: error.committed ?? (known && UNCOMMITTED.includes(error.code) ? false : null),
-          retrySafe: error.retrySafe ?? (status === 413 || (known && UNCOMMITTED.includes(error.code))),
+          code: refused?.code ?? 'internal_error',
+          message: refused?.message ?? 'Something went wrong inside Converoom. Try again, and if it comes back, run converoom doctor.',
+          committed: error.committed ?? (uncommitted ? false : null),
+          retrySafe: error.retrySafe ?? (refused?.status === 413 || (known && uncommitted)),
         },
       });
   });

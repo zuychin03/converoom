@@ -57,6 +57,7 @@ it.each([
   ['max', ['low', 'medium', 'high', 'xhigh'], 'xhigh'],
   ['max', ['xhigh', 'low', 'max'], 'max'],
   ['max', ['high', 'low'], 'high'],
+  ['max', ['low', 'medium', 'high', 'extra-high'], 'extra-high'],
   ['max', ['quick', 'thorough'], undefined],
 ] as const)('resolves %s effort against %j', (level, offered, expected) => {
   expect(resolveEffort(level, offered.map((value) => ({ value })))).toBe(expected);

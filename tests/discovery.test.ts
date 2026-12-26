@@ -26,14 +26,16 @@ import { editConfig, mcpArgs, privateJson, registeredEntry, VERSION } from '../a
 import { TOOL_DEFINITIONS } from '../packages/mcp/src/tools.js';
 
 let dir: string;
-beforeEach(async () => { dir = await mkdtemp(join(tmpdir(), 'converoom-discovery-')); vendors.missing = new Set(); vendors.opened = []; });
+beforeEach(async () => { dir = await mkdtemp(join(tmpdir(), 'converoom-discovery-')); vendors.missing = new Set(); vendors.opened = [];
+  // Not the real settings of whoever runs the tests.
+  vi.stubEnv('CURSOR_CONFIG_DIR', join(dir, 'own-cursor')); });
 afterEach(async () => { vi.unstubAllEnvs(); vi.restoreAllMocks(); await rm(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 }); });
 const log = () => join(dir, 'vendor.log');
 const calls = async () => existsSync(log())
-  ? (await readFile(log(), 'utf8')).trim().split('\n').map((line) => JSON.parse(line) as { product: string; method: string; params?: unknown }) : [];
+  ? (await readFile(log(), 'utf8')).trim().split('\n').map((line) => JSON.parse(line) as { product: string; method: string; params?: unknown; settings?: string }) : [];
 const statuses = (d: Discovery) => Object.fromEntries(d.harnesses.map((h) => [h.product, h.status]));
 
-it('classifies every product from bounded handshakes without a prompt, a sign-in call or keeping account details, and lists the models to choose from', async () => {
+it('classifies every product from bounded handshakes without a prompt, opening a sign-in or keeping account details, and lists the models to choose from', async () => {
   vendors.missing = new Set(['qoder']);
   const result = await discover(dir, async (product) => product === 'claude', { env: { CONVEROOM_VENDOR_LOG: log() } });
   expect(statuses(result)).toEqual({ codex: 'ready_managed', cursor: 'ready_managed', claude: 'ready_managed', opencode: 'ready_managed',
@@ -41,16 +43,29 @@ it('classifies every product from bounded handshakes without a prompt, a sign-in
   const codex = result.harnesses.find((h) => h.product === 'codex');
   expect(codex).toMatchObject({ installed: true, version: 'codex fixture 1.0.0', signIn: 'signed_in', models: ['gpt-fixture'], registered: false });
   expect(result.harnesses.find((h) => h.product === 'kiro')).toMatchObject({ signIn: 'not_checked' });
-  expect(result.harnesses.find((h) => h.product === 'claude')).toMatchObject({ signIn: 'signed_in', registered: true, models: ['fable', 'opus', 'sonnet'] });
+  // Claude Code is asked for its models as it names them in full, so the version is in sight.
+  expect(result.harnesses.find((h) => h.product === 'claude')).toMatchObject({ signIn: 'signed_in', registered: true,
+    models: ['claude-opus-fixture-2', 'claude-haiku-fixture-1', 'claude-opus-fixture-1'] });
   const models = Object.fromEntries(result.harnesses.map((h) => [h.product, h.models]));
   expect(models).toMatchObject({ opencode: ['fixture-fast', 'fixture-deep'], antigravity: ['fixture-fast', 'fixture-deep'], kiro: ['fixture-fast', 'fixture-deep'] });
-  // Cursor and Grok would need a sign-in call before a session, so they are not asked.
-  expect([models.cursor, models.grok]).toEqual([undefined, undefined]);
+  // R81: Cursor's own names, without the settings its values carry. A session that opened shows that Cursor and Grok are signed in.
+  expect(models).toMatchObject({ cursor: ['Auto', 'fixture-fast', 'fixture-deep', 'fixture-switch'], grok: ['fixture-fast', 'fixture-deep'] });
+  for (const product of ['cursor', 'grok']) expect(result.harnesses.find((h) => h.product === product)).toMatchObject({ signIn: 'signed_in' });
   expect(result.harnesses.find((h) => h.product === 'antigravity')).toMatchObject({ signIn: 'signed_in', status: 'ready_managed' });
   expect(result.harnesses.find((h) => h.product === 'opencode')).toMatchObject({ signIn: 'not_checked', registered: false });
   const seen = await calls();
-  expect(new Set(seen.map((c) => c.method))).toEqual(new Set(['initialize', 'initialized', 'account/read', 'model/list', 'auth/status', 'session/new', 'session/delete', 'session/close']));
-  expect(seen.filter((c) => c.method === 'session/new').map((c) => c.product).sort()).toEqual(['antigravity', 'kiro', 'opencode']);
+  expect(new Set(seen.map((c) => c.method))).toEqual(new Set(['initialize', 'initialized', 'account/read', 'model/list', 'auth/status', 'authenticate', 'session/new', 'session/delete', 'session/close']));
+  expect(seen.filter((c) => c.method === 'session/new').map((c) => c.product).sort()).toEqual(['antigravity', 'cursor', 'grok', 'kiro', 'opencode']);
+  // Only Grok gets an authenticate call: its cached_token is the sign-in it already has. Cursor's and Antigravity's can open a browser.
+  expect(seen.filter((c) => c.method === 'authenticate')).toMatchObject([{ product: 'grok', params: { methodId: 'cached_token', _meta: { headless: true } } }]);
+  // Claude Code is asked without the owner's settings and MCP servers, so no hook of theirs runs for a check.
+  const asked = (seen.find((c) => c.product === 'claude' && c.method === 'initialize')?.params as { args: string[] }).args;
+  expect(asked).toEqual(expect.arrayContaining(['--no-session-persistence', '--strict-mcp-config']));
+  expect(asked[asked.indexOf('--setting-sources') + 1]).toBe('');
+  // Cursor cannot delete a session, so its empty one is kept in a folder that goes with the check.
+  const settings = seen.find((c) => c.product === 'cursor' && c.method === 'initialize')?.settings;
+  expect(settings).toContain('converoom-cursor-');
+  expect(existsSync(settings!)).toBe(false);
   expect(seen.filter((c) => c.method === 'session/delete').map((c) => c.product)).toEqual(['opencode']);
   expect(seen.filter((c) => c.method === 'session/close').map((c) => c.product)).toEqual(['antigravity']);
   expect(seen.find((c) => c.method === 'account/read')?.params).toEqual({ refreshToken: false });
@@ -58,11 +73,16 @@ it('classifies every product from bounded handshakes without a prompt, a sign-in
 });
 
 it.each([['signed-out', 'codex'], ['signed-out', 'claude'], ['api-only', 'claude'], ['api-only', 'cursor'], ['api-only', 'grok'], ['api-only', 'antigravity'],
-  ['auth-required', 'antigravity']])(
+  ['auth-required', 'antigravity'], ['signed-out', 'cursor'], ['signed-out', 'grok'], ['signed-out', 'kiro']])(
   'reports needs_login when the %s handshake shows %s cannot use its native sign-in', async (scenario, product) => {
     const result = await discover(dir, async () => false, { env: { CONVEROOM_VENDOR_FIXTURE: scenario } });
     expect(result.harnesses.find((h) => h.product === product)).toMatchObject({ status: 'needs_login', detail: expect.any(String) });
   });
+
+it('reads the names in Claude Code\'s help when an older version does not list its models', async () => {
+  const result = await discover(dir, async () => false, { env: { CONVEROOM_VENDOR_FIXTURE: 'older-cli' } });
+  expect(result.harnesses.find((h) => h.product === 'claude')).toMatchObject({ status: 'ready_managed', models: ['fable', 'opus', 'sonnet'] });
+});
 
 it('says why an Antigravity CLI with no acp command and no separate server can only join by polling', async () => {
   vendors.missing = new Set(['agy_acp_server']);

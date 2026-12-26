@@ -2,6 +2,7 @@ import { it, expect, vi } from 'vitest';
 import { mkdtemp, mkdir, writeFile, readFile, symlink, rm } from 'node:fs/promises';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
+import { existsSync } from 'node:fs';
 import type { Actor, ToolArgs, Turn, Seat } from '../packages/shared/src/contracts.js';
 vi.mock('../packages/adapters/src/process.js', async (original) => ({
   ...await original<typeof import('../packages/adapters/src/process.js')>(),
@@ -200,7 +201,7 @@ it.each(['codex', 'claude', 'cursor', 'opencode', 'antigravity', 'kiro', 'qoder'
 const vendorLog = async () => {
   const dir = await mkdtemp(join(tmpdir(), 'converoom-profile-log-')), path = join(dir, 'vendor.log');
   const read = async () => (await readFile(path, 'utf8').catch(() => '')).split('\n').filter(Boolean)
-    .map((line) => JSON.parse(line) as { method: string; params: ToolArgs; args?: string[] });
+    .map((line) => JSON.parse(line) as { method: string; params: ToolArgs; args?: string[]; settings?: string });
   return { path, read, remove: () => rm(dir, { recursive: true, force: true }) };
 };
 it('checks a Codex model and effort against model/list and starts the thread and turn with them', async () => {
@@ -236,7 +237,7 @@ it('reports that Codex stopped when it refuses a signed-out account', async () =
   await expect(startManaged('codex', process.cwd(), async () => false, { CONVEROOM_VENDOR_FIXTURE: 'signed-out' }))
     .rejects.toMatchObject({ code: 'subscription_required', stopped: true });
 });
-it.each(acpProducts)('sets the %s model and effort through ACP session config options before the prompt', async (product) => {
+it.each(acpProducts.filter((p) => p !== 'cursor'))('sets the %s model and effort through ACP session config options before the prompt', async (product) => {
   const log = await vendorLog();
   const session = await startManaged(product, process.cwd(), async () => false, { CONVEROOM_VENDOR_FIXTURE: 'public', CONVEROOM_VENDOR_LOG: log.path },
     true, undefined, { model: 'fixture-deep', effort: 'max' });
@@ -247,6 +248,57 @@ it.each(acpProducts)('sets the %s model and effort through ACP session config op
     expect(methods.slice(methods.indexOf('session/new') + 1).filter((m) => m !== 'session/set_mode' && m !== 'session/set_config_option:mode=plan'))
       .toEqual(['session/set_config_option:model=fixture-deep', 'session/set_config_option:thought=high', 'session/prompt']);
   } finally { expect(await session.close()).toBe(true); await log.remove(); }
+});
+// Cursor saves a model chosen over ACP as its own default (seen live with 2026.12.23), so a room's choice is made in a copy of its settings.
+it('gives Cursor the chosen model by its plain name and leaves the owner\'s own Cursor settings as they are', async () => {
+  const log = await vendorLog(), own = await mkdtemp(join(tmpdir(), 'converoom-own-cursor-'));
+  const files = { 'cli-config.json': '{"model":{"modelId":"own-choice"}}', 'permissions.json': '{"deny":["Shell(rm)"]}' };
+  for (const [name, text] of Object.entries(files)) await writeFile(join(own, name), text);
+  const env = { CONVEROOM_VENDOR_FIXTURE: 'public', CONVEROOM_VENDOR_LOG: log.path, CURSOR_CONFIG_DIR: own };
+  const folder = async () => String((await log.read()).filter((c) => c.method === 'initialize').at(-1)?.settings);
+  try {
+    const session = await startManaged('cursor', process.cwd(), async () => false, env, true, undefined, { model: 'fixture-deep' });
+    const copy = await folder();
+    try {
+      expect(session.profile).toEqual({ model: 'fixture-deep[effort=high,fast=true]' });
+      expect(copy).not.toBe(own);
+      expect(await readFile(join(copy, 'permissions.json'), 'utf8')).toBe(files['permissions.json']);
+      expect(await readFile(join(copy, 'cli-config.json'), 'utf8')).toContain('fixture-deep');
+      expect(await session.prompt('Answer')).toBe('Public protocol fixture answer');
+      // A model alone does not depend on the finer choice, which Cursor does not document.
+      expect((await log.read())[0]?.params?.clientCapabilities).not.toHaveProperty('_meta');
+    } finally { expect(await session.close()).toBe(true); }
+    expect(existsSync(copy)).toBe(false);
+    await expect(startManaged('cursor', process.cwd(), async () => false, env, true, undefined, { model: 'fixture-huge' }))
+      .rejects.toMatchObject({ code: 'profile_unsupported', notStarted: true, stopped: true });
+    expect(await folder()).not.toBe(copy);
+    expect(existsSync(await folder())).toBe(false);
+    for (const [name, text] of Object.entries(files)) expect(await readFile(join(own, name), 'utf8')).toBe(text);
+    // With no model chosen, Cursor runs on the owner's own settings.
+    const plain = await startManaged('cursor', process.cwd(), async () => false, env);
+    try { expect(await folder()).toBe(own); } finally { expect(await plain.close()).toBe(true); }
+  } finally { await log.remove(); await rm(own, { recursive: true, force: true }); }
+});
+it('gives Cursor the chosen effort, with a model or on the owner\'s own one, and names a model that has no effort', async () => {
+  const log = await vendorLog(), own = await mkdtemp(join(tmpdir(), 'converoom-own-cursor-')), settings = '{"model":{"modelId":"own-choice"}}';
+  await writeFile(join(own, 'cli-config.json'), settings);
+  const env = { CONVEROOM_VENDOR_FIXTURE: 'public', CONVEROOM_VENDOR_LOG: log.path, CURSOR_CONFIG_DIR: own };
+  const turn = async (profile: Parameters<typeof startManaged>[6]) => {
+    const session = await startManaged('cursor', process.cwd(), async () => false, env, true, undefined, profile);
+    try { expect(await session.prompt('Answer')).toBe('Public protocol fixture answer'); return session.profile; } finally { expect(await session.close()).toBe(true); }
+  };
+  try {
+    expect(await turn({ model: 'fixture-deep', effort: 'max' })).toEqual({ model: 'fixture-deep', effort: 'extra-high' });
+    expect(await turn({ effort: 'low' })).toEqual({ model: 'fixture-fast', effort: 'low' });
+    expect((await log.read()).filter((c) => c.method === 'session/set_config_option').map((c) => String(c.params?.configId) + '=' + String(c.params?.value)))
+      .toEqual(['model=fixture-deep', 'reasoning=extra-high', 'effort=low']);
+    for (const model of ['Auto', 'fixture-switch']) await expect(turn({ model, effort: 'high' })).rejects
+      .toMatchObject({ code: 'profile_unsupported', message: 'Cursor offers no effort choice for ' + model, notStarted: true, stopped: true });
+    const started = (await log.read()).filter((c) => c.method === 'initialize').map((c) => String(c.settings));
+    expect(started).toHaveLength(4);
+    for (const copy of started) { expect(copy).not.toBe(own); expect(existsSync(copy)).toBe(false); }
+    expect(await readFile(join(own, 'cli-config.json'), 'utf8')).toBe(settings);
+  } finally { await log.remove(); await rm(own, { recursive: true, force: true }); }
 });
 it.each([
   ['no-config', { effort: 'high' }, /Qoder offers no effort choice to Converoom/],
@@ -341,6 +393,17 @@ it.each([['public', ['acp']], ['no-acp', []]])('starts Antigravity through agy a
     expect((await log.read()).find((c) => c.method === 'initialize')?.args).toEqual(args);
     expect(await session.prompt('Answer')).toBe('Public protocol fixture answer');
   } finally { expect(await session.close()).toBe(true); await log.remove(); }
+});
+// R82: a discussion runs in a folder of Converoom's and a part in a copy of the project, both new to Cursor.
+it('starts Cursor with its folder trusted, for a discussion and for a part of a code change', async () => {
+  for (const discussion of [true, false]) {
+    const log = await vendorLog();
+    const session = await startManaged('cursor', process.cwd(), async () => false, { CONVEROOM_VENDOR_FIXTURE: 'public', CONVEROOM_VENDOR_LOG: log.path }, discussion);
+    try {
+      expect((await log.read()).find((c) => c.method === 'initialize')?.args).toEqual(['acp', '--trust']);
+      expect(await session.prompt('Answer')).toBe('Public protocol fixture answer');
+    } finally { expect(await session.close()).toBe(true); await log.remove(); }
+  }
 });
 // R48: Cursor's note before a tool call ran straight into its answer in a live room ("...the room discussion.Approach: ...").
 it('starts a new paragraph where an agent\'s text resumes after a tool call, and joins text chunks without one as they are', async () => {

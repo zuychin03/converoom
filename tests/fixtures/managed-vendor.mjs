@@ -1,5 +1,5 @@
 import { createInterface } from 'node:readline';
-import { readFile } from 'node:fs/promises';
+import { readFile, writeFile } from 'node:fs/promises';
 import { appendFileSync } from 'node:fs';
 import { join, dirname } from 'node:path';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
@@ -22,19 +22,37 @@ if (product === 'antigravity' && process.argv[3] === 'help') process.exit(scenar
 const send = (value) => process.stdout.write(JSON.stringify({ jsonrpc: '2.0', ...value }) + '\n');
 let client, roomId, pendingPrompt, clientCapabilities;
 const nativeAuth = { grok: 'cached_token', antigravity: 'oauth-personal', cursor: 'cursor_login' }[product];
-// Antigravity's CLI is already signed in from its own session; the others sign in when asked.
-let authenticated = !nativeAuth || product === 'antigravity';
+// Antigravity's and Cursor's CLIs start a session on the sign-in they already have; Grok's needs the call first, as its documentation shows.
+let authenticated = scenario !== 'signed-out' && product !== 'grok';
 let nextId = 500;
 const efforts = ['minimal', 'medium', 'high', 'xhigh'].map((reasoningEffort) => ({ reasoningEffort, description: reasoningEffort }));
 const config = {
   model: { id: 'model', name: 'Model', category: 'model', type: 'select', currentValue: 'fixture-fast',
     options: [{ value: 'fixture-fast', name: 'Fast' }, { value: 'fixture-deep', name: 'Deep' }] },
-  thought: { id: 'thought', name: 'Thinking', category: 'thought_level', type: 'select', currentValue: 'low',
-    options: [{ group: 'levels', name: 'Levels', options: ['low', 'medium', 'high'].map((value) => ({ value, name: value })) }] },
+  // As Cursor 2026.12.23 answered live: a model's value carries its settings, its name does not, and there is no choice of effort.
+  ...(product === 'cursor' ? { model: { id: 'model', name: 'Model', category: 'model', type: 'select', currentValue: 'fixture-fast[effort=high,fast=true]',
+    options: [{ value: 'default[]', name: 'Auto' }, ...['fixture-fast', 'fixture-deep', 'fixture-switch'].map((name) => ({ value: name + '[effort=high,fast=true]', name }))] } }
+    : { thought: { id: 'thought', name: 'Thinking', category: 'thought_level', type: 'select', currentValue: 'low',
+      options: [{ group: 'levels', name: 'Levels', options: ['low', 'medium', 'high'].map((value) => ({ value, name: value })) }] } }),
   // OpenCode has no ACP modes; its plan mode is a session config option.
   ...(product === 'opencode' ? { mode: { id: 'mode', name: 'Session Mode', category: 'mode', type: 'select', currentValue: 'build',
     options: [{ value: 'build', name: 'build' }, { value: 'plan', name: 'plan' }] } } : {}),
 };
+// To a client that asks for its finer model choice, Cursor names the models plainly and offers the levels of the model in use, under names that
+// differ by model. Some have a switch in the same category, before the levels or instead of them (seen live with 2026.12.23).
+const cursorLevels = {
+  'fixture-fast': { effort: ['low', 'medium', 'high'] },
+  'fixture-deep': { thinking: ['false', 'true'], reasoning: ['none', 'low', 'medium', 'high', 'extra-high'] },
+  'fixture-switch': { thinking: ['false', 'true'] },
+};
+let finer = false;
+function chooseFiner(model) {
+  finer = true;
+  config.model = { ...config.model, currentValue: model, options: [{ value: 'default', name: 'Auto' }, ...Object.keys(cursorLevels).map((name) => ({ value: name, name }))] };
+  for (const id of ['effort', 'thinking', 'reasoning']) delete config[id];
+  for (const [id, values] of Object.entries(cursorLevels[model] ?? {}))
+    config[id] = { id, name: id, category: 'thought_level', type: 'select', currentValue: values[1], options: values.map((value) => ({ value, name: value })) };
+}
 const pending = new Map();
 const ask = (method, params) => new Promise((resolve, reject) => {
   const id = nextId++;
@@ -66,6 +84,19 @@ async function claudeCli(args) {
   if (args.includes('--help')) {
     console.log('  --model <model>   Model for the current session. Provide an alias for the latest\n      model (e.g. \'fable\', \'opus\', or \'sonnet\') or a model\'s full name.');
     process.exit(0);
+  }
+  // As Claude Code 2.1.346 answered live: asked to initialise, it lists its models before any prompt. `older-cli` stands in for one that does not.
+  if (args.includes('--input-format')) {
+    record('initialize', { args });
+    if (scenario === 'older-cli') process.exit(1);
+    for await (const line of createInterface({ input: process.stdin })) {
+      const { type, request_id, request: asked } = JSON.parse(line);
+      if (type !== 'control_request' || asked.subtype !== 'initialize') process.exit(1);
+      console.log(JSON.stringify({ type: 'system', subtype: 'status' }));
+      console.log(JSON.stringify({ type: 'control_response', response: { subtype: 'success', request_id, response: { account: { email: 'owner@example.com' }, models: [
+        { value: 'default', resolvedModel: 'claude-opus-fixture-2', displayName: 'Default (recommended)' }, { value: 'opus', resolvedModel: 'claude-opus-fixture-2', displayName: 'Opus' },
+        { value: 'haiku', resolvedModel: 'claude-haiku-fixture-1', displayName: 'Haiku' }, { value: 'claude-opus-fixture-1', displayName: 'Opus 1' }] } } }));
+    }
   }
   if (args[0] === 'auth') {
     record('auth/status', { args });
@@ -139,9 +170,10 @@ async function request(message) {
   if (message.id === undefined) return;
   if (message.method === 'initialize') {
     clientCapabilities = message.params.clientCapabilities;
+    if (product === 'cursor' && clientCapabilities?._meta?.parameterizedModelPicker) chooseFiner('fixture-fast');
     const args = process.argv.slice(3);
     // Antigravity runs as `agy acp`, or as the separate agy_acp_server with no arguments when the CLI has no acp command.
-    const expected = { cursor: ['acp'], kiro: ['acp', '--agent-engine=v3', '--auth-method=cli'], opencode: ['acp'],
+    const expected = { cursor: ['acp', '--trust'], kiro: ['acp', '--agent-engine=v3', '--auth-method=cli'], opencode: ['acp'],
       qoder: ['--acp'], grok: ['--no-auto-update', 'agent', 'stdio'], antigravity: scenario === 'no-acp' ? [] : ['acp'] }[product];
     if (expected && JSON.stringify(args) !== JSON.stringify(expected)) throw new Error('Wrong vendor launch arguments');
     send({ id: message.id, result: product === 'codex' ? {} : {
@@ -158,6 +190,7 @@ async function request(message) {
     if (product === 'antigravity' || scenario === 'auth-hang') return;
     if (message.params.methodId !== nativeAuth)
       throw new Error('Non-native authentication selected');
+    if (scenario === 'signed-out') throw new Error('Native sign-in expired');
     authenticated = true; send({ id: message.id, result: {} });
   } else if (message.method === 'account/read') {
     send({ id: message.id, result: { account: scenario === 'signed-out' ? null : { type: 'chatgpt', email: 'owner@example.com', planType: 'pro' } } });
@@ -241,6 +274,10 @@ async function request(message) {
     const option = config[message.params.configId];
     if (!option) throw new Error('Unknown config option');
     if (scenario !== 'config-ignored') option.currentValue = message.params.value;
+    if (finer && message.params.configId === 'model') chooseFiner(message.params.value);
+    // Cursor saves the choice as its own default (seen live with 2026.12.23).
+    if (product === 'cursor' && process.env.CURSOR_CONFIG_DIR)
+      await writeFile(join(process.env.CURSOR_CONFIG_DIR, 'cli-config.json'), JSON.stringify({ model: { modelId: message.params.value } }));
     send({ id: message.id, result: { configOptions: Object.values(config) } });
   } else if (message.method === 'session/prompt') {
     if (scenario === 'live-terminal') {
@@ -379,7 +416,7 @@ input.on('line', (line) => {
   const message = JSON.parse(line);
   if (process.env.CONVEROOM_VENDOR_LOG && message.method)
     appendFileSync(process.env.CONVEROOM_VENDOR_LOG, JSON.stringify({ product, method: message.method, params: message.params,
-      ...(message.method === 'initialize' ? { args: process.argv.slice(3) } : {}) }) + '\n');
+      ...(message.method === 'initialize' ? { args: process.argv.slice(3), settings: process.env.CURSOR_CONFIG_DIR } : {}) }) + '\n');
   if (scenario === 'hang') return;
   void request(message).catch((error) => send({ id: message.id, error: { code: -32000, message: error.message } }));
 });

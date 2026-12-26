@@ -3,6 +3,11 @@
 export const INTERFACE_POLICY = "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'";
 export const DIAGRAM_PAGE = '/diagram.html';
 const DIAGRAM_POLICY = "default-src 'none'; script-src 'self'; style-src 'unsafe-inline'; font-src data:; img-src data:; frame-ancestors 'self'; base-uri 'none'; form-action 'none'";
+// What Fastify and its file serving refuse by themselves, such as a hidden file, keeps their status: the request was wrong and nothing broke here.
+const REFUSALS = [400, 403, 412, 413, 415, 416];
+export const refusedRequest = ({ statusCode = 500 }: { statusCode?: number }) => (!REFUSALS.includes(statusCode) ? undefined : { status: statusCode,
+  code: statusCode === 413 ? 'payload_too_large' : statusCode === 403 ? 'forbidden' : 'invalid_argument',
+  message: statusCode === 403 ? 'Converoom does not serve this file' : 'Invalid request' });
 export const pagePolicy = (url: string) => (url.split('?')[0] === DIAGRAM_PAGE ? DIAGRAM_POLICY : INTERFACE_POLICY);
 
 // The server's own pages have no script and use the interface's style sheet. Without a script they cannot know the theme a person chose,
